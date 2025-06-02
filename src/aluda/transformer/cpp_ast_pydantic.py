@@ -38,6 +38,7 @@ class CppType(BaseModel):
             else:
                 result += "[]" # For dynamic arrays in C++ or when size is not known/fixed
 
+
         return result
 
 class BinaryOpKind(str, Enum):
@@ -246,6 +247,6 @@ class IncludeDirective(BaseModel):
 
 
 class TranslationUnit(BaseModel):
-    """The root of a C++ source file (typically a .cpp or .hpp equivalant)."""
-    includes: List[IncludeDirective] = Field(default_factory=list)
-    declarations: List[Union[Declaration, FunctionDecl, StructDecl, ClassDecl]] = Field(default_factory=list)
+    """Represents a C++ translation unit (equivalent to a .cpp or .h file)."""
+    includes: List[IncludeDirective] = [] # Added includes field
+    declarations: List[Union[FunctionDecl, ClassDecl, StructDecl, Declaration]] = [] # Added StructDecl and Declaration

@@ -72,7 +72,8 @@ my_dict = {"key": 1, "val": 2}
     assert ("utility", True) in includes
 
     decls = cpp_ast.declarations
-    assert len(decls) == 6 # x, y, name, is_active, nothing, my_list, my_dict
+    # assert len(decls) == 6 # x, y, name, is_active, nothing, my_list, my_dict
+    assert len(decls) == 7 # Corrected assertion for all 7 literals
     assert isinstance(decls[0], Declaration) and decls[0].name == "x" and str(decls[0].type) == "int" and decls[0].init.value == "10"
     assert isinstance(decls[1], Declaration) and decls[1].name == "y" and str(decls[1].type) == "double" and decls[1].init.value == "3.14"
     assert isinstance(decls[2], Declaration) and decls[2].name == "name" and str(decls[2].type) == "std::string" and decls[2].init.value == '"Aluda"'
@@ -228,7 +229,7 @@ def process_coords():
     assert process_coords_func.name == "process_coords"
     
     # a, b = get_coords(10.0, 20.0) should translate to something like `auto a, b = get_coords(...)`
-    # or `auto [a, b] = get_coords(...)` (C++17 structured bindings)
+    # or `auto [a, b = get_coords(...)` (C++17 structured bindings)
     # Current implementation will convert `a,b` to "a, b" identifier
     assign_stmt = process_coords_func.body.body[0]
     assert isinstance(assign_stmt, Declaration)
