@@ -1,0 +1,261 @@
+#include "gtest/gtest.h"
+#include "gmock/gmock.h"
+
+#include "{{ component.name }}.hpp"
+// Include specific message headers relevant for testing this component
+#include <AludaMessages/ThermostatControlCmd.hpp>
+#include <AludaMessages/ThermostatSensorData.hpp>
+#include <AludaMessages/ThermostatValveState.hpp>
+#include <AludaMessages/RK45Config.hpp>
+#include <AludaMessages/VectorState.hpp>
+
+// Use specific namespace if defined
+{% if component.namespace %}
+using namespace {{ component.namespace }};
+{% endif %}
+using namespace AludaMessages; // For messages
+
+// Mock class for output channels to capture sent messages
+// Can be generalized later, but for MVP, specific mocks are fine.
+{% for channel in component.channels if channel.direction == "output" %}
+class Mock{{ component.name }}{{ channel.name | title }}SendFn {
+public:
+    MOCK_METHOD(void, Call, (const AludaMessages::{{ channel.message_type }}& msg));
+};
+{% endfor %}
+
+class Mock{{ component.name }} : public {{ component.name }} {
+public:
+    explicit Mock{{ component.name }}(const char* name) : {{ component.name }}(name) {}
+    // Mock the python_logic functions that are members
+{% for block_name, func_decl in python_logic_functions.items() %}
+    MOCK_METHOD({{ func_decl.return_type }}, {{ func_decl.name }}, (
+        {%- for param in func_decl.parameters -%}
+            const {{ param.type }}& {{ param.name }}
+            {%- if not loop.last -%}, {% endif -%}
+        {%- endfor -%}
+    ));
+{% endfor %}
+};
+
+
+// Test fixture for the component
+class {{ component.name }}Test : public ::testing::Test {
+protected:
+    Mock{{ component.name }}* comp;
+    
+    // Mocks for output channels
+    {% for channel in component.channels if channel.direction == "output" %}
+    Mock{{ component.name }}{{ channel.name | title }}SendFn mock_{{ channel.name }}_send_fn;
+    {% endfor %}
+
+    void SetUp() override {
+        comp = new Mock{{ component.name }}("{{ component.name }}TestInstance");
+        comp->init();
+        
+        // Connect mocks to component's output channels
+        {% for channel in component.channels if channel.direction == "output" %}
+        comp->connect_{{ channel.name }}(::testing::Bind(&Mock{{ component.name }}{{ channel.name | title }}SendFn::Call, &mock_{{ channel.name }}_send_fn));
+        {% endfor %}
+    }
+
+    void TearDown() override {
+        delete comp;
+    }
+};
+
+// --- Tests for Commands ---
+{% for cmd in component.commands %}
+TEST_F({{ component.name }}Test, Test_{{ cmd.name }}_Command) {
+    // Example: Create a command message and call the handler
+    {% if cmd.name == "setMode" %}
+    ThermostatControlCmd heatCmd;
+    heatCmd.mode = ThermostatMode::HEAT;
+    heatCmd.target_temperature_celsius = 25.0f;
+    
+    // Expect StateChanged event to be emitted
+    // EXPECT_CALL(*comp, emit_StateChanged(::testing::_, ::testing::_)).Times(::testing::AtLeast(1));
+    comp->{{ cmd.name }}_cmdHandler(heatCmd);
+    
+    // Assertions on internal state, emitted events, or sent messages
+    ASSERT_EQ(comp->m_sm_context.current_thermostat_mode, ThermostatMode::HEAT);
+    ASSERT_EQ(comp->m_sm_context.target_temperature, 25.0f);
+
+    // Verify a transition happened if conditions allow
+    // This is tested in SM_Transition_Off_to_Heating below
+    {% elif cmd.args %}
+    // General command test for a command with arguments
+    // Example: {{ cmd.name }}CmdArgs args; // Assuming a struct for args if complex
+    // comp->{{ cmd.name }}_cmdHandler(args);
+    {% else %}
+    // General command test for a command without arguments
+    // comp->{{ cmd.name }}_cmdHandler();
+    {% endif %}
+}
+{% endfor %}
+
+// --- Tests for Input Channels ---
+{% for channel in component.channels if channel.direction == "input" %}
+TEST_F({{ component.name }}Test, Test_{{ channel.name }}_InputChannel) {
+    AludaMessages::{{ channel.message_type }} test_msg;
+    // Populate test_msg with data
+    {% if channel.message_type == "ThermostatSensorData" %}
+    // Setup for Thermostat sensorInput
+    // First, set mode to HEAT
+    ThermostatControlCmd initCmd;
+    initCmd.mode = ThermostatMode::HEAT;
+    initCmd.target_temperature_celsius = 25.0f;
+    comp->setMode_cmdHandler(initCmd);
+    
+    // Test case 1: Temp low enough to trigger heating
+    test_msg.temperature_celsius = 15.0f; // Low temp, should trigger heating
+    test_msg.humidity_percent = 50.0f;
+    test_msg.timestamp_ms = 1000;
+    
+    // Mock the python_logic conditions/actions that the dispatchStateMachineEvent will call
+    EXPECT_CALL(*comp, is_heat_required(::testing::_, ::testing::_, ::testing::_)).WillOnce(::testing::Return(true));
+    EXPECT_CALL(*comp, is_heat_no_longer_required(::testing::_, ::testing::_)).WillOnce(::testing::Return(false));
+    EXPECT_CALL(*comp, is_temp_dangerously_high(::testing::_, ::testing::_)).WillOnce(::testing::Return(false));
+    EXPECT_CALL(*comp, is_temp_dangerously_low(::testing::_, ::testing::_)).WillOnce(::testing::Return(false));
+    
+    // Expect valve output for Heating
+    EXPECT_CALL(mock_valveOutput_send_fn, Call(::testing::Field(&AludaMessages::ThermostatValveState::heating_valve_open, true))).Times(1);
+    
+    comp->{{ channel.name }}_recv(test_msg);
+    ASSERT_EQ(comp->m_sm_context.current_state_name, "Heating"); // Should transition to heating
+
+    // Test case 2: Temp high enough to stop heating
+    test_msg.temperature_celsius = 26.0f; // High temp, should stop heating
+    
+    EXPECT_CALL(*comp, is_heat_required(::testing::_, ::testing::_, ::testing::_)).WillOnce(::testing::Return(false));
+    EXPECT_CALL(*comp, is_heat_no_longer_required(::testing::_, ::testing::_)).WillOnce(::testing::Return(true));
+    EXPECT_CALL(*comp, is_temp_dangerously_high(::testing::_, ::testing::_)).WillOnce(::testing::Return(false));
+    EXPECT_CALL(*comp, is_temp_dangerously_low(::testing::_, ::testing::_)).WillOnce(::testing::Return(false));
+
+    // Expect valve output for Off
+    EXPECT_CALL(mock_valveOutput_send_fn, Call(::testing::Field(&AludaMessages::ThermostatValveState::heating_valve_open, false))).Times(1);
+
+    comp->{{ channel.name }}_recv(test_msg);
+    ASSERT_EQ(comp->m_sm_context.current_state_name, "Off"); // Should transition to Off
+
+    {% elif channel.message_type == "RK45Config" %}
+    // Test RK45 config input
+    test_msg.step_size = 0.01f;
+    test_msg.tolerance = 1e-7f;
+    comp->{{ channel.name }}_recv(test_msg);
+    ASSERT_TRUE(comp->m_config_received);
+    ASSERT_EQ(comp->m_rk45_config.step_size, 0.01f);
+
+    {% elif channel.message_type == "VectorState" %}
+    // Test RK45 solver state_time_in
+    if (comp->getName() == std::string("RK45SolverTestInstance")) { // Only for RK45Solver
+        AludaMessages::RK45Config config_msg;
+        config_msg.step_size = 0.1f;
+        config_msg.tolerance = 1e-6f;
+        comp->config_in_recv(config_msg); // Manually inject config
+
+        test_msg.values = {0.0f, 10.0f}; // time = 0.0, state = [10.0]
+
+        // Mock the internal python_logic function
+        // This is crucial for verifying the channel behavior without relying on the actual numerical integration
+        // (which should be tested in its own python_logic unit test)
+        // For _compute_derivatives, if it's a free function, it's harder to mock directly.
+        // If run_rk45_step is a member function:
+        std::vector<float> expected_new_state = {9.9f}; // Simple Euler result for 10.0, dt=0.1
+        EXPECT_CALL(*comp, run_rk45_step(0.0f, ::testing::ElementsAre(10.0f), 0.1f))
+            .WillOnce(::testing::Return(std::make_tuple(0.1f, expected_new_state)));
+
+        // Expect the output channel to be called
+        EXPECT_CALL(mock_integrated_state_time_out_send_fn, Call(::testing::An<const AludaMessages::VectorState&>()))
+            .Times(1); // Check that output is sent
+        
+        comp->{{ channel.name }}_recv(test_msg);
+
+        // Verify telemetry updates
+        ASSERT_EQ(comp->m_LastComputedStepSize, 0.1f);
+        ASSERT_EQ(comp->m_IntegrationTime, 0.1f);
+    }
+    {% endif %}
+}
+{% endfor %}
+
+// --- State Machine Tests (focused on behavior from state_machine def) ---
+{% if component.state_machine %}
+// Test specific state transitions by mimicking event/context
+TEST_F({{ component.name }}Test, SM_Transition_Off_to_Heating) {
+    comp->m_sm_context.current_state_name = "Off"; // Set initial state
+    comp->m_sm_context.current_thermostat_mode = ThermostatMode::HEAT;
+    comp->m_sm_context.target_temperature = 25.0f;
+    comp->m_sm_context.current_sensor_temperature = 18.0f; // Enable heat required condition
+
+    // Mock the conditions/actions the SM will call
+    EXPECT_CALL(*comp, is_heat_required(::testing::_, ::testing::_, ::testing::_)).WillOnce(::testing::Return(true));
+    EXPECT_CALL(*comp, log_mode_transition(::testing::_, ::testing::_)).Times(1);
+
+    std::string new_state = comp->executeStateMachineTransition(
+        comp->m_sm_context.current_state_name, "MODE_CHANGED_TO_HEAT"
+    );
+    ASSERT_EQ(new_state, "Heating");
+}
+
+TEST_F({{ component.name }}Test, SM_Transition_Heating_to_Off_TempRight) {
+    comp->m_sm_context.current_state_name = "Heating";
+    comp->m_sm_context.current_thermostat_mode = ThermostatMode::HEAT;
+    comp->m_sm_context.target_temperature = 22.0f;
+    comp->m_sm_context.current_sensor_temperature = 23.0f; // Temp just right to stop heating
+
+    // Expect the exit action to be called
+    EXPECT_CALL(*comp, is_heat_no_longer_required(::testing::_, ::testing::_)).WillOnce(::testing::Return(true));
+    EXPECT_CALL(*comp, turn_off_heating_valve()).Times(1); // Mock the action
+
+    std::string new_state = comp->executeStateMachineTransition(
+        comp->m_sm_context.current_state_name, "TEMP_JUST_RIGHT"
+    );
+    ASSERT_EQ(new_state, "Off");
+}
+
+// TODO: Add more specific state machine tests to cover all transitions from state_machine definition
+// This will be expanded by the StateMachineTestGenerator in a future step for 100% SM coverage.
+{% endif %}
+
+// --- Tests for Python Logic Functions (now C++ methods) ---
+{% for block_name, func_decl in python_logic_functions.items() if func_decl.body is not none %}
+TEST_F({{ component.name }}Test, Test_PythonLogic__{{ func_decl.name }}) {
+    // These tests directly invoke the generated C++ methods from python_logic
+    // and are independent of the component's state or channels.
+    {% if func_decl.name == "is_heat_required" %}
+    ASSERT_TRUE(comp->is_heat_required(18.0f, 20.0f, "HEAT")); // Current < Target - Hysteresis, Mode HEAT
+    ASSERT_FALSE(comp->is_heat_required(20.0f, 20.0f, "HEAT")); // Current >= Target - Hysteresis
+    ASSERT_FALSE(comp->is_heat_required(18.0f, 20.0f, "COOL")); // Mode is not HEAT
+
+    {% elif func_decl.name == "run_rk45_step" %}
+    std::vector<float> initial_state = {10.0f}; // Simple y = 10.0
+    float dt = 0.1f;
+    
+    // _compute_derivatives is a helper function in the same compilation unit for this block.
+    // So, we can't mock it directly here, but we're testing `run_rk45_step` itself.
+    // The implementation of `_compute_derivatives` is part of this test's scope.
+    
+    // Expected y_new = y_old + dt * (-0.1 * y_old) = 10 + 0.1 * (-0.1 * 10) = 10 - 0.1 = 9.9
+    // Expected time = 0.0 + 0.1 = 0.1
+    std::tuple<float, std::vector<float>> result = comp->run_rk45_step(0.0f, initial_state, dt);
+    ASSERT_NEAR(std::get<0>(result), 0.1f, 1e-6);
+    ASSERT_NEAR(std::get<1>(result)[0], 9.9f, 1e-6);
+
+    {% elif func_decl.name == "log_mode_transition" %}
+    // This is a void function with side effects (prints to stdout for now).
+    // Testing side effects requires capturing stdout/stderr, which is more advanced.
+    // For now, confirm it can be called without crashing.
+    comp->log_mode_transition("Off", "Heating");
+    SUCCEED(); // Indicate test passed successfully without specific assertions
+    {% elif func_decl.name == "turn_off_all_valves" %}
+    // Similar to log_mode_transition, this has side effects (sending message).
+    // Mocking the valveOutput_send_fn earlier would verify the actual call to send.
+    // Here, we just call the action directly.
+    // EXPECT_CALL(mock_valveOutput_send_fn, Call(::testing::Field(&AludaMessages::ThermostatValveState::heating_valve_open, false)));
+    comp->turn_off_all_valves();
+    SUCCEED();
+    {% endif %}
+    // Add more specific test cases based on argument values and expected return
+}
+{% endfor %}
