@@ -1,0 +1,295 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AludaStateMachine",
+  "description": "Schema for defining a single state machine within an Aluda component. This MVP focuses on a flat state machine.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Unique name of the state machine within the component. Used for code generation (e.g., class name suffix, namespace).",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "description": {
+      "type": "string",
+      "description": "A brief human-readable description of the state machine's purpose. Useful for LLMs and documentation."
+    },
+    "contextDataType": {
+      "type": "string",
+      "description": "Optional. Name of a data type (likely a struct defined in 'dataTypes' or globally in Aluda) that holds the shared context/extended state for this state machine. Actions and guards will have access to this."
+    },
+    "initialState": {
+      "type": "string",
+      "description": "Name of the initial state. Must match one of the 'name' fields in the 'states' array."
+    },
+    "states": {
+      "type": "array",
+      "description": "List of all states in the state machine.",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/state"
+      }
+    },
+    "events": {
+      "type": "array",
+      "description": "List of all events (or signals) that can trigger transitions. These define the inputs to the state machine.",
+      "items": {
+        "$ref": "#/definitions/eventDefinition"
+      },
+      "uniqueItems": true
+    },
+    "actions": {
+      "type": "array",
+      "description": "List of all actions callable by this state machine. Actions are procedures executed on entry/exit of states or during transitions. These are typically implemented by the host component.",
+      "items": {
+        "$ref": "#/definitions/actionDefinition"
+      },
+      "uniqueItems": true
+    },
+    "guards": {
+      "type": "array",
+      "description": "List of all guards (conditions) callable by this state machine. Guards are boolean functions that determine if a transition can be taken. These are typically implemented by the host component.",
+      "items": {
+        "$ref": "#/definitions/guardDefinition"
+      },
+      "uniqueItems": true
+    },
+    "dataTypes": {
+        "type": "array",
+        "description": "Definitions of custom data types (structs, enums, aliases) used for event payloads, action parameters, or the contextDataType. These can be local to the SM or reference global Aluda types.",
+        "items": {
+            "$ref": "#/definitions/dataTypeDefinition"
+        },
+        "uniqueItems": true
+    }
+  },
+  "required": ["name", "initialState", "states", "events"],
+  "definitions": {
+    "state": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Unique name of the state.",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable description of the state."
+        },
+        "entryActions": {
+          "type": "array",
+          "description": "Optional list of action names (defined in top-level 'actions') to execute sequentially upon entering this state.",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "exitActions": {
+          "type": "array",
+          "description": "Optional list of action names (defined in top-level 'actions') to execute sequentially upon exiting this state.",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "internalTransitions": {
+          "type": "array",
+          "description": "Optional list of transitions that, when triggered and guards pass, execute actions but do *not* cause a state change. Useful for handling events within a state without exiting it.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "description": "Name of the event (defined in top-level 'events') triggering this internal transition."
+              },
+              "guard": {
+                "type": "string",
+                "description": "Optional name of the guard (defined in top-level 'guards') that must evaluate to true for the actions to execute."
+              },
+              "actions": {
+                "type": "array",
+                "description": "List of action names (defined in top-level 'actions') to execute sequentially.",
+                "items": { "type": "string" },
+                "minItems": 1
+              }
+            },
+            "required": ["event", "actions"]
+          },
+          "default": []
+        },
+        "transitions": {
+          "type": "array",
+          "description": "Optional list of transitions that lead out of this state to another state.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "description": "Name of the event (defined in top-level 'events') triggering this transition."
+              },
+              "targetState": {
+                "type": "string",
+                "description": "Name of the state to transition to. Must match a defined state."
+              },
+              "guard": {
+                "type": "string",
+                "description": "Optional name of the guard (defined in top-level 'guards') that must evaluate to true for the transition to occur."
+              },
+              "actions": {
+                "type": "array",
+                "description": "Optional list of action names (defined in top-level 'actions') to execute sequentially during this transition.",
+                "items": { "type": "string" },
+                "default": []
+              }
+            },
+            "required": ["event", "targetState"]
+          },
+          "default": []
+        }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "eventDefinition": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Unique name of the event/signal.",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "dataType": {
+          "type": "string",
+          "description": "Optional. Name of the data type (e.g., 'U32', 'MyCustomPayload') of the payload carried by this event. Assumed to be void if omitted. Must be a defined type in 'dataTypes' or a global/primitive Aluda type."
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "parameter": {
+      "type": "object",
+      "properties": {
+        "name": {
+            "type": "string",
+            "description": "Name of the parameter.",
+            "pattern": "^[a-z_][a-z0-9_]*$"
+        },
+        "type": {
+            "type": "string",
+            "description": "Data type of the parameter (e.g., 'U32', 'MyStruct'). Must be a defined type."
+        },
+        "description": {
+            "type": "string"
+        }
+      },
+      "required": ["name", "type"],
+      "additionalProperties": false
+    },
+    "actionDefinition": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Unique name of the action (function to be implemented by the component).",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "parameters": {
+          "type": "array",
+          "description": "Optional list of parameters this action expects. These could be sourced from the triggering event's payload or the state machine's context data.",
+          "items": {
+            "$ref": "#/definitions/parameter"
+          },
+          "default": []
+        },
+        "returnType": {
+          "type": "string",
+          "description": "Optional. Data type of the value returned by this action (if any, e.g., 'bool', 'ErrorCode'). Assumed to be void if omitted."
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "guardDefinition": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Unique name of the guard (boolean function to be implemented by the component).",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "parameters": {
+          "type": "array",
+          "description": "Optional list of parameters this guard expects. Sourced from event payload or context data.",
+          "items": {
+            "$ref": "#/definitions/parameter"
+          },
+          "default": []
+        },
+        "description": {
+          "type": "string",
+          "description": "Describes the condition the guard checks. Must effectively return a boolean."
+        }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "dataTypeDefinition": {
+        "type": "object",
+        "description": "Defines a custom data type (struct, enum, or alias).",
+        "properties": {
+            "name": {
+                "type": "string",
+                "description": "Unique name of the data type.",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "typeKind": {
+                "type": "string",
+                "description": "The kind of data type being defined.",
+                "enum": ["struct", "enum", "alias"]
+            },
+            "description": {
+                "type": "string"
+            },
+            "structMembers": {
+                "type": "array",
+                "description": "Required if typeKind is 'struct'. Defines the members of the structure.",
+                "items": {
+                    "$ref": "#/definitions/parameter"
+                }
+            },
+            "enumValues": {
+                "type": "array",
+                "description": "Required if typeKind is 'enum'. Defines the enumerators.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+                        "value": {"type": "integer", "description": "Optional explicit integer value for the enumerator."},
+                        "description": {"type": "string"}
+                    },
+                    "required": ["name"]
+                }
+            },
+            "aliasTargetType": {
+                "type": "string",
+                "description": "Required if typeKind is 'alias'. The name of the type this is an alias for (e.g., 'U32', 'AnotherDefinedStruct')."
+            }
+        },
+        "required": ["name", "typeKind"],
+        "if": {"properties": {"typeKind": {"const": "struct"}}},
+        "then": {"required": ["structMembers"]},
+        "else": {
+            "if": {"properties": {"typeKind": {"const": "enum"}}},
+            "then": {"required": ["enumValues"]},
+            "else": {
+                "if": {"properties": {"typeKind": {"const": "alias"}}},
+                "then": {"required": ["aliasTargetType"]}
+            }
+        },
+        "additionalProperties": false
+    }
+  }
+}
+

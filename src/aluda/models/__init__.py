@@ -4,6 +4,7 @@ from .user_messages import (
     VectorState, RK45Config, ThermostatMode, ThermostatSensorData,
     ThermostatControlCmd, ThermostatValveState
 )
+from component_model import *
 
 # List all user message classes for automatic processing by MessageGenerator
 ALUDA_MESSAGE_MODELS = [

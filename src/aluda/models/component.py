@@ -1,3 +1,4 @@
+""" this may be depricated, and be replaced with the jsonschema based version."""
 from pydantic import BaseModel, Field
 from typing import List, Dict, Optional, Literal
 
