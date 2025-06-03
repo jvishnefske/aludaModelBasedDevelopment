@@ -1,10 +1,10 @@
 from __future__ import annotations # For forward references in type hints
 
 import json
-from typing import List, Optional, Literal, Union, Dict, Any
+from typing import List, Optional,  Any
 from enum import Enum as PyEnum # To avoid conflict with schema's 'enum' keyword
 
-from pydantic import BaseModel, Field, validator, model_validator, ValidationError
+from pydantic import BaseModel, Field,  model_validator, ValidationError
 
 # --- Enums from AludaActiveObject Schema ---
 
@@ -116,15 +116,14 @@ class PydanticPort(BaseModel):
     queue_full_behavior: Optional[QueueFullBehavior] = Field(default=None, alias="queueFullBehavior")
     description: Optional[str] = None
 
-    @root_validator(skip_on_failure=True)
-    def check_async_input_fields(cls, values: Dict[str, Any]) -> Dict[str, Any]:
-        kind, direction = values.get('kind'), values.get('direction')
-        if kind == PortKind.ASYNC and direction == PortDirection.INPUT:
-            if values.get('priority') is None:
-                raise ValueError(f"Port '{values.get('name')}': priority is required for async input ports")
-            if values.get('queue_full_behavior') is None:
-                raise ValueError(f"Port '{values.get('name')}': queueFullBehavior is required for async input ports")
-        return values
+    @model_validator(mode='after')
+    def check_async_input_fields(self) -> 'PydanticPort':
+        if self.kind == PortKind.ASYNC and self.direction == PortDirection.INPUT:
+            if self.priority is None:
+                raise ValueError(f"Port '{self.name}': priority is required for async input ports")
+            if self.queue_full_behavior is None:
+                raise ValueError(f"Port '{self.name}': queueFullBehavior is required for async input ports")
+        return self
 
     class Config:
         allow_population_by_field_name = True
@@ -271,7 +270,7 @@ class PydanticAludaActiveObject(BaseModel):
     thread_settings: Optional[PydanticThreadSettings] = Field(default=None, alias="threadSettings")
     queue_settings: PydanticQueueSettings = Field(..., alias="queueSettings")
 
-    data_types: List[PydanticAludaDataType] = Field(default_factory=list, alias="dataTypes") # Local type definisions
+    data_types: List[PydanticAludaDataType] = Field(default_factory=list, alias="dataTypes") # Local type definitions
     handlers: Optional[PydanticHandlers] = None
 
     @model_validator(mode='after')
@@ -298,7 +297,7 @@ def load_active_object_from_json_file(json_file_path: str) -> Optional[PydanticA
 
         # Pydantic automatically validates against the model structure on parsing
         # and uses alias for field names if specified in Config.
-        pydantic_ao = PydanticAludaActiveObject.parse_obj(data)
+        pydantic_ao = PydanticAludaActiveObject.model_validate(data)
         print(f"Successfully loaded and validated Active Object: {pydantic_ao.name}")
         return pydantic_ao
     except FileNotFoundError:
