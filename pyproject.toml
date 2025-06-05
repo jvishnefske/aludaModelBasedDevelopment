@@ -18,4 +18,7 @@ dependencies = [
 Homepage = "https://github.com/yourorg/aluda" # Placeholder
 
 [tool.pytest.ini_options]
+python_files = [
+    "test_toml_format.py"
+]
 pythonpath = ["src"]
