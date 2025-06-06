@@ -2,6 +2,7 @@ import toml
 from typing import List, Dict, Any
 from aluda.models.component import Component, Component  # Import Pydantic models
 
+
 def parse_system_model(file_path: str) -> List[Component]:
     """
     Parses a TOML system model file and returns a list of Aluda Component models.
@@ -20,9 +21,11 @@ def parse_system_model(file_path: str) -> List[Component]:
 
     components_list: List[Component] = []
 
-    raw_components_section = parsed_toml.get('components', {})
+    raw_components_section = parsed_toml.get("components", {})
     if not isinstance(raw_components_section, dict):
-        print(f"Warning: 'components' section in {file_path} is not a dictionary. No components parsed from this section.")
+        print(
+            f"Warning: 'components' section in {file_path} is not a dictionary. No components parsed from this section."
+        )
         return components_list
 
     for component_type_key, component_data_list in raw_components_section.items():
@@ -35,11 +38,14 @@ def parse_system_model(file_path: str) -> List[Component]:
                     # Pydantic will validate the structure.
                     component_model = Component(**component_data)
                     components_list.append(component_model)
-                except Exception as e: # Pydantic's ValidationError will be caught here
-                    print(f"Error validating component data for '{component_data.get('name', 'Unknown')}': {e}")
-                    raise # Re-raise for debugging during development
+                except Exception as e:  # Pydantic's ValidationError will be caught here
+                    print(
+                        f"Error validating component data for '{component_data.get('name', 'Unknown')}': {e}"
+                    )
+                    raise  # Re-raise for debugging during development
         else:
-            print(f"Warning: Expected a list of components for '{component_type_key}', got {type(component_data_list)}")
+            print(
+                f"Warning: Expected a list of components for '{component_type_key}', got {type(component_data_list)}"
+            )
 
     return components_list
-

@@ -1,10 +1,31 @@
 from aluda.transformer.cpp_ast_pydantic import (
-    TranslationUnit, IncludeDirective, FunctionDecl, StructDecl, Declaration, Parameter,
-    CompoundStmt, ExprStmt, IfStmt, ForStmt, WhileStmt, ReturnStmt, BreakStmt, ContinueStmt,
-    CallExpr, Identifier, Literal, BinaryOp, UnaryOp, MemberExpr, InitializerList, CppType,
-    Expr, Stmt
+    TranslationUnit,
+    IncludeDirective,
+    FunctionDecl,
+    StructDecl,
+    Declaration,
+    Parameter,
+    CompoundStmt,
+    ExprStmt,
+    IfStmt,
+    ForStmt,
+    WhileStmt,
+    ReturnStmt,
+    BreakStmt,
+    ContinueStmt,
+    CallExpr,
+    Identifier,
+    Literal,
+    BinaryOp,
+    UnaryOp,
+    MemberExpr,
+    InitializerList,
+    CppType,
+    Expr,
+    Stmt,
 )
 from typing import Union, List
+
 
 class CppPrinter:
     def __init__(self, indent_level: int = 0, indent_char: str = "    "):
@@ -18,7 +39,12 @@ class CppPrinter:
     def _add_line(self, line: str = ""):
         self.output_buffer.append(f"{self._indent()}{line}")
 
-    def _visit(self, node: Union[Expr, Stmt, Declaration, FunctionDecl, StructDecl, IncludeDirective, CppType]) -> str:
+    def _visit(
+        self,
+        node: Union[
+            Expr, Stmt, Declaration, FunctionDecl, StructDecl, IncludeDirective, CppType
+        ],
+    ) -> str:
         """Dispatches to the appropriate visit method."""
         if isinstance(node, TranslationUnit):
             return self.visit_TranslationUnit(node)
@@ -63,21 +89,21 @@ class CppPrinter:
         elif isinstance(node, InitializerList):
             return self.visit_InitializerList(node)
         elif isinstance(node, CppType):
-            return str(node) # Use the __str__ method of CppType
+            return str(node)  # Use the __str__ method of CppType
         else:
             raise TypeError(f"Unknown AST node type: {type(node).__name__}")
 
     def visit_TranslationUnit(self, node: TranslationUnit) -> str:
-        self.output_buffer = [] # Reset buffer
+        self.output_buffer = []  # Reset buffer
 
         for include_directive in node.includes:
             self._add_line(self._visit(include_directive))
-        self._add_line() # Empty line after includes
+        self._add_line()  # Empty line after includes
 
         for declaration in node.declarations:
             # Handles top-level declarations like functions and structs
             self._add_line(self._visit(declaration))
-            self._add_line() # Newline after each top-level declaration
+            self._add_line()  # Newline after each top-level declaration
 
         return "\n".join(self.output_buffer)
 
@@ -85,7 +111,7 @@ class CppPrinter:
         if node.is_system_include:
             return f"#include <{node.filename}>"
         else:
-            return f"#include \"{node.filename}\""
+            return f'#include "{node.filename}"'
 
     def visit_FunctionDecl(self, node: FunctionDecl) -> str:
         params = ", ".join(self._visit(p) for p in node.parameters)
@@ -111,7 +137,7 @@ class CppPrinter:
             self._add_line(self._visit(method))
         self.indent_level -= 1
         self._add_line("};")
-        return "" # Handled by _add_line calls
+        return ""  # Handled by _add_line calls
 
     def visit_Declaration(self, node: Declaration) -> str:
         decl_str = f"{self._visit(node.type)} {node.name}"
@@ -129,14 +155,14 @@ class CppPrinter:
         block_str = "{\n"
         self.indent_level += 1
         for stmt in node.body:
-            if isinstance(stmt, str): # Handle raw string comments
+            if isinstance(stmt, str):  # Handle raw string comments
                 block_str += f"{self._indent()}{stmt}\n"
             else:
                 stmt_output = self._visit(stmt)
                 if stmt_output:
-                    lines = stmt_output.split('\n')
+                    lines = stmt_output.split("\n")
                     for line in lines:
-                        if line.strip(): # Avoid extra indentation for empty lines
+                        if line.strip():  # Avoid extra indentation for empty lines
                             block_str += f"{self._indent()}{line}\n"
         self.indent_level -= 1
         block_str += self._indent() + "}"
@@ -186,7 +212,9 @@ class CppPrinter:
         return node.name
 
     def visit_Literal(self, node: Literal) -> str:
-        if node.literal_type == "raw_expr": # For special cases like ternary operator string
+        if (
+            node.literal_type == "raw_expr"
+        ):  # For special cases like ternary operator string
             return node.value
         return node.value
 
@@ -221,18 +249,19 @@ class CppPrinter:
         # For top-level TranslationUnit, it's fine. For individual function bodies, it's local scope.
         if isinstance(node, TranslationUnit):
             return self.visit_TranslationUnit(node)
-        else: # For a compound statement or declaration that needs to be templated in
-            self.output_buffer = [] # Reset for this segment
+        else:  # For a compound statement or declaration that needs to be templated in
+            self.output_buffer = []  # Reset for this segment
             # Special handling for single declaration if it's a FunctionDecl with body
             if isinstance(node, FunctionDecl) and node.body:
                 # Assuming this specific call is for printing only the body
                 # The full function declaration is handled by visit_FunctionDecl
                 return self.visit_CompoundStmt(node.body)
             elif isinstance(node, CompoundStmt):
-                 return self.visit_CompoundStmt(node)
+                return self.visit_CompoundStmt(node)
             else:
-                 # Fallback for unexpected nodes used in templates
-                 # Should generate the full syntax from top
-                 self._add_line(f"// ERROR: Unexpected Node Type for Direct Printing: {type(node).__name__}")
-                 return f"/* {type(node).__name__} */" # Fallback text
-
+                # Fallback for unexpected nodes used in templates
+                # Should generate the full syntax from top
+                self._add_line(
+                    f"// ERROR: Unexpected Node Type for Direct Printing: {type(node).__name__}"
+                )
+                return f"/* {type(node).__name__} */"  # Fallback text
