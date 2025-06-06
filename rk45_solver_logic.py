@@ -7,7 +7,10 @@ def _compute_derivatives(t: float, y: list[float]) -> list[float]:
     # dy/dt = -0.1 * y
     return [-0.1 * v for v in y]
 
-def run_rk45_step(current_time: float, current_state_values: list[float], dt: float) -> tuple[float, list[float]]:
+
+def run_rk45_step(
+    current_time: float, current_state_values: list[float], dt: float
+) -> tuple[float, list[float]]:
     # This is a simplified Euler-like step for demonstration purposes
     # of the AST transformation. A full RK45 algorithm is more complex.
     # This function would represent the core R45 step implementation.
@@ -17,10 +20,13 @@ def run_rk45_step(current_time: float, current_state_values: list[float], dt: fl
     k1 = [dt * d for d in k1_derivs]
 
     # y_{n+1} = y_n + K1 (simple Euler for now)
-    new_state_values = [current_state_values[i] + k1[i] for i in range(len(current_state_values))]
+    new_state_values = [
+        current_state_values[i] + k1[i] for i in range(len(current_state_values))
+    ]
     new_time = current_time + dt
 
     return (new_time, new_state_values)
+
 
 # Internal component logic would call `run_rk45_step` when new
 # `state_time_in` and `config_in` messages arrive, and then
