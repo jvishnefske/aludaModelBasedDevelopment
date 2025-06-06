@@ -1,23 +1,46 @@
 import pytest
 import ast
-from aluda.transformer.python_to_cpp import python_code_to_cpp_ast, PythonToCppTransformer
-from aluda.transformer.cpp_ast_pydantic import (
-    TranslationUnit, FunctionDecl, CompoundStmt, ReturnStmt, Literal,
-    Identifier, BinaryOp, BinaryOpKind, UnaryOp, UnaryOpKind, CallExpr,
-    MemberExpr, Declaration, ExprStmt, IfStmt, ForStmt, WhileStmt,
-    BreakStmt, ContinueStmt, InitializerList, CppType
+from aluda.transformer.python_to_cpp import (
+    python_code_to_cpp_ast,
+    PythonToCppTransformer,
 )
-from aluda.codegen.cpp_printer import CppPrinter # For human-readable output
+from aluda.transformer.cpp_ast_pydantic import (
+    TranslationUnit,
+    FunctionDecl,
+    CompoundStmt,
+    ReturnStmt,
+    Literal,
+    Identifier,
+    BinaryOp,
+    BinaryOpKind,
+    UnaryOp,
+    UnaryOpKind,
+    CallExpr,
+    MemberExpr,
+    Declaration,
+    ExprStmt,
+    IfStmt,
+    ForStmt,
+    WhileStmt,
+    BreakStmt,
+    ContinueStmt,
+    InitializerList,
+    CppType,
+)
+from aluda.codegen.cpp_printer import CppPrinter  # For human-readable output
+
 
 def create_transformer_and_visit(python_code: str) -> TranslationUnit:
     transformer = PythonToCppTransformer()
     return transformer.visit(ast.parse(python_code))
+
 
 def print_cpp_code(cpp_ast: TranslationUnit):
     printer = CppPrinter()
     print("\n--- Generated C++ Code ---")
     print(printer.generate_code(cpp_ast))
     print("--------------------------")
+
 
 # Test for handling basic function definition
 def test_function_definition():
@@ -31,16 +54,22 @@ def test_function_definition():
     assert func_decl.name == "my_func"
     assert str(func_decl.return_type) == "bool"
     assert len(func_decl.parameters) == 2
-    assert func_decl.parameters[0].name == "a" and str(func_decl.parameters[0].type) == "int"
-    assert func_decl.parameters[1].name == "b_val" and str(func_decl.parameters[1].type) == "float"
+    assert (
+        func_decl.parameters[0].name == "a"
+        and str(func_decl.parameters[0].type) == "int"
+    )
+    assert (
+        func_decl.parameters[1].name == "b_val"
+        and str(func_decl.parameters[1].type) == "float"
+    )
     assert isinstance(func_decl.body, CompoundStmt)
-    assert len(func_decl.body.body) == 2 # assignment and return
+    assert len(func_decl.body.body) == 2  # assignment and return
 
     # Test assignment
     assign_stmt = func_decl.body.body[0]
-    assert isinstance(assign_stmt, Declaration) # Auto-inferred 'c'
+    assert isinstance(assign_stmt, Declaration)  # Auto-inferred 'c'
     assert assign_stmt.name == "c"
-    assert str(assign_stmt.type) == "double" # int + float -> double
+    assert str(assign_stmt.type) == "double"  # int + float -> double
     assert isinstance(assign_stmt.init, BinaryOp)
 
     # Test return statement
@@ -51,6 +80,7 @@ def test_function_definition():
 
     # printer = CppPrinter()
     # print(printer.generate_code(cpp_ast))
+
 
 # Test for literals
 def test_literals():
@@ -73,12 +103,37 @@ my_dict = {"key": 1, "val": 2}
 
     decls = cpp_ast.declarations
     # assert len(decls) == 6 # x, y, name, is_active, nothing, my_list, my_dict
-    assert len(decls) == 7 # Corrected assertion for all 7 literals
-    assert isinstance(decls[0], Declaration) and decls[0].name == "x" and str(decls[0].type) == "int" and decls[0].init.value == "10"
-    assert isinstance(decls[1], Declaration) and decls[1].name == "y" and str(decls[1].type) == "double" and decls[1].init.value == "3.14"
-    assert isinstance(decls[2], Declaration) and decls[2].name == "name" and str(decls[2].type) == "std::string" and decls[2].init.value == '"Aluda"'
-    assert isinstance(decls[3], Declaration) and decls[3].name == "is_active" and str(decls[3].type) == "bool" and decls[3].init.value == "true"
-    assert isinstance(decls[4], Declaration) and decls[4].name == "nothing" and str(decls[4].type) == "void*" and decls[4].init.value == "nullptr"
+    assert len(decls) == 7  # Corrected assertion for all 7 literals
+    assert (
+        isinstance(decls[0], Declaration)
+        and decls[0].name == "x"
+        and str(decls[0].type) == "int"
+        and decls[0].init.value == "10"
+    )
+    assert (
+        isinstance(decls[1], Declaration)
+        and decls[1].name == "y"
+        and str(decls[1].type) == "double"
+        and decls[1].init.value == "3.14"
+    )
+    assert (
+        isinstance(decls[2], Declaration)
+        and decls[2].name == "name"
+        and str(decls[2].type) == "std::string"
+        and decls[2].init.value == '"Aluda"'
+    )
+    assert (
+        isinstance(decls[3], Declaration)
+        and decls[3].name == "is_active"
+        and str(decls[3].type) == "bool"
+        and decls[3].init.value == "true"
+    )
+    assert (
+        isinstance(decls[4], Declaration)
+        and decls[4].name == "nothing"
+        and str(decls[4].type) == "void*"
+        and decls[4].init.value == "nullptr"
+    )
 
     # my_list = [1, 2, 3]
     list_decl = decls[5]
@@ -93,6 +148,7 @@ my_dict = {"key": 1, "val": 2}
     # The test needs to be specific about the inferred types of the dictionary.
     # For now, manually inspect the `main.py` output.
 
+
 # Test for function calls (including print and len)
 def test_function_calls():
     python_code = """
@@ -104,21 +160,22 @@ def greet(name: str):
     cpp_ast = create_transformer_and_visit(python_code)
     func_decl = cpp_ast.declarations[0]
     assert func_decl.name == "greet"
-    
+
     # Check print statement
     print_stmt = func_decl.body.body[0]
-    assert isinstance(print_stmt, BinaryOp) # std::cout << .. << std::endl;
+    assert isinstance(print_stmt, BinaryOp)  # std::cout << .. << std::endl;
     assert print_stmt.op == BinaryOpKind.LEFT_SHIFT
     assert print_stmt.right.name == "std::endl"
     # Left side should be the concatenated string expression (needs more robust checking)
 
     # Check len() translation
     len_stmt = func_decl.body.body[2]
-    assert isinstance(len_stmt, BinaryOp) # std::cout << ...
-    len_call = len_stmt.left.right # Traverses the << chain
+    assert isinstance(len_stmt, BinaryOp)  # std::cout << ...
+    len_call = len_stmt.left.right  # Traverses the << chain
     assert isinstance(len_call, CallExpr)
     assert isinstance(len_call.callee, MemberExpr)
-    assert len_call.callee.member == "size" # or "length" depending on heuristic
+    assert len_call.callee.member == "size"  # or "length" depending on heuristic
+
 
 # Test for if/else
 def test_if_else_statements():
@@ -137,9 +194,10 @@ def check_temp(temp: float):
     assert isinstance(if_stmt, IfStmt)
     assert isinstance(if_stmt.condition, BinaryOp)
     assert isinstance(if_stmt.then_branch, CompoundStmt)
-    assert isinstance(if_stmt.else_branch, IfStmt) # elif is nested if
+    assert isinstance(if_stmt.else_branch, IfStmt)  # elif is nested if
     nested_if = if_stmt.else_branch
-    assert isinstance(nested_if.else_branch, CompoundStmt) # final else block
+    assert isinstance(nested_if.else_branch, CompoundStmt)  # final else block
+
 
 # Test for for loop (range only)
 def test_for_loop():
@@ -163,6 +221,7 @@ def sum_to_n(n: int) -> int:
 
     # print_cpp_code(cpp_ast)
 
+
 # Test for while loop
 def test_while_loop():
     python_code = """
@@ -181,6 +240,7 @@ def countdown(n: int):
 
     # print_cpp_code(cpp_ast)
 
+
 # Test for break/continue
 def test_break_continue():
     python_code = """
@@ -196,12 +256,13 @@ def loop_control(n: int):
     func_decl = cpp_ast.declarations[0]
     for_stmt = func_decl.body.body[0]
     assert isinstance(for_stmt.body, CompoundStmt)
-    assert isinstance(for_stmt.body.body[0], IfStmt) # if i == 5: break
+    assert isinstance(for_stmt.body.body[0], IfStmt)  # if i == 5: break
     assert isinstance(for_stmt.body.body[0].then_branch.body[0], BreakStmt)
-    assert isinstance(for_stmt.body.body[1], IfStmt) # if i % 2 == 0: continue
+    assert isinstance(for_stmt.body.body[1], IfStmt)  # if i % 2 == 0: continue
     assert isinstance(for_stmt.body.body[1].then_branch.body[0], ContinueStmt)
 
     # print_cpp_code(cpp_ast)
+
 
 # Test function with tuple return and tuple unpacking
 def test_function_tuple_return_and_unpacking():
@@ -221,23 +282,28 @@ def process_coords():
     assert isinstance(get_coords_func, FunctionDecl)
     assert get_coords_func.name == "get_coords"
     assert str(get_coords_func.return_type) == "std::tuple<float, float>"
-    assert ("tuple", True) in set((inc.filename, inc.is_system_include) for inc in cpp_ast.includes)
+    assert ("tuple", True) in set(
+        (inc.filename, inc.is_system_include) for inc in cpp_ast.includes
+    )
 
     # Check process_coords function with tuple unpacking
     process_coords_func = cpp_ast.declarations[1]
     assert isinstance(process_coords_func, FunctionDecl)
     assert process_coords_func.name == "process_coords"
-    
+
     # a, b = get_coords(10.0, 20.0) should translate to something like `auto a, b = get_coords(...)`
     # or `auto [a, b = get_coords(...)` (C++17 structured bindings)
     # Current implementation will convert `a,b` to "a, b" identifier
     assign_stmt = process_coords_func.body.body[0]
     assert isinstance(assign_stmt, Declaration)
-    assert assign_stmt.name == "a, b" # This might be where structured binding or tie needs to be added by codegen
+    assert (
+        assign_stmt.name == "a, b"
+    )  # This might be where structured binding or tie needs to be added by codegen
     assert isinstance(assign_stmt.init, CallExpr)
     assert assign_stmt.init.callee.name == "get_coords"
 
     # print_cpp_code(cpp_ast)
+
 
 # Test complex boolean operations
 def test_complex_boolean_ops():
@@ -252,19 +318,20 @@ def check_conditions(a: bool, b: bool, c: bool) -> bool:
     if_stmt = func_decl.body.body[0]
     assert isinstance(if_stmt.condition, BinaryOp)
     assert if_stmt.condition.op == BinaryOpKind.LOGICAL_OR
-    
+
     left_cond = if_stmt.condition.left
     right_cond = if_stmt.condition.right
-    
+
     assert isinstance(left_cond, BinaryOp)
     assert left_cond.op == BinaryOpKind.LOGICAL_AND
     assert left_cond.left.name == "a" and left_cond.right.name == "b"
-    
+
     assert isinstance(right_cond, UnaryOp)
     assert right_cond.op == UnaryOpKind.NOT
     assert right_cond.operand.name == "c"
 
     # print_cpp_code(cpp_ast)
+
 
 # Test comparison chains
 def test_comparison_chains():
@@ -275,7 +342,7 @@ def is_between(val: int, lower: int, upper: int) -> bool:
     cpp_ast = create_transformer_and_visit(python_code)
     func_decl = cpp_ast.declarations[0]
     return_stmt = func_decl.body.body[0]
-    
+
     # (lower <= val) && (val < upper)
     top_level_and = return_stmt.value
     assert isinstance(top_level_and, BinaryOp)
@@ -296,6 +363,7 @@ def is_between(val: int, lower: int, upper: int) -> bool:
 
     # print_cpp_code(cpp_ast)
 
+
 # Test for AludaMessage type in function parameters/return
 def test_aluda_message_type_mapping():
     python_code = """
@@ -313,7 +381,9 @@ def process_sensor_data(data: ThermostatSensorData) -> ThermostatValveState:
     # Check object creation `ThermostatValveState(...)`
     if_stmt = func_decl.body.body[0]
     return_true = if_stmt.then_branch.body[0]
-    assert return_true.value.callee.name == "ThermostatValveState" # Constructor call
-    assert len(return_true.value.arguments) == 2 # Arguments should be passed in C++ constructor
+    assert return_true.value.callee.name == "ThermostatValveState"  # Constructor call
+    assert (
+        len(return_true.value.arguments) == 2
+    )  # Arguments should be passed in C++ constructor
 
     # print_cpp_code(cpp_ast)
