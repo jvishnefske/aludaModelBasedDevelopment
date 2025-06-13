@@ -150,7 +150,35 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
                 return CppType(name="std::tuple", template_args=template_args)
 
-        return CppType(name="auto")
+            # Handle list[float] -> std::vector<float>
+            elif (
+                isinstance(annotation.value, ast.Name)
+                and annotation.value.id == "list"
+            ):
+                # Add vector include
+                if not any(inc.filename == "vector" for inc in self.includes):
+                    self.includes.append(
+                        IncludeDirective(filename="vector", is_system_include=True)
+                    )
+
+                # Extract template argument (assuming list has one type argument)
+                template_args = []
+                if isinstance(annotation.slice, ast.Name):
+                    template_args.append(
+                        self._extract_type_from_annotation(annotation.slice)
+                    )
+                # TODO: Handle other list slice types if needed
+
+                # Ensure the template argument is float for list[float]
+                if (
+                    len(template_args) == 1
+                    and template_args[0].name == "float"
+                    and not template_args[0].template_args
+                ):
+                    return CppType(name="std::vector", template_args=template_args)
+
+
+        return CppType(name="auto") # Default to auto if type is not recognized
 
     def visit_Return(self, node: ast.Return) -> ReturnStmt:
         """Visit a Python return statement."""

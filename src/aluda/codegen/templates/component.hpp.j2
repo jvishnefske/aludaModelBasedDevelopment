@@ -13,16 +13,15 @@ namespace {{ component.namespace }} {
 #include <tuple>      // For std::tuple (for RK45 solver return type)
 
 // Aluda Message and Serialization Includes
-#include <AludaMessages/AludaSerialization.hpp> // Base serialization utilities
+#include "AludaMessages/AludaSerialization.hpp" // Base serialization utilities
 {% for msg in all_message_types %}
-#include <AludaMessages/{{ msg }}.hpp>
+#include "AludaMessages/{{ msg }}.hpp"
 {% endfor %}
 
 // Include generated C++ for python_logic blocks (forward declaration if functions are internal)
-// For simplicity, these are assumed to be static functions or free functions for now
-// and will be defined in their respective .cpp and included.
+// These are defined in their respective .cpp files and included here.
 {% for block_name in component.python_logic.keys() %}
-#include <CppGenerated/{{ component.name }}/{{ block_name }}.hpp>
+#include "CppGenerated/{{ component.name }}/{{ block_name }}.hpp"
 {% endfor %}
 
 // Component Base Class (a simple stub for now, for common interface/name)

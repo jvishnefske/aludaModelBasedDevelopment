@@ -128,10 +128,10 @@ def test_code_generation_produces_files(run_code_generation):
     assert (rk45_dir / "RK45Solver.cpp").exists()
     assert (rk45_dir / "RK45SolverTest.cpp").exists()
     assert (
-        rk45_dir / "CppGenerated" / "RK45Solver" / "rk45_step_function.hpp"
+        rk45_dir / "CppGenerated" / "RK45Solver" / "run_rk45_step.hpp"
     ).exists()
     assert (
-        rk44_dir / "CppGenerated" / "RK45Solver" / "rk45_step_function.cpp"
+        rk45_dir / "CppGenerated" / "RK45Solver" / "run_rk45_step.cpp"
     ).exists()
 
     # Check Thermostat component files

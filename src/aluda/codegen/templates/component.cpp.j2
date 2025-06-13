@@ -353,29 +353,12 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
     return current_state; // No matching transition found, or condition not met
 }
 
-// --- Generated Python Logic Implementations (as C++ methods) ---
-{% for block_name, cpp_ast_for_block in transformed_python_logic.items() %}
-    {% for decl in cpp_ast_for_block.declarations %}
-        {% if decl.__class__.__name__ == "Loop" %} {# Assuming Loop is an AST node, or directly handle CompoundStmt for body #}
-        // This is a placeholder for `generate_code` to properly print function body.
-        {# The main function of the block is decl.name == block_name #}
-        {# Here, we print all declarations within the transformed block. #}
-        {{ decl.return_type }} {{ component.name }}::{{ decl.name }}(
-        {%- for param in decl.parameters -%}
-            const {{ param.type }}& {{ param.name }}
-            {%- if not loop.last -%}, {% endif -%}
-        {%- endfor -%}
-        )
-        // Raw Python Logic Block (for reference):
-        // {% for line in python_logic_raw[block_name].split('\n') %}
-        //   {{ line }}
-        // {% endfor %}
-        {{ printer.generate_code(decl.body) | indent(4) }}
-        {% endif %}
-    {% endfor %}
-{% endfor %}
-
 {% endif %} // if component.state_machine
+
+// Note: Generated Python Logic Implementations are in separate CppGenerated/*.cpp files.
+// This component.cpp file calls those functions as needed.
+
+{% if component.namespace %}
 
 {% if component.namespace %}
 } // namespace {{ component.namespace }}

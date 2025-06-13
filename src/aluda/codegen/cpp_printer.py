@@ -250,27 +250,22 @@ class CppPrinter:
             return f"{str(node.context_type)}{{{elements_str}}}"
         return f"{{{elements_str}}}"
 
-    def generate_code(self, node: TranslationUnit) -> str:
-        # A bit of a hack: if called repeatedly, reset output_buffer
-        # For top-level TranslationUnit, it's fine. For individual function bodies, it's local scope.
-        if isinstance(node, TranslationUnit):
-            return self.visit_TranslationUnit(node)
-        else:  # For a compound statement or declaration that needs to be templated in
-            self.output_buffer = []  # Reset for this segment
-            # Special handling for single declaration if it's a FunctionDecl with body
-            if isinstance(node, FunctionDecl) and node.body:
-                # Assuming this specific call is for printing only the body
-                # The full function declaration is handled by visit_FunctionDecl
-                return self.visit_CompoundStmt(node.body)
-            elif isinstance(node, CompoundStmt):
-                return self.visit_CompoundStmt(node)
-            else:
-                # Fallback for unexpected nodes used in templates
-                # Should generate the full syntax from top
-                self._add_line(
-                    f"// ERROR: Unexpected Node Type for Direct Printing: {type(node).__name__}"
-                )
-                return f"/* {type(node).__name__} */"  # Fallback text
+    def generate_code(self, node: Union[TranslationUnit, FunctionDecl, CompoundStmt, Stmt, Expr]) -> str:
+        """
+        Generates C++ code for a given AST node.
+        Resets the internal buffer for each call to allow generating code snippets.
+        """
+        self.output_buffer = [] # Reset buffer for each generation call
+        # The _visit method handles the actual recursive traversal and printing
+        result = self._visit(node)
+
+        # If the node was a CompoundStmt or similar that uses _add_line,
+        # the result of _visit might be empty, and the content is in the buffer.
+        # Otherwise, _visit returns the string directly.
+        if self.output_buffer:
+            return "\n".join(self.output_buffer)
+        else:
+            return result
 
     def visit_DeclStmt(self, node: DeclStmt) -> str:
         # Generate code for declaration statement
