@@ -345,6 +345,7 @@ static {{ printer.generate_code(decl, class_name=component.name) }}
     {% else %}
 {{ printer.generate_code(decl, class_name=component.name) }}
     {% endif %}
+{% endif %} {# Missing endif for 'if decl.name in python_logic_functions' #}
 {% endfor %}
 {% endfor %}
 
