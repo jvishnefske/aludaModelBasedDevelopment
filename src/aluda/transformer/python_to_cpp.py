@@ -1,5 +1,5 @@
 import ast
-from typing import List, Optional, Type, Any
+from typing import List, Optional, Type, Any, Union
 
 from .cpp_ast_pydantic import (
     TranslationUnit,
@@ -57,12 +57,22 @@ class PythonToCppTransformer(ast.NodeVisitor):
         # For now, return None for unhandled nodes, except for Pass
         if isinstance(node, ast.Pass):
             return None # Pass statements don't translate to C++ statements directly
+        
+        # For unhandled nodes, print a warning and return None
+        print(f"Warning: Unhandled Python AST node type: {type(node).__name__}. Skipping.")
         return None
 
     def visit_Module(self, node: ast.Module) -> TranslationUnit:
         """Visit a Python module and convert to C++ TranslationUnit."""
-        # Add default includes
-        self.includes = [IncludeDirective(filename="iostream", is_system_include=True)]
+        # Add default includes that are almost always needed
+        self.includes = [
+            IncludeDirective(filename="iostream", is_system_include=True),
+            IncludeDirective(filename="string", is_system_include=True),
+            IncludeDirective(filename="vector", is_system_include=True),
+            IncludeDirective(filename="map", is_system_include=True),
+            IncludeDirective(filename="tuple", is_system_include=True),
+            IncludeDirective(filename="stdexcept", is_system_include=True), # For from_string error
+        ]
 
         # Process all statements in the module
         for stmt in node.body:
@@ -99,18 +109,12 @@ class PythonToCppTransformer(ast.NodeVisitor):
             else:
                 # Heuristic: if no type annotation, assume std::string for 'mode' or 'event_type'
                 # and std::map for 'CUSTOM_STATIC_SM_TRANSITIONS'
-                if arg.arg == "current_mode" or arg.arg == "event_type" or arg.arg == "old_mode" or arg.arg == "new_mode":
+                if arg.arg in ["current_mode", "event_type", "old_mode", "new_mode"]:
                     param_type = CppType(name="std::string")
-                    if not any(inc.filename == "string" for inc in self.includes):
-                        self.includes.append(IncludeDirective(filename="string", is_system_include=True))
                 elif arg.arg == "CUSTOM_STATIC_SM_TRANSITIONS":
                     # This is a complex type, assuming std::map<std::string, std::map<std::string, std::string>>
+                    # This specific type might need to be passed as a reference or const reference
                     param_type = CppType(name="const std::map<std::string, std::map<std::string, std::string>>&")
-                    if not any(inc.filename == "map" for inc in self.includes):
-                        self.includes.append(IncludeDirective(filename="map", is_system_include=True))
-                    if not any(inc.filename == "string" for inc in self.includes):
-                        self.includes.append(IncludeDirective(filename="string", is_system_include=True))
-
 
             parameters.append(Parameter(name=arg.arg, type=param_type))
 
@@ -118,7 +122,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
         body_stmts = []
         for stmt in node.body:
             cpp_stmt = self.visit(stmt)
-            if cpp_stmt:
+            if isinstance(cpp_stmt, list): # Handle cases where a visit returns multiple statements (e.g., tuple unpacking)
+                body_stmts.extend(cpp_stmt)
+            elif cpp_stmt:
                 body_stmts.append(cpp_stmt)
 
         # If function is not void and has no explicit return, add a default return
@@ -126,20 +132,25 @@ class PythonToCppTransformer(ast.NodeVisitor):
             # Heuristic: return default-constructed value for common types
             if return_type.name == "std::string":
                 body_stmts.append(ReturnStmt(value=Literal(value='""', literal_type="str")))
-            elif return_type.name == "int":
+            elif return_type.name in ["int", "int32_t"]:
                 body_stmts.append(ReturnStmt(value=Literal(value="0", literal_type="int")))
-            elif return_type.name == "float" or return_type.name == "double":
+            elif return_type.name in ["float", "double"]:
                 body_stmts.append(ReturnStmt(value=Literal(value="0.0f", literal_type="float")))
             elif return_type.name == "bool":
                 body_stmts.append(ReturnStmt(value=Literal(value="false", literal_type="bool")))
             elif return_type.name == "std::vector":
                 body_stmts.append(ReturnStmt(value=InitializerList(elements=[], context_type=return_type)))
             elif return_type.name == "std::tuple":
-                # For tuple, need to return a tuple of default-constructed elements
-                # This is complex without knowing the tuple's template args here.
-                # For now, return a default-constructed tuple if possible, or empty.
-                # A more robust solution would require passing template args to CppType.
-                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name="std::make_tuple"), arguments=[])))
+                value_args = []
+                if return_type.template_args:
+                    for arg_type in return_type.template_args:
+                        if arg_type.name == "float":
+                            value_args.append(Literal(value="0.0f", literal_type="float"))
+                        elif arg_type.name == "std::vector":
+                            value_args.append(InitializerList(elements=[], context_type=arg_type))
+                        else:
+                            value_args.append(Literal(value="{}", literal_type="raw_expr")) # Default construct
+                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name="std::make_tuple"), arguments=value_args)))
             elif return_type.name.startswith("AludaMessages::"):
                 # For custom Aluda messages, default construct
                 body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=[])))
@@ -161,24 +172,18 @@ class PythonToCppTransformer(ast.NodeVisitor):
         """Extract C++ type from Python type annotation."""
         if isinstance(annotation, ast.Name):
             type_map = {
-                "int": "int",
+                "int": "int32_t", # Use fixed-width int
                 "float": "float",
                 "str": "std::string",
                 "bool": "bool",
-                "ThermostatSensorData": "AludaMessages::ThermostatSensorData", # Add namespace
-                "ThermostatValveState": "AludaMessages::ThermostatValveState", # Add namespace
-                "RK45Config": "AludaMessages::RK45Config", # Add namespace
-                "VectorState": "AludaMessages::VectorState", # Add namespace
+                # Map Aluda message types to their C++ namespace
+                "ThermostatSensorData": "AludaMessages::ThermostatSensorData",
+                "ThermostatValveState": "AludaMessages::ThermostatValveState",
+                "RK45Config": "AludaMessages::RK45Config",
+                "VectorState": "AludaMessages::VectorState",
+                "ThermostatMode": "AludaMessages::ThermostatMode", # Enum
             }
             cpp_name = type_map.get(annotation.id, annotation.id)
-
-            # Add string include if needed
-            if cpp_name == "std::string":
-                if not any(inc.filename == "string" for inc in self.includes):
-                    self.includes.append(
-                        IncludeDirective(filename="string", is_system_include=True)
-                    )
-
             return CppType(name=cpp_name)
 
         elif isinstance(annotation, ast.Subscript):
@@ -187,22 +192,14 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 isinstance(annotation.value, ast.Name)
                 and annotation.value.id == "tuple"
             ):
-                # Add tuple include
-                if not any(inc.filename == "tuple" for inc in self.includes):
-                    self.includes.append(
-                        IncludeDirective(filename="tuple", is_system_include=True)
-                    )
-
-                # Extract template arguments
                 template_args = []
                 if isinstance(annotation.slice, ast.Tuple):
                     for elt in annotation.slice.elts:
                         template_args.append(self._extract_type_from_annotation(elt))
-                else:
+                else: # Single element tuple, e.g., tuple[float]
                     template_args.append(
                         self._extract_type_from_annotation(annotation.slice)
                     )
-
                 return CppType(name="std::tuple", template_args=template_args)
 
             # Handle list[float] -> std::vector<float>
@@ -210,28 +207,18 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 isinstance(annotation.value, ast.Name)
                 and annotation.value.id == "list"
             ):
-                # Add vector include
-                if not any(inc.filename == "vector" for inc in self.includes):
-                    self.includes.append(
-                        IncludeDirective(filename="vector", is_system_include=True)
-                    )
-
-                # Extract template argument (assuming list has one type argument)
                 template_args = []
                 if isinstance(annotation.slice, ast.Name):
                     template_args.append(
                         self._extract_type_from_annotation(annotation.slice)
                     )
-                # TODO: Handle other list slice types if needed
-
-                # Ensure the template argument is float for list[float]
-                if (
-                    len(template_args) == 1
-                    and template_args[0].name == "float"
-                    and not template_args[0].template_args
-                ):
+                elif isinstance(annotation.slice, ast.Subscript): # Handle List[List[int]]
+                    template_args.append(
+                        self._extract_type_from_annotation(annotation.slice)
+                    )
+                
+                if len(template_args) == 1:
                     return CppType(name="std::vector", template_args=template_args)
-
 
         return CppType(name="auto") # Default to auto if type is not recognized
 
@@ -246,16 +233,25 @@ class PythonToCppTransformer(ast.NodeVisitor):
             # but are typed to return something else.
             if self._current_function_return_type.name == "std::string":
                 value = Literal(value='""', literal_type="str")
-            elif self._current_function_return_type.name == "int":
+            elif self._current_function_return_type.name in ["int", "int32_t"]:
                 value = Literal(value="0", literal_type="int")
-            elif self._current_function_return_type.name == "float" or self._current_function_return_type.name == "double":
+            elif self._current_function_return_type.name in ["float", "double"]:
                 value = Literal(value="0.0f", literal_type="float")
             elif self._current_function_return_type.name == "bool":
                 value = Literal(value="false", literal_type="bool")
             elif self._current_function_return_type.name == "std::vector":
                 value = InitializerList(elements=[], context_type=self._current_function_return_type)
             elif self._current_function_return_type.name == "std::tuple":
-                value = CallExpr(callee=Identifier(name="std::make_tuple"), arguments=[])
+                value_args = []
+                if self._current_function_return_type.template_args:
+                    for arg_type in self._current_function_return_type.template_args:
+                        if arg_type.name == "float":
+                            value_args.append(Literal(value="0.0f", literal_type="float"))
+                        elif arg_type.name == "std::vector":
+                            value_args.append(InitializerList(elements=[], context_type=arg_type))
+                        else:
+                            value_args.append(Literal(value="{}", literal_type="raw_expr")) # Default construct
+                value = CallExpr(callee=Identifier(name="std::make_tuple"), arguments=value_args)
             elif self._current_function_return_type.name.startswith("AludaMessages::"):
                 value = CallExpr(callee=Identifier(name=self._current_function_return_type.name), arguments=[])
             else:
@@ -270,34 +266,40 @@ class PythonToCppTransformer(ast.NodeVisitor):
             return ExprStmt(expr=expr)
         return None
 
-    def visit_Assign(self, node: ast.Assign) -> DeclStmt:
+    def visit_Assign(self, node: ast.Assign) -> Union[DeclStmt, List[Stmt]]:
         """Visit a Python assignment statement."""
-        # Handle tuple unpacking: a, b = get_coords(10.0, 20.0)
+        # Handle tuple unpacking: a, b = func()
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Tuple):
-            # For tuple unpacking, create a single declaration with structured binding syntax
-            # This is a simplified approach - real C++17 structured bindings would be more complex
-            var_names = []
-            for elt in node.targets[0].elts:
+            # Generate a temporary variable for the tuple return
+            temp_var_name = "aluda_temp_tuple_result"
+            init_value = self.visit(node.value)
+            temp_decl = Declaration(name=temp_var_name, type=CppType(name="auto"), init=init_value)
+            
+            statements: List[Stmt] = [DeclStmt(decl=temp_decl)]
+
+            # Assign each element using std::get<N>()
+            for i, elt in enumerate(node.targets[0].elts):
                 if isinstance(elt, ast.Name):
-                    var_names.append(elt.id)
-
-            if var_names:
-                # Create a declaration with comma-separated names (simplified)
-                var_name = ", ".join(var_names)
-                init_value = self.visit(node.value)
-                var_type = CppType(name="auto")
-
-                decl = Declaration(name=var_name, type=var_type, init=init_value)
-                return DeclStmt(decl=decl)
+                    var_name = elt.id
+                    # Create a declaration for the unpacked variable
+                    unpacked_decl = Declaration(
+                        name=var_name,
+                        type=CppType(name="auto"), # Type will be inferred by C++
+                        init=CallExpr(
+                            callee=Identifier(name=f"std::get<{i}>"),
+                            arguments=[Identifier(name=temp_var_name)]
+                        )
+                    )
+                    statements.append(DeclStmt(decl=unpacked_decl))
+                else:
+                    print(f"Warning: Unsupported element in tuple unpacking: {type(elt).__name__}. Skipping.")
+            return statements
 
         # Handle simple assignments like x = value
         elif len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             var_name = node.targets[0].id
             init_value = self.visit(node.value)
             if init_value is None: # Ensure init_value is not None for auto declarations
-                # This should ideally not happen if all expressions are handled,
-                # but as a fallback, return a default-constructed literal if possible.
-                # This might indicate an unhandled expression type.
                 print(f"Warning: Initializer for '{var_name}' is None. Generating default.")
                 init_value = Literal(value="{}", literal_type="raw_expr") # Default empty initializer list
 
@@ -319,16 +321,11 @@ class PythonToCppTransformer(ast.NodeVisitor):
         elif isinstance(node.value, bool):
             return Literal(value="true" if node.value else "false", literal_type="bool")
         elif isinstance(node.value, str):
-            # Add string include if needed
-            if not any(inc.filename == "string" for inc in self.includes):
-                self.includes.append(
-                    IncludeDirective(filename="string", is_system_include=True)
-                )
             return Literal(value=f'"{node.value}"', literal_type="str")
         elif isinstance(node.value, int):
             return Literal(value=str(node.value), literal_type="int")
         elif isinstance(node.value, float):
-            return Literal(value=str(node.value), literal_type="float")
+            return Literal(value=f"{node.value}f", literal_type="float") # Add 'f' suffix for float literals
         else:
             value = str(node.value)
             literal_type = type(node.value).__name__
@@ -338,14 +335,12 @@ class PythonToCppTransformer(ast.NodeVisitor):
         """Visit a Python number (for older Python versions)."""
         value = str(node.n)
         literal_type = "int" if isinstance(node.n, int) else "float"
+        if literal_type == "float":
+            value += "f" # Add 'f' suffix
         return Literal(value=value, literal_type=literal_type)
 
     def visit_Str(self, node: ast.Str) -> Literal:
         """Visit a Python string (for older Python versions)."""
-        if not any(inc.filename == "string" for inc in self.includes):
-            self.includes.append(
-                IncludeDirective(filename="string", is_system_include=True)
-            )
         return Literal(value=f'"{node.s}"', literal_type="str")
 
     def visit_NameConstant(self, node: ast.NameConstant) -> Literal:
@@ -363,7 +358,12 @@ class PythonToCppTransformer(ast.NodeVisitor):
         """Visit a Python attribute access (member access)."""
         obj = self.visit(node.value)
         if obj:
-            return MemberExpr(object=obj, member=node.attr, is_arrow=False)
+            # Special handling for 'self.member' -> 'this->m_member'
+            if isinstance(obj, Identifier) and obj.name == "self":
+                # Prepend 'm_' to member name for C++ member variables
+                return MemberExpr(object=Identifier(name="this"), member=f"m_{node.attr}", is_arrow=True)
+            else:
+                return MemberExpr(object=obj, member=node.attr, is_arrow=False)
         return None
 
     def visit_Tuple(self, node: ast.Tuple) -> TupleExpr:
@@ -382,21 +382,18 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
             # Handle print() specially - convert to std::cout
             if func_name == "print":
-                # Add iostream include
-                if not any(inc.filename == "iostream" for inc in self.includes):
-                    self.includes.append(
-                        IncludeDirective(filename="iostream", is_system_include=True)
-                    )
-
-                # Convert print(args) to std::cout << arg1 << arg2 << std::endl
                 result = Identifier(name="std::cout")
 
-                for arg in node.args:
+                for i, arg in enumerate(node.args):
                     cpp_arg = self.visit(arg)
                     if cpp_arg:
                         result = BinaryOp(
                             op=BinaryOpKind.LEFT_SHIFT, left=result, right=cpp_arg
                         )
+                        if i < len(node.args) - 1: # Add space between arguments
+                            result = BinaryOp(
+                                op=BinaryOpKind.LEFT_SHIFT, left=result, right=Literal(value='" "', literal_type="str")
+                            )
 
                 # Add std::endl
                 result = BinaryOp(
@@ -404,15 +401,29 @@ class PythonToCppTransformer(ast.NodeVisitor):
                     left=result,
                     right=Identifier(name="std::endl"),
                 )
-
                 return result
-
+            
             # Handle len() function
             elif func_name == "len":
                 if node.args:
                     obj = self.visit(node.args[0])
                     if obj:
                         return MemberExpr(object=obj, member="size", is_arrow=False)
+            
+            # Handle eval() calls (often used for dynamic dispatch in Python logic)
+            # This is a simplification; a robust solution would involve a lookup table or function map.
+            # For now, if it's `eval(some_string_var)()`, we'll try to convert it to `this->some_string_var()`
+            elif func_name == "eval":
+                if len(node.args) == 1 and isinstance(node.args[0], ast.Name):
+                    # Assuming eval(func_name_str) -> this->func_name_str()
+                    # This is a very specific heuristic for the state machine actions/conditions
+                    return CallExpr(callee=MemberExpr(object=Identifier(name="this"), member=node.args[0].id, is_arrow=True), arguments=[])
+                elif len(node.args) == 1 and isinstance(node.args[0], ast.Call) and isinstance(node.args[0].func, ast.Name) and node.args[0].func.id == "find_state_by_name":
+                    # This is a specific pattern from the example, needs to be handled carefully
+                    # For now, we'll just return a placeholder or error, as this is complex.
+                    print("Warning: `eval(find_state_by_name(...))` pattern is not directly transpilable. Skipping.")
+                    return None
+
 
         # Default function call handling
         callee = self.visit(node.func)
@@ -438,6 +449,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 if original_callee_name in aluda_message_names:
                     # Prepend the namespace for C++
                     callee.name = f"AludaMessages::{original_callee_name}"
+                elif original_callee_name in ["to_string", "from_string"]: # Special handling for enum helpers
+                    callee.name = f"AludaMessages::{original_callee_name}"
 
             return CallExpr(callee=callee, arguments=arguments)
         return None
@@ -449,7 +462,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
             ast.Add: BinaryOpKind.ADD,
             ast.Sub: BinaryOpKind.SUBTRACT,
             ast.Mult: BinaryOpKind.MULTIPLY,
-            ast.Div: BinaryOpKind.DIVIDE,
+            ast.Div: BinaryOpKind.DIVIDE, # Note: Python 3 / is float division, // is integer division
             ast.Mod: BinaryOpKind.MODULO,
             ast.BitAnd: BinaryOpKind.BITWISE_AND,
             ast.BitOr: BinaryOpKind.BITWISE_OR,
@@ -458,7 +471,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
             ast.RShift: BinaryOpKind.RIGHT_SHIFT,
         }
 
-        op = op_map.get(type(node.op), BinaryOpKind.ADD)
+        op = op_map.get(type(node.op), BinaryOpKind.ADD) # Default to ADD if unknown
         left = self.visit(node.left)
         right = self.visit(node.right)
 
@@ -561,7 +574,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
         then_stmts = []
         for stmt in node.body:
             cpp_stmt = self.visit(stmt)
-            if cpp_stmt:
+            if isinstance(cpp_stmt, list):
+                then_stmts.extend(cpp_stmt)
+            elif cpp_stmt:
                 then_stmts.append(cpp_stmt)
         then_branch = CompoundStmt(body=then_stmts)
 
@@ -577,7 +592,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 else_stmts = []
                 for stmt in node.orelse:
                     cpp_stmt = self.visit(stmt)
-                    if cpp_stmt:
+                    if isinstance(cpp_stmt, list):
+                        else_stmts.extend(cpp_stmt)
+                    elif cpp_stmt:
                         else_stmts.append(cpp_stmt)
                 else_branch = CompoundStmt(body=else_stmts)
 
@@ -635,7 +652,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 body_stmts = []
                 for stmt in node.body:
                     cpp_stmt = self.visit(stmt)
-                    if cpp_stmt:
+                    if isinstance(cpp_stmt, list):
+                        body_stmts.extend(cpp_stmt)
+                    elif cpp_stmt:
                         body_stmts.append(cpp_stmt)
                 body = CompoundStmt(body=body_stmts)
 
@@ -654,7 +673,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
         body_stmts = []
         for stmt in node.body:
             cpp_stmt = self.visit(stmt)
-            if cpp_stmt:
+            if isinstance(cpp_stmt, list):
+                body_stmts.extend(cpp_stmt)
+            elif cpp_stmt:
                 body_stmts.append(cpp_stmt)
         body = CompoundStmt(body=body_stmts)
 
@@ -676,12 +697,6 @@ class PythonToCppTransformer(ast.NodeVisitor):
             if cpp_elt:
                 elements.append(cpp_elt)
 
-        # Add vector include
-        if not any(inc.filename == "vector" for inc in self.includes):
-            self.includes.append(
-                IncludeDirective(filename="vector", is_system_include=True)
-            )
-
         return InitializerList(elements=elements)
 
     def visit_Dict(self, node: ast.Dict) -> InitializerList:
@@ -692,14 +707,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
             key_expr = self.visit(key)
             value_expr = self.visit(value)
             if key_expr and value_expr:
-                # For now, represent as initializer list
-                elements.extend([key_expr, value_expr])
-
-        # Add map include
-        if not any(inc.filename == "map" for inc in self.includes):
-            self.includes.append(
-                IncludeDirective(filename="map", is_system_include=True)
-            )
+                # For now, represent as initializer list of pairs
+                elements.append(InitializerList(elements=[key_expr, value_expr]))
 
         return InitializerList(elements=elements)
 

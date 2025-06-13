@@ -1,24 +1,11 @@
 from pathlib import Path
-from typing import List, Dict, Type, Any
+from typing import List, Type, Any, Dict
 from jinja2 import Environment, FileSystemLoader
 
-from aluda.models.component import Component
-from aluda.models import ALUDA_MESSAGE_MODELS
+from aluda.models.component import Component, StateMachineDef, TelemetryChannel, Command, Event, Channel, Argument
 from aluda.transformer import python_code_to_cpp_ast
-# Ensure all these AST types are imported from cpp_ast_pydantic
-from src.aluda.transformer.cpp_ast_pydantic import (
-    FunctionDecl,
-    StructDecl,
-    ClassDecl,
-    IncludeDirective,
-    CppType,
-    Expr,
-    Stmt,
-    Declaration,
-    TranslationUnit,
-)
+from aluda.transformer.cpp_ast_pydantic import FunctionDecl, TranslationUnit # Import specific AST types
 from aluda.codegen.cpp_printer import CppPrinter
-from aluda.codegen.message_generator import MessageGenerator
 
 
 class ComponentGenerator:
@@ -27,197 +14,103 @@ class ComponentGenerator:
         self.template_env = Environment(
             loader=FileSystemLoader(template_dir), trim_blocks=True, lstrip_blocks=True
         )
-        self.cpp_printer = CppPrinter()  # Initialize CppPrinter here
+        # Load specific templates
+        self.component_hpp_template = self.template_env.get_template("component.hpp.j2")
+        self.component_cpp_template = self.template_env.get_template("component.cpp.j2")
+        self.cmake_lists_template = self.template_env.get_template("CMakeLists.txt.j2")
+        self.component_test_template = self.template_env.get_template("component_test.cpp.j2")
+        self.tests_cmake_template = self.template_env.get_template("tests/CMakeLists.txt.j2") # New template
+        self.cpp_printer = CppPrinter() # Initialize CppPrinter
 
     def generate_component(
         self, component: Component, project_name: str = "AludaProject"
     ):
         """
-        Generates C++ code and CMakeLists.txt for a single AludaComponent.
+        Generates C++ header and source files for a single component.
         """
-        comp_output_dir = self.output_base_dir / component.name
-        comp_output_dir.mkdir(parents=True, exist_ok=True)
-        (comp_output_dir / "AludaMessages").mkdir(
-            exist_ok=True
-        )  # Directory for message headers, though they're in global
-        # Removed: CppGenerated directories are no longer needed as python_logic functions are now member functions
-        # (comp_output_dir / "CppGenerated").mkdir(exist_ok=True)
-        # (comp_output_dir / "CppGenerated" / component.name).mkdir(exist_ok=True)
+        component_dir = self.output_base_dir / component.name
+        component_dir.mkdir(parents=True, exist_ok=True)
 
-        # 1. Transform python_logic to C++ AST and store raw Python code
-        transformed_python_logic_asts = {}
-        raw_python_logic_map = {}
-        python_logic_fndecls = {}  # To pass function signatures to header template
+        # 1. Transform python_logic to C++ AST and extract function declarations
+        transformed_python_logic_asts: Dict[str, TranslationUnit] = {}
+        python_logic_fndecls: Dict[str, FunctionDecl] = {} # Store FunctionDecl objects
         for block_name, python_code in component.python_logic.items():
             try:
                 cpp_ast = python_code_to_cpp_ast(python_code)
                 transformed_python_logic_asts[block_name] = cpp_ast
 
-                # Store raw Python code for potential comments in C++
-                raw_python_logic_map[block_name] = python_code
-
                 # Extract function declarations from the transformed AST
-                # Assuming each python_logic block should primarily contain one main function
-                # named after the block_name for now.
-                # If helper functions are generated, they will be part of the same Compilation Unit (component.cpp)
                 for decl in cpp_ast.declarations:
                     if isinstance(decl, FunctionDecl):
-                        # Store the FunctionDecl for header template.
-                        # We'll use the function's name as the key.
                         python_logic_fndecls[decl.name] = decl
             except Exception as e:
-                print(f"Error processing python_logic block '{block_name}': {e}")
-
-        # Collect all unique message types used by this component's channels, commands, events, telemetry
-        # This list informs which AludaMessages/*.hpp headers to include.
-        current_component_message_types = set()
-        for channel in component.channels:
-            current_component_message_types.add(channel.message_type)
-        for cmd in component.commands:
-            for arg in cmd.args:
-                current_component_message_types.add(
-                    arg.arg_type
-                )  # This might include primitives now
-        for event in component.events:
-            for arg in event.args:
-                current_component_message_types.add(arg.arg_type)
-        for tlm in component.telemetry:
-            current_component_message_types.add(tlm.data_type)
-
-        # Filter out built-in types from AludaMessageModels for inclusion in C++ `Aluda/AludaMessages` folder.
-        # We only need to include user-defined ones from AludaMessages folder.
-        filtered_message_types_for_includes = []
-        for msg_type_str in current_component_message_types:
-            # Simple heuristic: if it's not a primitive (int, float, bool, string), assume it's a custom message type
-            # And check if its explicitly part of our known ALUDA_MESSAGE_MODELS
-            if msg_type_str not in [
-                "int",
-                "float",
-                "double",
-                "bool",
-                "string",
-                "std::string",
-            ] and any(msg_type_str == model.__name__ for model in ALUDA_MESSAGE_MODELS):
-                filtered_message_types_for_includes.append(msg_type_str)
+                print(f"Error processing python_logic block '{block_name}' for component '{component.name}': {e}")
+                # Optionally, re-raise or handle more gracefully
 
         # 2. Generate C++ Component Header (.hpp)
-        header_template = self.template_env.get_template("component.hpp.j2")
-        header_content = header_template.render(
+        hpp_content = self.component_hpp_template.render(
             component=component,
-            project_name=project_name,
-            all_message_types=filtered_message_types_for_includes,  # Pass filtered list for includes
-            python_logic_functions=python_logic_fndecls,  # Used to declare methods in header
-            printer=self.cpp_printer, # Pass printer instance to template context
+            python_logic_functions=python_logic_fndecls, # Pass FunctionDecl objects
+            printer=self.cpp_printer # Pass printer instance
         )
-        with open(comp_output_dir / f"{component.name}.hpp", "w") as f:
-            f.write(header_content)
+        (component_dir / f"{component.name}.hpp").write_text(hpp_content)
         print(f"  Generated {component.name}.hpp")
 
         # 3. Generate C++ Component Source (.cpp)
-        cpp_template = self.template_env.get_template("component.cpp.j2")
-        cpp_content = cpp_template.render(
+        cpp_content = self.component_cpp_template.render(
             component=component,
-            project_name=project_name,
             transformed_python_logic=transformed_python_logic_asts, # Pass full ASTs
-            python_logic_raw=raw_python_logic_map,
-            all_message_types=filtered_message_types_for_includes,  # Pass filtered list for includes
-            printer=self.cpp_printer,  # Pass printer instance to template context
-            isinstance=isinstance,  # Add isinstance to template globals
-            # Pass AST types to the context for isinstance checks in templates
-            FunctionDecl=FunctionDecl,
-            StructDecl=StructDecl,
-            ClassDecl=ClassDecl,
-            IncludeDirective=IncludeDirective,
-            CppType=CppType,
-            Expr=Expr,
-            Stmt=Stmt,
-            Declaration=Declaration,
-            TranslationUnit=TranslationUnit,
+            python_logic_functions=python_logic_fndecls, # Pass FunctionDecl objects for context
+            printer=self.cpp_printer # Pass printer instance
         )
-        with open(comp_output_dir / f"{component.name}.cpp", "w") as f:
-            f.write(cpp_content)
+        (component_dir / f"{component.name}.cpp").write_text(cpp_content)
         print(f"  Generated {component.name}.cpp")
 
-        # 4. Removed: Generation of C++ for transformed python_logic blocks into separate files
-        # These functions are now member functions of the component class and are defined in component.cpp
-
-        # 5. Generate C++ GTest file
-        test_template = self.template_env.get_template("component_test.cpp.j2")
-        test_content = test_template.render(
+        # 4. Generate C++ GTest file
+        test_content = self.component_test_template.render(
             component=component,
-            project_name=project_name,
-            all_message_types=filtered_message_types_for_includes,  # Pass filtered list for includes
-            python_logic_functions=python_logic_fndecls,  # For testing generated logic methods
+            python_logic_functions=python_logic_fndecls, # For testing generated logic methods
+            printer=self.cpp_printer # Pass printer instance
         )
-        with open(comp_output_dir / f"{component.name}Test.cpp", "w") as f:
-            f.write(test_content)
+        (component_dir / f"{component.name}Test.cpp").write_text(test_content)
         print(f"  Generated {component.name}Test.cpp")
 
-        # 6. Generate CMakeLists.txt for the component
-        cmake_template = self.template_env.get_template("cmake_component.txt.j2")
-        cmake_content = cmake_template.render(
-            component=component,
-            project_name=project_name,
-            transformed_python_logic=transformed_python_logic_asts, # Still pass this for source file list (though now only component.cpp)
-        )
-        with open(comp_output_dir / "CMakeLists.txt", "w") as f:
-            f.write(cmake_content)
-        print(f"  Generated CMakeLists.txt for {component.name}")
+        # 5. Generate CMakeLists.txt for the component
+        # This is now handled by the top-level CMakeLists.txt and tests/CMakeLists.txt
+        # No individual component CMakeLists.txt needed anymore.
 
     def generate_top_level_cmake(
         self, components: List[Component], project_name: str, output_dir: str
     ):
-        """Generates the top-level CMakeLists.txt to include all components."""
-        top_cmake_path = Path(output_dir) / "CMakeLists.txt"
-        top_cmake_template = self.template_env.get_template("cmake_main.txt.j2")
-
-        main_cmake_content = top_cmake_template.render(
-            project_name=project_name, components=components
+        """
+        Generates the top-level CMakeLists.txt for the entire project.
+        """
+        cmake_content = self.cmake_lists_template.render(
+            project_name=project_name,
+            components=components
         )
-        with open(top_cmake_path, "w") as f:
-            f.write(main_cmake_content)
-        print(f"Generated top-level CMakeLists.txt at {top_cmake_path}")
+        (Path(output_dir) / "CMakeLists.txt").write_text(cmake_content)
+        print(f"Generated top-level CMakeLists.txt in {output_dir}")
+
+        # Generate CMakeLists.txt for the tests subdirectory
+        tests_cmake_dir = Path(output_dir) / "tests"
+        tests_cmake_dir.mkdir(parents=True, exist_ok=True) # Ensure tests directory exists
+        tests_cmake_content = self.tests_cmake_template.render(components=components)
+        (tests_cmake_dir / "CMakeLists.txt").write_text(tests_cmake_content)
+        print(f"Generated tests/CMakeLists.txt in {output_dir}/tests")
+
 
     def generate_all(
         self, components: List[Component], project_name: str = "AludaProject"
     ):
-        """Generates all C++ components and main CMakeLists.txt."""
-
-        # First, generate AludaMessage headers in their dedicated directory
-        messages_output_dir = self.output_base_dir / "AludaMessages"
-        messages_output_dir.mkdir(parents=True, exist_ok=True)
-        MessageGenerator().generate_all_messages(
-            ALUDA_MESSAGE_MODELS, str(messages_output_dir)
-        )
-
-        # Copy AludaSerialization.hpp into AludaMessages directory
-        import shutil
-        import os
-
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        serialization_header_src = os.path.join(current_dir, "AludaSerialization.hpp")
-        serialization_header_dst = self.output_base_dir / "AludaMessages" / "AludaSerialization.hpp"
-        if os.path.exists(serialization_header_src):
-            shutil.copyfile(serialization_header_src, serialization_header_dst)
-        else:
-            print(f"Warning: AludaSerialization.hpp not found at {serialization_header_src}")
-
-        # Copy AludaCborSupport.hpp into AludaMessages directory (or a common AludaSupport dir)
-        # For now, place it in AludaMessages for simplicity, but a dedicated 'AludaSupport' might be better long-term.
-        cbor_support_header_src = os.path.join(current_dir, "AludaCborSupport.hpp")
-        cbor_support_header_dst = self.output_base_dir / "AludaMessages" / "AludaCborSupport.hpp"
-        if os.path.exists(cbor_support_header_src):
-            shutil.copyfile(cbor_support_header_src, cbor_support_header_dst)
-        else:
-            print(f"Warning: AludaCborSupport.hpp not found at {cbor_support_header_src}")
-
-        # Then, generate each component
+        """
+        Generates all C++ files and CMake infrastructure for the given components.
+        """
+        # Generate individual component files and their tests
         for component in components:
             self.generate_component(component, project_name)
 
-        # Finally, generate the top-level CMakeLists.txt
-        self.generate_top_level_cmake(
-            components, project_name, str(self.output_base_dir)
-        )
+        # Generate top-level CMakeLists.txt and tests/CMakeLists.txt
+        self.generate_top_level_cmake(components, project_name, str(self.output_base_dir))
 
         print("\nAll C++ code generation complete!")

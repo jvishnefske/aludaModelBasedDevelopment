@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.19)
+project({{ project_name }} CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Recommended C++ compiler flags for embedded systems
+add_compile_options(
+    -Wall
+    -Wextra
+    -Werror
+    -fno-exceptions # Disable exceptions for low-resource environments
+    -fno-rtti       # Disable RTTI for low-resource environments
+)
+
+# Link-Time Optimization (LTO) for release builds
+if (CMAKE_BUILD_TYPE MATCHES "Release")
+    add_compile_options(-flto)
+    add_link_options(-flto)
+endif()
+
+# Include directories for generated messages and serialization utilities
+# These are placed directly in the generated_code root
+include_directories(${CMAKE_CURRENT_SOURCE_DIR})
+
+# Add a library for AludaMessages
+add_library(AludaMessages STATIC
+    AludaMessages.cpp
+    AludaSerialization.hpp # Included directly as a header, not compiled
+    AludaCborSupport.hpp # Included directly as a header, not compiled
+)
+target_include_directories(AludaMessages PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    $<INSTALL_INTERFACE:include>
+)
+
+# Add components as libraries
+{% for component in components %}
+add_library({{ component.name }} STATIC
+    {{ component.name }}/{{ component.name }}.cpp
+)
+target_include_directories({{ component.name }} PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}}> # For AludaMessages.hpp
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}}/{{ component.name }} # For component's own headers
+    $<INSTALL_INTERFACE:include>
+)
+target_link_libraries({{ component.name }} PRIVATE AludaMessages)
+{% endfor %}
+
+# Add the tests subdirectory
+add_subdirectory(tests)

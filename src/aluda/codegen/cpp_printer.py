@@ -248,8 +248,7 @@ class CppPrinter:
         left_str = self._visit(node.left)
         right_str = self._visit(node.right)
         # Add parentheses for correct operator precedence potentially
-        # For simplicity, we'll assume basic precedence for MVP
-        return f"({left_str} {node.op.value} {right_str})" # Added parentheses for safety
+        return f"({left_str} {node.op.value} {right_str})"
 
     def visit_UnaryOp(self, node: UnaryOp) -> str:
         operand_str = self._visit(node.operand)
@@ -296,6 +295,8 @@ class CppPrinter:
         return self._visit(node.decl) + ";"
 
     def visit_TupleExpr(self, node: "TupleExpr") -> str:
-        # Generate C++ code for tuple expression, e.g., a comma-separated list in parentheses
+        # This should ideally not be called directly for tuple unpacking,
+        # as tuple unpacking is handled by visit_Assign.
+        # If it's a standalone tuple literal, it might be used for std::make_tuple.
         elements_str = ", ".join(self._visit(elem) for elem in node.elements)
         return f"std::make_tuple({elements_str})"

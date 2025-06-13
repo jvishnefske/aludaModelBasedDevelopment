@@ -6,6 +6,7 @@
 #include <stdexcept> // For std::runtime_error
 #include <cstring>   // For memcpy
 #include <type_traits> // For std::is_enum_v, std::underlying_type_t
+#include <functional> // For std::function in read/write_vector
 
 namespace Aluda { namespace Serialization {
 
@@ -30,43 +31,44 @@ public:
         buffer.insert(buffer.end(), bytes, bytes + size);
     }
 
-    template<typename T>
-    Serializer& operator<<(const T& value) {
-        if constexpr (std::is_same_v<T, float>) {
-            write_bytes(&value, sizeof(float));
-        } else if constexpr (std::is_same_v<T, int32_t>) {
-            write_bytes(&value, sizeof(int32_t));
-        } else if constexpr (std::is_same_v<T, bool>) {
-            uint8_t b_val = value ? 1 : 0;
-            write_bytes(&b_val, sizeof(uint8_t));
-        } else if constexpr (std::is_same_v<T, std::string>) {
-            // Write string length first (as int32_t)
-            int32_t len = static_cast<int32_t>(value.length());
-            *this << len;
-            // Then write string data
-            write_bytes(value.data(), len);
-        } else if constexpr (std::is_enum_v<T>) {
-            // Serialize enums as their underlying integer type
-            *this << static_cast<std::underlying_type_t<T>>(value);
-        } else {
-            // Fallback for custom types: requires them to have their own operator<<
-            // This allows chaining for complex types (e.g., structs)
-            value.serialize(*this); // Assumes custom types have a serialize method
-        }
-        return *this;
+    // Specific write methods for primitive types
+    void write_float(float value) {
+        write_bytes(&value, sizeof(float));
     }
 
-    // Overload for std::vector<T>
+    void write_int32(int32_t value) {
+        write_bytes(&value, sizeof(int32_t));
+    }
+
+    void write_bool(bool value) {
+        uint8_t b_val = value ? 1 : 0;
+        write_bytes(&b_val, sizeof(uint8_t));
+    }
+
+    void write_string(const std::string& value) {
+        // Write string length first (as int32_t)
+        int32_t len = static_cast<int32_t>(value.length());
+        write_int32(len);
+        // Then write string data
+        write_bytes(value.data(), len);
+    }
+
+    // Generic write for custom types (requires them to have a serialize function)
     template<typename T>
-    Serializer& operator<<(const std::vector<T>& vec) {
+    void write_custom(const T& value) {
+        serialize(*this, value); // Assumes a global or namespaced serialize function
+    }
+
+    // Write for std::vector<T>
+    template<typename T, typename SerializeFn>
+    void write_vector(const std::vector<T>& vec, SerializeFn serialize_element) {
         // Write vector size first (as int32_t)
         int32_t size = static_cast<int32_t>(vec.size());
-        *this << size;
-        // Then write each element
+        write_int32(size);
+        // Then write each element using the provided serialize_element function
         for (const auto& item : vec) {
-            *this << item;
+            serialize_element(*this, item);
         }
-        return *this;
     }
 
     // Get the serialized buffer
@@ -101,44 +103,48 @@ public:
         current_pos += size;
     }
 
-    template<typename T>
-    Deserializer& operator>>(T& value) {
-        if constexpr (std::is_same_v<T, float>) {
-            read_bytes(&value, sizeof(float));
-        } else if constexpr (std::is_same_v<T, int32_t>) {
-            read_bytes(&value, sizeof(int32_t));
-        } else if constexpr (std::is_same_v<T, bool>) {
-            uint8_t b_val;
-            read_bytes(&b_val, sizeof(uint8_t));
-            value = (b_val != 0);
-        } else if constexpr (std::is_same_v<T, std::string>) {
-            // Read string length first
-            int32_t len;
-            *this >> len;
-            if (len < 0 || current_pos + len > buffer.size()) {
-                throw std::runtime_error("Deserialization error: Invalid string length or not enough data.");
-            }
-            value.assign(reinterpret_cast<const char*>(buffer.data() + current_pos), len);
-            current_pos += len;
-        } else if constexpr (std::is_enum_v<T>) {
-            // Deserialize enums from their underlying integer type
-            std::underlying_type_t<T> temp_val;
-            *this >> temp_val;
-            value = static_cast<T>(temp_val);
-        } else {
-            // Fallback for custom types: requires them to have their own operator>>
-            // This allows chaining for complex types (e.g., structs)
-            value.deserialize(*this); // Assumes custom types have a deserialize method
-        }
-        return *this;
+    // Specific read methods for primitive types
+    float read_float() {
+        float value;
+        read_bytes(&value, sizeof(float));
+        return value;
     }
 
-    // Overload for std::vector<T>
+    int32_t read_int32() {
+        int32_t value;
+        read_bytes(&value, sizeof(int32_t));
+        return value;
+    }
+
+    bool read_bool() {
+        uint8_t b_val;
+        read_bytes(&b_val, sizeof(uint8_t));
+        return (b_val != 0);
+    }
+
+    std::string read_string() {
+        // Read string length first
+        int32_t len = read_int32();
+        if (len < 0 || current_pos + len > buffer.size()) {
+            throw std::runtime_error("Deserialization error: Invalid string length or not enough data.");
+        }
+        std::string value;
+        value.assign(reinterpret_cast<const char*>(buffer.data() + current_pos), len);
+        current_pos += len;
+        return value;
+    }
+
+    // Generic read for custom types (requires them to have a deserialize function)
     template<typename T>
-    Deserializer& operator>>(std::vector<T>& vec) {
+    void read_custom(T& value) {
+        deserialize(*this, value); // Assumes a global or namespaced deserialize function
+    }
+
+    // Read for std::vector<T>
+    template<typename T, typename DeserializeFn>
+    void read_vector(std::vector<T>& vec, DeserializeFn deserialize_element) {
         // Read vector size first
-        int32_t size;
-        *this >> size;
+        int32_t size = read_int32();
         if (size < 0) {
             throw std::runtime_error("Deserialization error: Invalid vector size.");
         }
@@ -147,10 +153,9 @@ public:
         // Read each element
         for (int32_t i = 0; i < size; ++i) {
             T item;
-            *this >> item;
+            deserialize_element(*this, item);
             vec.push_back(item);
         }
-        return *this;
     }
 
     // Get the number of bytes read so far

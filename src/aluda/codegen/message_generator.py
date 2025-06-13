@@ -1,249 +1,215 @@
-from pydantic import BaseModel
-from typing import get_origin, get_args, List, Dict, Any, Type, Union
 import inspect
 from enum import Enum
+from typing import Any, List, Type, Union, get_origin, get_args
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+from pydantic.fields import FieldInfo
 
 
 class MessageGenerator:
     """
     Generates C++ struct definitions from AludaMessage Pydantic models.
+    It also generates serialization/deserialization methods for these structs.
     """
 
-    def __init__(self):
-        pass
+    def __init__(self, output_base_dir: str):
+        self.output_base_dir = Path(output_base_dir)
 
     def python_type_to_cpp_type(self, py_type: Type[Any]) -> str:
-        """Converts a Python type (or Pydantic field type) to a C++ type string."""
-        # Handle Python's type hints generics
+        """Converts a Python type to its corresponding C++ type string."""
         origin = get_origin(py_type)
         args = get_args(py_type)
 
         if origin is list:
-            if args:
-                return f"std::vector<{self.python_type_to_cpp_type(args[0])}>"
-            return "std::vector<void>"  # Should be handled by actual type
-        elif origin is dict:
-            if args and len(args) == 2:
-                return f"std::map<{self.python_type_to_cpp_type(args[0])}, {self.python_type_to_cpp_type(args[1])}>"
-            return "std::map<void, void>"  # Should be handled by actual type
-        elif origin is Union:  # Handle Optional[Type] which is Union[Type, NoneType]
-            # Assumes Optional is always `Union[X, NoneType]`
-            non_none_args = [arg for arg in args if arg is not type(None)]
-            if non_none_args:
-                return self.python_type_to_cpp_type(non_none_args[0])
-            return "void"  # Should not happen for Optional
-        # Handle enums (assuming they are str enums in Python)
-        elif inspect.isclass(py_type) and issubclass(py_type, Enum):
-            return py_type.__name__  # Use the enum's name directly as C++ type
-
-        # Basic type mapping
-        if py_type is int:
-            return "int32_t"  # Using fixed-width integers for embedded systems
-        elif py_type is float:
-            return "float"  # Default to float, could refine to double if specified
-        elif py_type is str:
+            if not args:
+                raise ValueError("List type must have a generic argument (e.g., List[int])")
+            return f"std::vector<{self.python_type_to_cpp_type(args[0])}>"
+        elif issubclass(py_type, str):
             return "std::string"
-        elif py_type is bool:
+        elif issubclass(py_type, bool):
             return "bool"
-        elif py_type is None:
-            return "void"
+        elif issubclass(py_type, int):
+            return "int32_t" # Assuming int32_t for general purpose embedded
+        elif issubclass(py_type, float):
+            return "float"
+        elif issubclass(py_type, Enum):
+            return py_type.__name__ # Return the C++ enum class name
+        elif issubclass(py_type, BaseModel):
+            return py_type.__name__
+        else:
+            raise TypeError(f"Unsupported Python type for C++ conversion: {py_type}")
 
-        # Handle nested BaseModel types
-        elif inspect.isclass(py_type) and issubclass(py_type, BaseModel):
-            return py_type.__name__  # Use the BaseModel's class name
+    def _generate_enum_definition(self, enum_type: Type[Enum]) -> str:
+        """Generates C++ enum class definition and to_string/from_string helpers."""
+        enum_name = enum_type.__name__
+        cpp_code = []
 
-        return "UNKNOWN_TYPE"  # Fallback
+        # Enum class definition
+        cpp_code.append(f"enum class {enum_name} : int32_t {{") # Use int32_t as underlying type
+        for member in enum_type:
+            # Assuming Python enum member names are valid C++ identifiers.
+            cpp_code.append(f"    {member.name},")
+        cpp_code.append("};")
+        cpp_code.append("")
+
+        # to_string helper
+        cpp_code.append(f"inline const char* to_string({enum_name} value) {{")
+        cpp_code.append("    switch (value) {")
+        for member in enum_type:
+            # For str Enums, member.value is the string. For int enums, it's the int.
+            # We want the string representation for to_string.
+            cpp_code.append(f"        case {enum_name}::{member.name}: return \"{member.value}\";")
+        cpp_code.append("        default: return \"Unknown\";")
+        cpp_code.append("    }")
+        cpp_code.append("}")
+        cpp_code.append("")
+
+        # from_string helper
+        cpp_code.append(f"inline {enum_name} from_string(const std::string& s) {{")
+        for member in enum_type:
+            cpp_code.append(f"    if (s == \"{member.value}\") return {enum_name}::{member.name};")
+        cpp_code.append(f"    throw std::runtime_error(\"Unknown {enum_name} string: \" + s);")
+        cpp_code.append("}")
+        cpp_code.append("")
+
+        return "\n".join(cpp_code)
 
     def generate_message_struct(
         self, message_model: Type[BaseModel], namespace: str = "AludaMessages"
-    ) -> Dict[str, str]:
+    ) -> str:
         """
-        Generates C++ header and source string for a single message struct.
-        Returns a dictionary with 'header' and 'source' keys.
+        Generates the C++ struct definition for a given Pydantic message model,
+        including serialization and deserialization methods.
         """
-        model_name = message_model.__name__
-        header_content = []
-        source_content = []
+        struct_name = message_model.__name__
+        cpp_code = []
 
-        # Header file content (.hpp)
-        header_content.append(f"#ifndef ALUDA_MESSAGE_{model_name.upper()}_HPP")
-        header_content.append(f"#define ALUDA_MESSAGE_{model_name.upper()}_HPP")
-        header_content.append("")
-        header_content.append("#include <cstdint>")  # For int32_t etc.
-        header_content.append("#include <string>")  # For std::string
-        header_content.append("#include <vector>")  # For std::vector
-        header_content.append("#include <map>")  # For std::map
-        header_content.append(
-            '#include "AludaSerialization.hpp" // Custom serialization utilities'
-        )
-        header_content.append("#include <cstring>")  # For strcmp in enum helpers
+        # Forward declarations for nested structs
+        forward_declared_types = set()
+        for field_name, field_info in message_model.model_fields.items():
+            py_type = field_info.annotation
+            origin = get_origin(py_type)
+            args = get_args(py_type)
 
-        # Detect if any nested AludaMessage types are used for includes
-        nested_message_types = []
-        if not issubclass(message_model, Enum):
-            for field_name, field_info in message_model.model_fields.items():
-                if (
-                    inspect.isclass(field_info.annotation)
-                    and issubclass(field_info.annotation, BaseModel)
-                    and field_info.annotation is not message_model
-                ):  # Avoid self-inclusion if any
-                    nested_message_types.append(field_info.annotation.__name__)
-                # Handle lists of nested messages
-                origin = get_origin(field_info.annotation)
-                args = get_args(field_info.annotation)
-                if (
-                    origin is list
-                    and args
-                    and inspect.isclass(args[0])
-                    and issubclass(args[0], BaseModel)
-                ):
-                    nested_message_types.append(args[0].__name__)
+            if origin is list:
+                if args and inspect.isclass(args[0]) and issubclass(args[0], BaseModel) and args[0].__name__ != struct_name:
+                    if args[0].__name__ not in forward_declared_types:
+                        cpp_code.append(f"struct {args[0].__name__};")
+                        forward_declared_types.add(args[0].__name__)
+            elif inspect.isclass(py_type) and issubclass(py_type, BaseModel) and py_type.__name__ != struct_name:
+                if py_type.__name__ not in forward_declared_types:
+                    cpp_code.append(f"struct {py_type.__name__};")
+                    forward_declared_types.add(py_type.__name__)
+        if forward_declared_types:
+            cpp_code.append("")
 
-        for nested_msg in sorted(
-            list(set(nested_message_types))
-        ):  # Sort for consistent include order
-            header_content.append(
-                f'#include "{nested_msg}.hpp"'
-            )  # Include nested AludaMessage types
+        cpp_code.append(f"struct {struct_name} {{")
 
-        header_content.append("")
+        # Member variables
+        for field_name, field_info in message_model.model_fields.items():
+            py_type = field_info.annotation
+            cpp_type = self.python_type_to_cpp_type(py_type)
+            cpp_code.append(f"    {cpp_type} {field_name};")
+        cpp_code.append("};")
+        cpp_code.append("")
 
-        if namespace:
-            header_content.append(f"namespace {namespace} {{")
-            header_content.append("")
+        # Serialization function
+        cpp_code.append(f"inline void serialize(Aluda::Serialization::Serializer& s, const {struct_name}& msg) {{")
+        for field_name, field_info in message_model.model_fields.items():
+            py_type = field_info.annotation
+            origin = get_origin(py_type)
+            args = get_args(py_type)
 
-        # Generate enum definition if the message_model is an Enum
-        if issubclass(message_model, Enum):
-            header_content.append(
-                f"enum class {model_name} : int32_t {{"
-            )  # Fixed underlying type
-            enum_values = []
-            # Assign sequential integer values for C++ enum members
-            # Store original string values for to_string/from_string mapping
-            for i, member in enumerate(message_model):
-                enum_values.append(f"    {member.name} = {i}") # Assign integer value
-            header_content.append(",\n".join(enum_values))
-            header_content.append("};")
-            header_content.append("")
-            # Add to_string helper for enums
-            header_content.append(f"const char* to_string(const {model_name} val);")
-            header_content.append(
-                f"bool from_string(const char* str, {model_name}& val);"
-            )
-            header_content.append("")
-        else:  # Regular BaseModel
-            # Generate struct members
-            header_content.append(f"struct {model_name} {{")
-            for field_name, field_info in message_model.model_fields.items():
-                cpp_type = self.python_type_to_cpp_type(field_info.annotation)
-                header_content.append(f"    {cpp_type} {field_name};")
-            header_content.append("")
+            if origin is list:
+                cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s, const auto& item) {{ serialize(s, item); }});")
+            elif issubclass(py_type, str):
+                cpp_code.append(f"    s.write_string(msg.{field_name});")
+            elif issubclass(py_type, bool):
+                cpp_code.append(f"    s.write_bool(msg.{field_name});")
+            elif issubclass(py_type, int):
+                cpp_code.append(f"    s.write_int32(msg.{field_name});")
+            elif issubclass(py_type, float):
+                cpp_code.append(f"    s.write_float(msg.{field_name});")
+            elif issubclass(py_type, Enum):
+                cpp_code.append(f"    s.write_string(to_string(msg.{field_name}));") # Serialize enum as its string representation
+            elif issubclass(py_type, BaseModel):
+                cpp_code.append(f"    serialize(s, msg.{field_name});")
+            else:
+                raise TypeError(f"Unsupported Python type for serialization: {py_type}")
+        cpp_code.append("}")
+        cpp_code.append("")
 
-            # Generate default constructor
-            header_content.append(f"    {model_name}() = default;")
-            # Generate parameterized constructor (makes initialization easier)
-            constructor_params = []
-            constructor_inits = []
-            for field_name, field_info in message_model.model_fields.items():
-                cpp_type = self.python_type_to_cpp_type(field_info.annotation)
-                constructor_params.append(f"const {cpp_type}& {field_name}_arg")
-                constructor_inits.append(f"{field_name}({field_name}_arg)")
-            if constructor_params:
-                header_content.append(
-                    f"    explicit {model_name}({', '.join(constructor_params)}) : {', '.join(constructor_inits)} {{}}"
-                )
-            header_content.append("")
+        # Deserialization function
+        cpp_code.append(f"inline void deserialize(Aluda::Serialization::Deserializer& d, {struct_name}& msg) {{")
+        for field_name, field_info in message_model.model_fields.items():
+            py_type = field_info.annotation
+            origin = get_origin(py_type)
+            args = get_args(py_type)
 
-            # Declare serialization methods (to be implemented in actual .cpp)
-            header_content.append(
-                f"    void serialize(Aluda::Serialization::Serializer& serializer) const;"
-            )
-            header_content.append(
-                f"    void deserialize(Aluda::Serialization::Deserializer& deserializer);"
-            )
-            header_content.append("};")
-            header_content.append("")
+            if origin is list:
+                cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d, auto& item) {{ deserialize(d, item); }});")
+            elif issubclass(py_type, str):
+                cpp_code.append(f"    msg.{field_name} = d.read_string();")
+            elif issubclass(py_type, bool):
+                cpp_code.append(f"    msg.{field_name} = d.read_bool();")
+            elif issubclass(py_type, int):
+                cpp_code.append(f"    msg.{field_name} = d.read_int32();")
+            elif issubclass(py_type, float):
+                cpp_code.append(f"    msg.{field_name} = d.read_float();")
+            elif issubclass(py_type, Enum):
+                cpp_code.append(f"    msg.{field_name} = from_string(d.read_string());") # Deserialize enum from its string representation
+            elif issubclass(py_type, BaseModel):
+                cpp_code.append(f"    deserialize(d, msg.{field_name});")
+            else:
+                raise TypeError(f"Unsupported Python type for deserialization: {py_type}")
+        cpp_code.append("}")
+        cpp_code.append("")
 
-        if namespace:
-            header_content.append(f"}} // namespace AludaMessages")
-            header_content.append("")
-
-        header_content.append(f"#endif // ALUDA_MESSAGE_{model_name.upper()}_HPP")
-
-        # Source file content (.cpp)
-        source_content.append(f'#include "{model_name}.hpp"')
-        source_content.append("")
-
-        if namespace:
-            source_content.append(f"namespace {namespace} {{")
-            source_content.append("")
-
-        if issubclass(message_model, Enum):
-            source_content.append(f"const char* to_string(const {model_name} val) {{")
-            source_content.append(f"    switch(val) {{")
-            for member in message_model:
-                source_content.append(
-                    f'        case {model_name}::{member.name}: return "{member.value}";'
-                )  # Use string value
-            source_content.append(f'        default: return "UNKNOWN_ENUM_VALUE";')
-            source_content.append(f"    }}")
-            source_content.append(f"}}")
-            source_content.append("")
-            source_content.append(
-                f"bool from_string(const char* str, {model_name}& val) {{"
-            )
-            source_content.append(f"    if (!str) return false;")  # Null check
-            for member in message_model:
-                source_content.append(
-                    f'    if (strcmp(str, "{member.value}") == 0) {{ val = {model_name}::{member.name}; return true; }}'
-                )
-            source_content.append(f"    return false;")
-            source_content.append(f"}}")
-            source_content.append("")
-        else:  # Regular BaseModel
-            source_content.append(
-                f"void {model_name}::serialize(Aluda::Serialization::Serializer& serializer) const {{"
-            )
-            for field_name, _ in message_model.model_fields.items():
-                source_content.append(f"    serializer << this->{field_name};")
-            source_content.append(f"}}")
-            source_content.append("")
-            source_content.append(
-                f"void {model_name}::deserialize(Aluda::Serialization::Deserializer& deserializer) {{"
-            )
-            for field_name, _ in message_model.model_fields.items():
-                source_content.append(f"    deserializer >> this->{field_name};")
-            source_content.append(f"}}")
-            source_content.append("")
-
-        if namespace:
-            source_content.append(f"}} // namespace {namespace}")
-            source_content.append("")
-
-        return {
-            "header": "\n".join(header_content),
-            "source": "\n".join(source_content),
-        }
+        return "\n".join(cpp_code)
 
     def generate_all_messages(
-        self, message_models: List[Type[BaseModel]], output_dir: str
+        self, all_types_to_generate: List[Type[Any]], output_dir: str
     ):
         """
-        Generates C++ files for a list of message models.
-        Assumes output_dir is where the generated .hpp and .cpp files will go.
+        Generates C++ header and source files for all provided message models and enums.
         """
-        print(f"Generating C++ message structs to {output_dir}...")
-        import os
+        output_path = Path(output_dir)
+        output_path.mkdir(parents=True, exist_ok=True)
 
-        os.makedirs(output_dir, exist_ok=True)
+        header_content = []
+        source_content = [] # Source file will be mostly empty for inline functions
 
-        for model in message_models:
-            generated_code = self.generate_message_struct(model)
-            header_path = os.path.join(output_dir, f"{model.__name__}.hpp")
-            source_path = os.path.join(output_dir, f"{model.__name__}.cpp")
+        header_content.append("#pragma once")
+        header_content.append("#include <string>")
+        header_content.append("#include <vector>")
+        header_content.append("#include <stdexcept>") # For from_string error
+        header_content.append("#include \"AludaSerialization.hpp\"")
+        header_content.append("")
+        header_content.append("namespace AludaMessages {")
+        header_content.append("")
 
-            with open(header_path, "w") as f:
-                f.write(generated_code["header"])
-            with open(source_path, "w") as f:
-                f.write(generated_code["source"])
-            print(f"  Generated {model.__name__}.hpp and {model.__name__}.cpp")
+        source_content.append("#include \"AludaMessages.hpp\"")
+        source_content.append("")
+        source_content.append("namespace AludaMessages {")
+        source_content.append("")
+
+        # Separate enums and models for ordered generation
+        enums_to_generate = [t for t in all_types_to_generate if inspect.isclass(t) and issubclass(t, Enum) and t is not Enum]
+        models_to_generate = [t for t in all_types_to_generate if inspect.isclass(t) and issubclass(t, BaseModel) and t is not BaseModel]
+
+        # Generate enums first
+        for enum_type in enums_to_generate:
+            header_content.append(self._generate_enum_definition(enum_type))
+
+        # Generate models (structs)
+        # To handle nested structs, we need to ensure inner structs are defined before outer ones.
+        # For now, a simple iterative approach might work for shallow nesting, relying on forward declarations.
+        for model_type in models_to_generate:
+            header_content.append(self.generate_message_struct(model_type))
+
+        header_content.append("} // namespace AludaMessages")
+        source_content.append("} // namespace AludaMessages")
+
+        (output_path / "AludaMessages.hpp").write_text("\n".join(header_content))
+        (output_path / "AludaMessages.cpp").write_text("\n".join(source_content))
