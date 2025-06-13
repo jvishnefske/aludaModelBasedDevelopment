@@ -10,8 +10,14 @@ namespace {{ component.namespace }} {
 // --- Constructor & Destructor ---
 {{ component.name }}::{{ component.name }}(const char* compName) :
     AludaComponentBase(compName)
+{% for param in component.parameters %}
+    , m_{{ param.name }}({{ param.default_value }}) // Initialize parameters with their default values
+{% endfor %}
+{% for interface in component.internal_interfaces %}
+    , m_{{ interface.name }}() // Default-initialize internal interface objects
+{% endfor %}
 {% for tlm in component.telemetry %}
-    , m_{{ tlm.name }}() // Initialize telemetry members to default values
+    , m_{{ tlm.name }}() // Default-initialize telemetry members
 {% endfor %}
 {% for channel in component.channels if channel.direction == "output" %}
     , m_{{ channel.name }}SendFn(nullptr) // Initialize output function pointer
@@ -101,20 +107,18 @@ void {{ component.name }}::emit_{{ event.name }}(
     // Event: {{ event.name }} with format string "{{ event.format_string }}"
     // This is a simplified print for demonstration; a real event logger would handle this.
     std::cout << "[EVT:{{ event.severity }}] {{ component.name }}::{{ event.name }}: ";
-    // TODO: Implement actual formatting based on format_string and args.
-    // For now, just print arguments raw
     {% for arg in event.args %}
-    // Assuming a simple way to print different types, needs to_string helpers for custom types
+    std::cout << "{{ arg.name }}=";
     {% if arg.arg_type in all_message_types and arg.arg_type not in ["bool", "int", "float", "double", "string", "std::string"] %}
         {% if arg.arg_type.endswith("Mode") %}
     std::cout << AludaMessages::to_string({{ arg.name }});
         {% else %}
-    std::cout << " (AludaMsg) "; // For custom messages, print a tag
+    std::cout << " (AludaMsg)"; // For custom messages, print a tag
         {% endif %}
     {% else %}
     std::cout << {{ arg.name }};
     {% endif %}
-    {% if not loop.last %} << " "; {% endif %}
+    {% if not loop.last %} << ", "; {% endif %}
     {% endfor %}
     std::cout << std::endl;
 }

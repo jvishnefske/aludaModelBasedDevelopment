@@ -118,14 +118,10 @@ class MessageGenerator:
                 f"enum class {model_name} : int32_t {{"
             )  # Fixed underlying type
             enum_values = []
-            for member in message_model:
-                # Ensure values are raw strings or ints for C++ enum syntax
-                value_repr = (
-                    f'"{member.value}"'
-                    if isinstance(member.value, str)
-                    else str(member.value)
-                )
-                enum_values.append(f"    {member.name} = {value_repr}")
+            # Assign sequential integer values for C++ enum members
+            # Store original string values for to_string/from_string mapping
+            for i, member in enumerate(message_model):
+                enum_values.append(f"    {member.name} = {i}") # Assign integer value
             header_content.append(",\n".join(enum_values))
             header_content.append("};")
             header_content.append("")
@@ -169,7 +165,7 @@ class MessageGenerator:
             header_content.append("")
 
         if namespace:
-            header_content.append("} // namespace AludaMessages")
+            header_content.append(f"}} // namespace AludaMessages")
             header_content.append("")
 
         header_content.append(f"#endif // ALUDA_MESSAGE_{model_name.upper()}_HPP")

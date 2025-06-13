@@ -12,21 +12,21 @@ These items are crucial for a functional end-to-end demonstration of Aluda's cor
 *   **Robust C++ Serialization/Deserialization:**
     *   Implement proper binary serialization/deserialization for `AludaMessage` types in `AludaSerialization.hpp/.cpp`. This typically involves fixed-size fields, length-prefixing for strings, and handling arrays/vectors.
     *   Ensure all standard `int32_t`, `float`, `bool`, `std::string`, `std::vector` types are correctly handled.
-    *   Implement serialization/deserialization for generated `enum class` types.
+    *   [x] Implement serialization/deserialization for generated `enum class` types.
 *   **C++ `enum class` Enhancement:**
     *   Improve the `to_string` and `from_string` helpers for C++ enums to be more generic and potentially use `std::string_view` for efficiency.
-*   **Pydantic Enum to C++ Enum Translation:** Ensure `ThermostatMode` (str Enum) correctly maps to C++ `enum class` with string mapping.
+    *   [x] Pydantic Enum to C++ Enum Translation: Ensure `ThermostatMode` (str Enum) correctly maps to C++ `enum class` with string mapping.
 
 ### 2. Generated C++ Component Enhancements
 *   **Component Boilerplate:**
-    *   Refine constructor and initialization (`init()`) in generated C++ using the `Component` model data.
-    *   Automate member variable declaration for state, telemetry variables.
+    *   [x] Refine constructor and initialization (`init()`) in generated C++ using the `Component` model data.
+    *   [x] Automate member variable declaration for state, telemetry variables.
 *   **Command Logic:**
     *   Implement placeholder `_cmdHandler` methods for all defined commands.
     *   Connect the `cmdHandler` implementations to the component's internal logic where appropriate (e.g., calling state machine dispatcher).
 *   **Event Handling:**
     *   Implement `emit_EventName` methods for all events.
-    *   Ensure these methods call a central logging mechanism (e.g., `std::cout` for MVP) and properly format arguments.
+    *   [x] Ensure these methods call a central logging mechanism (e.g., `std::cout` for MVP) and properly format arguments.
 *   **Telemetry Updates:**
     *   Implement `updateTelemetry_ChannelName` methods.
     *   Ensure these methods update the internal telemetry member and (for MVP) print to `std::cout` or a simple buffer for `ON_CHANGE` / `PERIODIC` updates.
