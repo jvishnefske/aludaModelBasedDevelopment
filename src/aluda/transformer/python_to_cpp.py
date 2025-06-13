@@ -30,6 +30,7 @@ from .cpp_ast_pydantic import (
     BinaryOpKind,
     UnaryOpKind,
 )
+from src.aluda.models import ALUDA_MESSAGE_MODELS
 
 
 class PythonToCppTransformer(ast.NodeVisitor):
@@ -318,7 +319,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
         elif isinstance(node.value, bool):
             return Literal(value="true" if node.value else "false", literal_type="bool")
         elif isinstance(node.value, str):
-            # Add string include if not already present
+            # Add string include if needed
             if not any(inc.filename == "string" for inc in self.includes):
                 self.includes.append(
                     IncludeDirective(filename="string", is_system_include=True)
@@ -427,6 +428,17 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 arguments.append(cpp_kwarg)
 
         if callee:
+            # Check if the callee is an Identifier and its name matches an Aluda message model
+            if isinstance(callee, Identifier):
+                original_callee_name = callee.name
+                
+                # Create a set of all Aluda message names for efficient lookup
+                aluda_message_names = {model.__name__ for model in ALUDA_MESSAGE_MODELS}
+
+                if original_callee_name in aluda_message_names:
+                    # Prepend the namespace for C++
+                    callee.name = f"AludaMessages::{original_callee_name}"
+
             return CallExpr(callee=callee, arguments=arguments)
         return None
 

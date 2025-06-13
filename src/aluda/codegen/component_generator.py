@@ -4,10 +4,19 @@ from jinja2 import Environment, FileSystemLoader
 
 from aluda.models.component import Component
 from aluda.models import ALUDA_MESSAGE_MODELS
-from aluda.transformer import (
-    python_code_to_cpp_ast,
+from aluda.transformer import python_code_to_cpp_ast
+# Ensure all these AST types are imported from cpp_ast_pydantic
+from src.aluda.transformer.cpp_ast_pydantic import (
     FunctionDecl,
-)  # Added FunctionDecl for C++
+    StructDecl,
+    ClassDecl,
+    IncludeDirective,
+    CppType,
+    Expr,
+    Stmt,
+    Declaration,
+    TranslationUnit,
+)
 from aluda.codegen.cpp_printer import CppPrinter
 from aluda.codegen.message_generator import MessageGenerator
 
@@ -114,6 +123,16 @@ class ComponentGenerator:
             all_message_types=filtered_message_types_for_includes,  # Pass filtered list for includes
             printer=self.cpp_printer,  # Pass printer instance to template context
             isinstance=isinstance,  # Add isinstance to template globals
+            # Pass AST types to the context for isinstance checks in templates
+            FunctionDecl=FunctionDecl,
+            StructDecl=StructDecl,
+            ClassDecl=ClassDecl,
+            IncludeDirective=IncludeDirective,
+            CppType=CppType,
+            Expr=Expr,
+            Stmt=Stmt,
+            Declaration=Declaration,
+            TranslationUnit=TranslationUnit,
         )
         with open(comp_output_dir / f"{component.name}.cpp", "w") as f:
             f.write(cpp_content)
