@@ -8,7 +8,6 @@ from aluda.transformer import (
     python_code_to_cpp_ast,
     FunctionDecl,
 )  # Added FunctionDecl for C++
-from aluda.transformer.cpp_ast_pydantic import Loop  # Added Loop import for Jinja2 template
 from aluda.codegen.cpp_printer import CppPrinter
 from aluda.codegen.message_generator import MessageGenerator
 
@@ -118,7 +117,6 @@ class ComponentGenerator:
             all_message_types=filtered_message_types_for_includes,  # Pass filtered list for includes
             printer=self.cpp_printer,  # Pass printer instance to template context
             isinstance=isinstance,  # Add isinstance to template globals
-            Loop=Loop,  # Add Loop class to template globals for isinstance checks
         )
         with open(comp_output_dir / f"{component.name}.cpp", "w") as f:
             f.write(cpp_content)
