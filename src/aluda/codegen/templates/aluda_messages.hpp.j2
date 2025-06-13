@@ -1,0 +1,25 @@
+#pragma once
+
+#include <string>
+#include <vector>
+#include <cstdint> // For int32_t
+#include <stdexcept> // For from_string error (though we're replacing with abort)
+#include <iostream> // For std::cerr in abort
+#include <cstdlib> // For std::abort
+#include "AludaSerialization.hpp"
+
+namespace AludaMessages {
+
+{% for enum_definition in enum_definitions %}
+{{ enum_definition }}
+{% endfor %}
+
+{% for forward_declaration in forward_declarations %}
+{{ forward_declaration }}
+{% endfor %}
+
+{% for struct_definition in struct_definitions %}
+{{ struct_definition }}
+{% endfor %}
+
+} // namespace AludaMessages
