@@ -23,6 +23,7 @@ from aluda.transformer.cpp_ast_pydantic import (
     CppType,
     Expr,
     Stmt,
+    DeclStmt,
 )
 from typing import Union, List
 
