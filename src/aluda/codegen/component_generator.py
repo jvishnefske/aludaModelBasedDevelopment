@@ -59,13 +59,6 @@ class ComponentGenerator:
 
         # ... existing code ...
 
-        # Extract function declarations from the transformed AST
-        # Assuming each python_logic block should primarily contain one main function
-        # named after the block_name for now.
-        # (This block was duplicated and incorrectly unindented, so it is now removed.)
-
-        # ... existing code ...
-
         # Collect all unique message types used by this component's channels, commands, events, telemetry
         # This list informs which AludaMessages/*.hpp headers to include.
         current_component_message_types = set()
