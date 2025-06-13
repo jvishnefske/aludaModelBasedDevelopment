@@ -55,21 +55,11 @@ def compile_generated_code(run_code_generation):
     output_dir = run_code_generation
     build_dir = output_dir / "build"
 
-    # Path to the real googletest submodule at the project root
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    googletest_real_path = os.path.join(repo_root, "googletest")
-
-    if not os.path.exists(googletest_real_path):
-        pytest.fail(
-            f"googletest submodule not found at {googletest_real_path}. Please initialize it."
-        )
+    # No longer need to check for googletest submodule path, FetchContent handles it.
 
     print(f"\nAttempting to configure CMake in {output_dir}...")
     cmake_configure_cmd = ["cmake", "-S", str(output_dir), "-B", str(build_dir)]
-    # Set the GOOGLETEST_DIR as a CMake cache variable
-    cmake_configure_cmd.append(
-        f"-DGOOGLETEST_DIR={googletest_real_path}"
-    )  # Explicitly pass a CMake variable
+    # No longer need to explicitly pass GOOGLETEST_DIR, FetchContent handles it.
 
     try:
         subprocess.run(
@@ -81,8 +71,12 @@ def compile_generated_code(run_code_generation):
         )
         print("CMake configure successful.")
     except subprocess.CalledProcessError as e:
-        print(f"CMake configure failed:\nSTDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}")
-        pytest.fail(f"CMake configuration failed: {e.returncode}")
+        print(f"CMake configure failed. Return code: {e.returncode}")
+        print("--- CMake Configure STDOUT ---")
+        print(e.stdout)
+        print("--- CMake Configure STDERR ---")
+        print(e.stderr)
+        pytest.fail(f"CMake configuration failed. See detailed logs above.")
 
     print(f"Attempting to build generated code in {build_dir}...")
     cmake_build_cmd = [
@@ -97,8 +91,12 @@ def compile_generated_code(run_code_generation):
         )
         print("CMake build successful.")
     except subprocess.CalledProcessError as e:
-        print(f"CMake build failed:\nSTDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}")
-        pytest.fail(f"CMake build failed: {e.returncode}")
+        print(f"CMake build failed. Return code: {e.returncode}")
+        print("--- CMake Build STDOUT ---")
+        print(e.stdout)
+        print("--- CMake Build STDERR ---")
+        print(e.stderr)
+        pytest.fail(f"CMake build failed. See detailed logs above.")
 
     return build_dir
 
