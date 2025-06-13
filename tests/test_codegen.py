@@ -1,35 +1,24 @@
-import pytest
 import os
-import shutil
+import pytest
 import subprocess
+from pathlib import Path
 
-from aluda.parser import parse_system_model
+from aluda.parser.system_parser import parse_system_model
 from aluda.codegen.component_generator import ComponentGenerator
-from aluda.models import Component, ALUDA_MESSAGE_MODELS
-
-
-# --- Fixtures ---
 
 
 @pytest.fixture(scope="module")
 def aluda_system_model_path():
-    """Provides path to the aluda_system_model.toml."""
-    # Assume aluda_system_model.toml is directly at the project root for testing
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    return os.path.join(repo_root, "aluda_system_model.toml")
+    """Provides the path to the system model TOML file."""
+    return os.path.join(
+        os.path.dirname(__file__), "..", "aluda_system_model.toml"
+    )
 
 
 @pytest.fixture(scope="module")
 def generated_code_dir(tmp_path_factory):
-    """
-    Creates a temporary directory for generated C++ code and cleans it up.
-    Attempts to set up googletest submodule.
-    """
-    temp_dir = tmp_path_factory.mktemp("generated_aluda_code")
-    print(f"\nGenerated code will be in: {temp_dir}")
-
-    yield temp_dir
-    # tmp_path_factory handles cleanup, no need for shutil.rmtree here.
+    """Creates a temporary directory for generated code."""
+    return tmp_path_factory.mktemp("generated_aluda_code")
 
 
 @pytest.fixture(scope="module")
@@ -55,11 +44,8 @@ def compile_generated_code(run_code_generation):
     output_dir = run_code_generation
     build_dir = output_dir / "build"
 
-    # No longer need to check for googletest submodule path, FetchContent handles it.
-
     print(f"\nAttempting to configure CMake in {output_dir}...")
     cmake_configure_cmd = ["cmake", "-S", str(output_dir), "-B", str(build_dir)]
-    # No longer need to explicitly pass GOOGLETEST_DIR, FetchContent handles it.
 
     try:
         subprocess.run(
@@ -78,16 +64,15 @@ def compile_generated_code(run_code_generation):
         print(e.stderr)
         pytest.fail(f"CMake configuration failed. See detailed logs above.")
 
-    print(f"Attempting to build generated code in {build_dir}...")
-    cmake_build_cmd = [
-        "cmake",
-        "--build",
-        str(build_dir),
-        "-j",
-    ]  # Use -j for parallel build
+    print(f"\nAttempting to build generated code in {build_dir}...")
+    cmake_build_cmd = ["cmake", "--build", str(build_dir), "-j", str(os.cpu_count() or 1)]
     try:
         subprocess.run(
-            cmake_build_cmd, check=True, capture_output=True, text=True, env=os.environ
+            cmake_build_cmd,
+            check=True,
+            capture_output=True,
+            text=True,
+            env=os.environ,
         )
         print("CMake build successful.")
     except subprocess.CalledProcessError as e:
@@ -101,9 +86,6 @@ def compile_generated_code(run_code_generation):
     return build_dir
 
 
-# --- Tests ---
-
-
 def test_code_generation_produces_files(run_code_generation):
     """Verify that expected files are created."""
     output_dir = run_code_generation
@@ -111,51 +93,56 @@ def test_code_generation_produces_files(run_code_generation):
     # Check top-level CMakeLists.txt
     assert (output_dir / "CMakeLists.txt").exists()
 
-    # Check AludaMessage headers
-    assert (output_dir / "AludaMessages" / "VectorState.hpp").exists()
-    assert (output_dir / "AludaMessages" / "ThermostatMode.hpp").exists()
-    assert (output_dir / "AludaMessages" / "ThermostatMode.cpp").exists()
-    assert (
-        output_dir / "AludaMessages" / "AludaSerialization.hpp"
-    ).exists()  # Copied explicitly by CMake
+    # Check AludaMessage headers (now a single AludaMessages.hpp)
+    assert (output_dir / "AludaMessages.hpp").exists()
+    assert (output_dir / "AludaMessages.cpp").exists()
+    assert (output_dir / "AludaSerialization.hpp").exists()
+    assert (output_dir / "AludaCborSupport.hpp").exists()
 
-    # Check RK45Solver component files
-    rk45_dir = output_dir / "RK45Solver"
-    assert (rk45_dir / "CMakeLists.txt").exists()
-    assert (rk45_dir / "RK45Solver.hpp").exists()
-    assert (rk45_dir / "RK45Solver.cpp").exists()
-    assert (rk45_dir / "RK45SolverTest.cpp").exists()
 
-    # Check Thermostat component files
+    # Check component directories and files
     thermostat_dir = output_dir / "Thermostat"
-    assert (thermostat_dir / "CMakeLists.txt").exists()
+    assert thermostat_dir.is_dir()
     assert (thermostat_dir / "Thermostat.hpp").exists()
     assert (thermostat_dir / "Thermostat.cpp").exists()
     assert (thermostat_dir / "ThermostatTest.cpp").exists()
 
+    rk45_solver_dir = output_dir / "RK45Solver"
+    assert rk45_solver_dir.is_dir()
+    assert (rk45_solver_dir / "RK45Solver.hpp").exists()
+    assert (rk45_solver_dir / "RK45Solver.cpp").exists()
+    assert (rk45_solver_dir / "RK45SolverTest.cpp").exists()
+
+    # Check tests CMakeLists.txt
+    assert (output_dir / "tests" / "CMakeLists.txt").exists()
+
 
 def test_generated_code_compiles(compile_generated_code):
-    """Verify that the generated C++ code can be compiled."""
-    # This test passes if compile_generated_code fixture runs without error
-    print(f"Generated code successfully compiled in {compile_generated_code}")
-    # You might want to check for the existence of specific executables, e.g.,
-    # assert (compile_generated_code / "RK45SolverTest").exists() # This is simplified
-    # The actual executable paths depend on CMake's build type and naming conventions.
-    # For now, success of subprocess.run is enough for a basic compile test.
+    """Verify that the generated C++ code compiles successfully."""
+    # The fixture `compile_generated_code` already attempts compilation.
+    # If it reaches here, it means compilation was successful (no pytest.fail was called).
+    assert True
 
 
 def test_generated_unit_tests_pass(compile_generated_code):
-    """Attempts to run the generated C++ unit tests."""
+    """Verify that the generated C++ unit tests pass."""
     build_dir = compile_generated_code
-
-    print(f"Running CTest for generated project in {build_dir}...")
-    ctest_cmd = ["ctest", "--test-dir", str(build_dir), "--output-on-failure"]
+    print(f"\nRunning generated C++ tests in {build_dir}...")
+    cmake_test_cmd = ["ctest", "--test-dir", str(build_dir), "--output-on-failure"]
     try:
-        result = subprocess.run(
-            ctest_cmd, check=True, capture_output=True, text=True, env=os.environ
+        subprocess.run(
+            cmake_test_cmd,
+            check=True,
+            capture_output=True,
+            text=True,
+            env=os.environ,
         )
-        print("CTest successful.")
-        print(result.stdout)
+        print("Generated C++ unit tests passed.")
     except subprocess.CalledProcessError as e:
-        print(f"CTest failed:\nSTDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}")
-        pytest.fail(f"CTest failed: {e.returncode}")
+        print(f"Generated C++ unit tests failed. Return code: {e.returncode}")
+        print("--- CTest STDOUT ---")
+        print(e.stdout)
+        print("--- CTest STDERR ---")
+        print(e.stderr)
+        pytest.fail(f"Generated C++ unit tests failed. See detailed logs above.")
+

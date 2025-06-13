@@ -357,7 +357,12 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 )
             else:
                 # Otherwise, it's a new declaration, generate DeclStmt
-                var_type = CppType(name="auto") # Type will be inferred by C++
+                # If initializer is a list literal and has a specific context type, use that type
+                if isinstance(init_value, InitializerList) and init_value.context_type:
+                    var_type = init_value.context_type
+                else:
+                    var_type = CppType(name="auto") # Type will be inferred by C++
+                
                 decl = Declaration(name=var_name, type=var_type, init=init_value)
                 self._current_scope_vars.add(var_name) # Add new var to scope
                 return DeclStmt(decl=decl)

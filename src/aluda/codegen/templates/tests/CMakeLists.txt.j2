@@ -1,8 +1,7 @@
 # This CMakeLists.txt is for the 'tests' subdirectory within generated_code
 
-# Find GTest (assuming it's installed or available via CMAKE_PREFIX_PATH)
-# This is required here because tests link against it.
-find_package(GTest CONFIG REQUIRED)
+# GTest targets are now provided by the parent CMakeLists.txt via FetchContent.
+# No need to find_package here.
 
 # Include GoogleTest module for gtest_discover_tests
 include(GoogleTest)
@@ -14,9 +13,8 @@ add_executable(test_{{ component.name }} {{ component.name }}/{{ component.name 
 
 # Link test executable against component library, messages, and GTest/GMock
 target_link_libraries(test_{{ component.name }} PRIVATE
-    GTest::gtest # Link to gtest library
-    GTest::gmock # Link to gmock library
-    GTest::gtest_main # Links to gtest_main for main() function
+    gtest_main # Links to gtest and gtest_main for main() function (from FetchContent)
+    gmock # Links to gmock (from FetchContent)
     {{ component.name }} # Link to the component library
     AludaMessages # Link to the messages library
 )
