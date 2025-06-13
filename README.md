@@ -142,19 +142,19 @@ If you don't activate the shell, you'll need to prefix Python commands with `poe
 
 ## 🚀 Usage
 
-### 1. Define Your System Model
+Aluda provides a command-line interface (CLI) with subcommands for different operations.
 
-Your system components, their interfaces, and embedded logic are defined in a TOML file (e.g., `aluda_system_model.toml`) and Python `user_messages.py`.
+### 1. Generate C++ Code
 
-*   **`aluda_system_model.toml`**: Describes component structure, channels, commands, events, telemetry, and declarative state machines. It also points to Python code snippets (as strings) for `python_logic`.
-*   **`src/aluda/models/user_messages.py`**: Defines custom data structures (messages) that components exchange, using Pydantic `BaseModel`s. These are POD-like and automatically converted to C++ structs.
-
-### 2. Generate C++ Code
-
-Once your Python models are defined, Aluda can generate the C++ project:
+Use the `generate` subcommand to create the C++ project from your system model:
 
 ```bash
-poetry run python src/main.py
+poetry run python -m aluda generate <path/to/your/aluda_system_model.toml> [--output-dir <output_directory>] [--project-name <project_name>]
+```
+
+**Example:**
+```bash
+poetry run python -m aluda generate aluda_system_model.toml --output-dir generated_code --project-name MyRobotSystem
 ```
 
 This command will:
@@ -163,11 +163,26 @@ This command will:
 *   Generate C++ `.hpp`, `.cpp` files for your components and messages.
 *   Create `CMakeLists.txt` files for the entire project.
 
-The generated code will be located in the `generated_code/` directory at the project root.
+The generated code will be located in the `generated_code/` directory at the project root (or your specified `--output-dir`).
+
+### 2. Run the API Server
+
+Use the `api-server` subcommand to start the FastAPI application:
+
+```bash
+poetry run python -m aluda api-server [--host <host_address>] [--port <port_number>]
+```
+
+**Example:**
+```bash
+poetry run python -m aluda api-server --host 0.0.0.0 --port 8000
+```
+
+Once the server is running, you can access its documentation at `http://<host_address>:<port_number>/docs` (e.g., `http://127.0.0.1:8000/docs`).
 
 ### 3. Build and Test the Generated C++ Project
 
-Navigate to the generated code directory and use CMake to build and run tests:
+After generating the C++ code, navigate to the generated code directory and use CMake to build and run tests:
 
 ```bash
 cd generated_code/
@@ -190,6 +205,8 @@ poetry run pytest tests/
 aluda/
 ├── src/
 │   ├── aluda/
+│   │   ├── api/              # FastAPI application for API server
+│   │   │   └── server.py
 │   │   ├── models/           # Pydantic definitions for Component, Channel, Command, etc.
 │   │   │   └── user_messages.py  # User-defined message schemas
 │   │   ├── parser/           # TOML parser for system models
@@ -197,7 +214,7 @@ aluda/
 │   │   ├── codegen/          # C++ code generation (Jinja2 templates, C++ printer)
 │   │   │   └── templates/    # Jinja2 templates for C++ components, CMake, etc.
 │   │   └── simulator/        # Future: Python component runtime & channel management
-│   ├── main.py               # Main entry point for code generation
+│   ├── main.py               # Main CLI entry point (orchestrates generate/api-server)
 ├── tests/                  # Pytest unit/integration tests for Aluda (the tool)
 ├── aluda_system_model.toml # Example system definition file
 ├── googletest/             # Git submodule for Google Test framework

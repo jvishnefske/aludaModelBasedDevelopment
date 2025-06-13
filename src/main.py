@@ -7,10 +7,8 @@ from pathlib import Path
 from typing import List, Type, Any
 from enum import Enum
 
-# Adjust the project_root calculation to correctly point to the repository root.
-# If __file__ is /path/to/aludaModelBasedDevelopment/src/main.py,
-# then Path(__file__).parent is /path/to/aludaModelBasedDevelopment/src
-# and Path(__file__).parent.parent is /path/to/aludaModelBasedDevelopment (the project root).
+# Add the project root to the sys.path to allow importing aluda modules
+# This is crucial when running the script directly from the project root or a subdirectory.
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
@@ -36,6 +34,9 @@ except ImportError:
     user_messages_module = None
     print("Warning: Could not import aluda.models.user_messages. No custom messages or enums will be generated.")
 
+# Import the API server function
+from aluda.api.server import start_api_server
+
 
 # Define paths relative to the project root
 TEMPLATES_DIR = project_root / "src" / "aluda" / "codegen" / "templates"
@@ -43,7 +44,7 @@ ALUDA_SERIALIZATION_HPP_PATH = project_root / "src" / "aluda" / "codegen" / "Alu
 ALUDA_CBOR_SUPPORT_HPP_PATH = project_root / "src" / "aluda" / "codegen" / "AludaCborSupport.hpp"
 
 
-def main(
+def main_generate_code(
     system_model_path: Path,
     output_base_dir: Path,
     project_name: str = "AludaSystem"
@@ -125,26 +126,36 @@ def main(
 
 def run_cli():
     """
-    Parses command-line arguments and calls the main code generation function.
+    Parses command-line arguments and calls the appropriate function
+    (code generation or API server).
     This function serves as the primary CLI entry point.
     """
     parser = argparse.ArgumentParser(
-        description="Aluda Model-Based Development Code Generator.",
+        description="Aluda Model-Based Development Tool.",
         formatter_class=argparse.RawTextHelpFormatter # Preserves newlines in description
     )
-    parser.add_argument(
+
+    subparsers = parser.add_subparsers(dest="command", required=True, help="Available commands")
+
+    # Subparser for code generation
+    generate_parser = subparsers.add_parser(
+        "generate",
+        help="Generate C++ code from a TOML system model.",
+        formatter_class=argparse.RawTextHelpFormatter
+    )
+    generate_parser.add_argument(
         "system_model_file",
         type=Path,
         help="Path to the TOML system model definition file (e.g., aluda_system_model.toml)."
     )
-    parser.add_argument(
+    generate_parser.add_argument(
         "--output-dir",
         type=Path,
         default=project_root / "generated_code",
         help="Directory where the generated C++ project will be placed.\n"
              "Defaults to 'generated_code/' relative to the project root."
     )
-    parser.add_argument(
+    generate_parser.add_argument(
         "--project-name",
         type=str,
         default="AludaSystem",
@@ -152,17 +163,38 @@ def run_cli():
              "Defaults to 'AludaSystem'."
     )
 
+    # Subparser for running the API server
+    api_server_parser = subparsers.add_parser(
+        "api-server",
+        help="Run the Aluda API server.",
+        formatter_class=argparse.RawTextHelpFormatter
+    )
+    api_server_parser.add_argument(
+        "--host",
+        type=str,
+        default="127.0.0.1",
+        help="Host address for the API server.\nDefaults to '127.0.0.1'."
+    )
+    api_server_parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Port for the API server.\nDefaults to 8000."
+    )
+
     args = parser.parse_args()
 
-    # Validate system_model_file exists
-    if not args.system_model_file.is_file():
-        parser.error(f"System model file not found: {args.system_model_file}")
-
-    main(
-        system_model_path=args.system_model_file,
-        output_base_dir=args.output_dir,
-        project_name=args.project_name
-    )
+    if args.command == "generate":
+        # Validate system_model_file exists for 'generate' command
+        if not args.system_model_file.is_file():
+            parser.error(f"System model file not found: {args.system_model_file}")
+        main_generate_code(
+            system_model_path=args.system_model_file,
+            output_base_dir=args.output_dir,
+            project_name=args.project_name
+        )
+    elif args.command == "api-server":
+        start_api_server(host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
