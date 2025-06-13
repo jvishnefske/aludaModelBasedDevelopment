@@ -20,6 +20,7 @@ from aluda.transformer.cpp_ast_pydantic import (
     UnaryOp,
     MemberExpr,
     InitializerList,
+    TupleExpr,
     CppType,
     Expr,
     Stmt,
