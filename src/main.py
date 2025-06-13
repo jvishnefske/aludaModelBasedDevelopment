@@ -7,9 +7,11 @@ from pathlib import Path
 from typing import List, Type, Any
 from enum import Enum
 
-# Add the project root to the sys.path to allow importing aluda modules
-# This is crucial when running the script directly from the project root or a subdirectory.
-project_root = Path(__file__).parent.parent.parent
+# Adjust the project_root calculation to correctly point to the repository root.
+# If __file__ is /path/to/aludaModelBasedDevelopment/src/main.py,
+# then Path(__file__).parent is /path/to/aludaModelBasedDevelopment/src
+# and Path(__file__).parent.parent is /path/to/aludaModelBasedDevelopment (the project root).
+project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 from aluda.parser.system_parser import parse_system_model
