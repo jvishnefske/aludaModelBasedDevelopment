@@ -1,16 +1,32 @@
 # This CMakeLists.txt is for the 'tests' subdirectory within generated_code
 
 # Find GTest (assuming it's installed or available via CMAKE_PREFIX_PATH)
+# This is required here because tests link against it.
 find_package(GTest CONFIG REQUIRED)
+
+# Include GoogleTest module for gtest_discover_tests
+include(GoogleTest)
 
 # Add a subdirectory for each component's tests
 {% for component in components %}
+# Define test executable for {{ component.name }}
 add_executable(test_{{ component.name }} {{ component.name }}/{{ component.name }}Test.cpp)
+
+# Link test executable against component library, messages, and GTest/GMock
 target_link_libraries(test_{{ component.name }} PRIVATE
-    GTest::gtest_main # Links to gtest and gtest_main for main() function
+    GTest::gtest # Link to gtest library
+    GTest::gmock # Link to gmock library
+    GTest::gtest_main # Links to gtest_main for main() function
     {{ component.name }} # Link to the component library
     AludaMessages # Link to the messages library
 )
-# Add tests to CTest
-add_test(NAME {{ component.name }}Test COMMAND test_{{ component.name }})
+
+# Add include directories for the test executable
+target_include_directories(test_{{ component.name }} PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/{{ component.name }} # For component's own headers
+    ${CMAKE_CURRENT_SOURCE_DIR} # For AludaMessages.hpp
+)
+
+# Discover tests for CTest
+gtest_discover_tests(test_{{ component.name }})
 {% endfor %}

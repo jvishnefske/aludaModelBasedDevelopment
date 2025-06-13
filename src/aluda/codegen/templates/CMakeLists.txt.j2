@@ -5,6 +5,13 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Option to enable/disable building unit tests
+option(ALUDA_ENABLE_UNIT_TESTING "Enable building unit tests" ON)
+
+# Append custom CMake module path (if ProjectHelpers.cmake or similar exists)
+# Note: ProjectHelpers.cmake is not provided, so it's not included here.
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+
 # Recommended C++ compiler flags for embedded systems
 add_compile_options(
     -Wall
@@ -48,5 +55,7 @@ target_include_directories({{ component.name }} PUBLIC
 target_link_libraries({{ component.name }} PRIVATE AludaMessages)
 {% endfor %}
 
-# Add the tests subdirectory
-add_subdirectory(tests)
+# Add the tests subdirectory if unit testing is enabled
+if(ALUDA_ENABLE_UNIT_TESTING)
+    add_subdirectory(tests)
+endif()
