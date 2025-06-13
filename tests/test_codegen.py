@@ -94,10 +94,10 @@ def test_code_generation_produces_files(run_code_generation):
     assert (output_dir / "CMakeLists.txt").exists()
 
     # Check AludaMessage headers (now a single AludaMessages.hpp)
-    assert (output_dir / "AludaMessages.hpp").exists()
-    assert (output_dir / "AludaMessages.cpp").exists()
-    assert (output_dir / "AludaSerialization.hpp").exists()
-    assert (output_dir / "AludaCborSupport.hpp").exists()
+    assert (output_dir / "dependencies" / "AludaMessages.hpp").exists()
+    assert (output_dir / "dependencies" / "AludaMessages.cpp").exists()
+    assert (output_dir / "dependencies" / "AludaSerialization.hpp").exists()
+    assert (output_dir / "dependencies" / "AludaCborSupport.hpp").exists()
 
 
     # Check component directories and files

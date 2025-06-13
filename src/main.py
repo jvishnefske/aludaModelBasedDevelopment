@@ -65,14 +65,19 @@ def main_generate_code(
         shutil.rmtree(output_base_dir)
     output_base_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy AludaSerialization.hpp and AludaCborSupport.hpp to the generated_code directory
-    print(f"Copying support headers to {output_base_dir}...")
-    shutil.copy(ALUDA_SERIALIZATION_HPP_PATH, output_base_dir / ALUDA_SERIALIZATION_HPP_PATH.name)
-    shutil.copy(ALUDA_CBOR_SUPPORT_HPP_PATH, output_base_dir / ALUDA_CBOR_SUPPORT_HPP_PATH.name)
+    # Define the dependencies output path
+    dependencies_output_path = output_base_dir / "dependencies"
+    dependencies_output_path.mkdir(parents=True, exist_ok=True) # Ensure it exists
+
+    # Copy AludaSerialization.hpp and AludaCborSupport.hpp to the generated_code/dependencies directory
+    print(f"Copying support headers to {dependencies_output_path}...")
+    shutil.copy(ALUDA_SERIALIZATION_HPP_PATH, dependencies_output_path / ALUDA_SERIALIZATION_HPP_PATH.name)
+    shutil.copy(ALUDA_CBOR_SUPPORT_HPP_PATH, dependencies_output_path / ALUDA_CBOR_SUPPORT_HPP_PATH.name)
 
 
     # 1. Generate Messages (Structs and Enums)
     print("Generating Aluda messages (C++ structs and enums)...")
+    # The MessageGenerator will now place files in output_base_dir/dependencies
     message_generator = MessageGenerator(str(output_base_dir))
 
     all_user_defined_types: List[Type[Any]] = []
@@ -87,7 +92,7 @@ def main_generate_code(
                     all_user_defined_types.append(obj)
 
     message_generator.generate_all_messages(all_user_defined_types, str(output_base_dir))
-    print(f"Aluda messages generated to {output_base_dir}/AludaMessages.hpp and .cpp")
+    print(f"Aluda messages generated to {output_base_dir}/dependencies/AludaMessages.hpp and .cpp")
 
     # 2. Parse System Model
     print(f"Parsing system model from: {system_model_path}")

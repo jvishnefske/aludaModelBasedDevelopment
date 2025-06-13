@@ -28,27 +28,23 @@ if (CMAKE_BUILD_TYPE MATCHES "Release")
     add_link_options(-flto)
 endif()
 
-# Include directories for generated messages and serialization utilities
-# These are placed directly in the generated_code root
-include_directories(${CMAKE_CURRENT_SOURCE_DIR})
-
 # Add a library for AludaMessages
 add_library(AludaMessages STATIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/AludaMessages.cpp # Explicitly use CMAKE_CURRENT_SOURCE_DIR
+    ${CMAKE_CURRENT_SOURCE_DIR}/dependencies/AludaMessages.cpp
 )
 target_include_directories(AludaMessages PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/dependencies>
     $<INSTALL_INTERFACE:include>
 )
 
 # Add components as libraries
 {% for component in components %}
 add_library({{ component.name }} STATIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/{{ component.name }}/{{ component.name }}.cpp # Explicitly use CMAKE_CURRENT_SOURCE_DIR
+    ${CMAKE_CURRENT_SOURCE_DIR}/{{ component.name }}/{{ component.name }}.cpp
 )
 target_include_directories({{ component.name }} PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}}> # For AludaMessages.hpp
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}}/{{ component.name }} # For component's own headers
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/dependencies>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}}/{{ component.name }}
     $<INSTALL_INTERFACE:include>
 )
 target_link_libraries({{ component.name }} PRIVATE AludaMessages)

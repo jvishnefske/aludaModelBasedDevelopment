@@ -211,8 +211,11 @@ class MessageGenerator:
         """
         Generates C++ header and source files for all provided message models and enums.
         """
-        output_path = Path(output_dir)
-        output_path.mkdir(parents=True, exist_ok=True)
+        base_output_path = Path(output_dir)
+        
+        # Define the new path for messages within a 'dependencies' subfolder
+        messages_output_path = base_output_path / "dependencies"
+        messages_output_path.mkdir(parents=True, exist_ok=True) # Ensure the new directory exists
 
         header_content = []
         source_content = [] # Source file will be mostly empty for inline functions
@@ -220,6 +223,7 @@ class MessageGenerator:
         header_content.append("#pragma once")
         header_content.append("#include <string>")
         header_content.append("#include <vector>")
+        header_content.append("#include <cstdint>") # For int32_t
         header_content.append("#include <stdexcept>") # For from_string error (though we're replacing with abort)
         header_content.append("#include <iostream>") # For std::cerr in abort
         header_content.append("#include <cstdlib>") # For std::abort
@@ -250,5 +254,6 @@ class MessageGenerator:
         header_content.append("} // namespace AludaMessages")
         source_content.append("} // namespace AludaMessages")
 
-        (output_path / "AludaMessages.hpp").write_text("\n".join(header_content))
-        (output_path / "AludaMessages.cpp").write_text("\n".join(source_content))
+        # Write files to the new 'dependencies' subfolder
+        (messages_output_path / "AludaMessages.hpp").write_text("\n".join(header_content))
+        (messages_output_path / "AludaMessages.cpp").write_text("\n".join(source_content))
