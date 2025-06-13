@@ -48,7 +48,7 @@ These items are crucial for a functional end-to-end demonstration of Aluda's cor
 ### 5. CMake Build System Refinements
 *   [x] **`CppGenerated` Integration:** Ensure the generated C++ files from `python_logic` are properly added to the component's library targets in CMake (they are part of the component's `.cpp` file).
 *   [x] **Library Paths:** Streamline the inclusion and linking of `AludaMessages` and `AludaSerialization` libraries.
-*   [x] **Compiler Flags:** Add recommended C++ compiler flags for embedded systems (`--std=c++17`, `-Wall -Wextra -Werror`, `-fno-exceptions -fno-rtti`, LTO).
+*   [x] **Compiler Flags:** Add recommended C++ compiler flags for embedded systems (`--std=c++17`, `-Wall -Wextra -Werror`, `-fno-exceptions`, `-fno-rtti`, `-Werror=pedantic`, LTO).
 *   [x] **Link Type:** Ensure all generated C++ links against GTest statically. (`AludaRuntime` is a conceptual base class, not a separate library yet).
 
 ---
@@ -64,9 +64,9 @@ These are potential features for future releases, prioritized as Aluda matures.
 *   [ ] Integration of the Pydantic schema validation for messages within the Python simulation environment.
 
 ### Advanced Channel Transports
-*   [x] **CBOR Channel Support (Modeling & Preparation):** Define C++ `CBOR_Handler` structure to model CBOR parsing callbacks.
-*   [x] Update `Channel` model to include `cbor_channel` as a valid transport type.
-*   [ ] Implement actual CBOR serialization/deserialization logic for channels.
+*   [x] **CBOR Channel Support (Modeling & Preparation):** Define C++ `CBOR_Handler` structure and `AludaCborSupport.hpp` to model CBOR parsing callbacks.
+*   [x] Update `Channel` model to include `cbor_channel` as a valid transport type (modeling aspect).
+*   [ ] Implement actual CBOR serialization/deserialization logic for messages over channels.
 *   [ ] Generate C++ code for CBOR-based channel communication.
 *   [ ] TCP/UDP socket-based communication for HIL/SIL/PIL (Hardware/Software/Processor-in-the-Loop).
 *   [ ] Serial port communication.
@@ -81,7 +81,8 @@ These are potential features for future releases, prioritized as Aluda matures.
 *   [ ] Create Rust-specific Jinja2 templates and Cargo.toml generation.
 
 ### Web UI (FastAPI)
-*   [ ] Develop a FastAPI-based web interface to manage models, trigger generation, and visualize simulation results.
+*   [x] **API Server Basic Setup:** Implement a basic FastAPI server with a health check endpoint.
+*   [ ] Develop a comprehensive web interface to manage models, trigger generation, and visualize simulation results.
 
 ### Graphical Modeling Tools Integration
 *   [ ] Explore integration with external tools (e.g., PlantUML, specific FSM design tools) for visual representations of models.
