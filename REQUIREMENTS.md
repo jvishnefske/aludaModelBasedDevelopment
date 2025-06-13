@@ -41,3 +41,6 @@ The generated C++ code SHALL be readable, follow common C++ coding standards, an
 
 ### NFR-002: Automation and Repeatability
 The entire code generation process, from model definition to buildable C++ project, SHALL be fully automated and repeatable.
+
+### NFR-003: Low-Jitter Code Generation
+The generated C++ code SHALL be designed to enable low-jitter execution on embedded targets by minimizing dynamic memory allocations, avoiding unbounded loops, and favoring fixed-size data structures in performance-critical paths.
