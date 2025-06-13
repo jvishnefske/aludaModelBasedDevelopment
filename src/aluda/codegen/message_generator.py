@@ -69,7 +69,10 @@ class MessageGenerator:
         cpp_code.append(f"inline {enum_name} from_string(const std::string& s) {{")
         for member in enum_type:
             cpp_code.append(f"    if (s == \"{member.value}\") return {enum_name}::{member.name};")
-        cpp_code.append(f"    throw std::runtime_error(\"Unknown {enum_name} string: \" + s);") # Keep throw here for now, as it's not in the serialization path
+        # Changed from throw std::runtime_error to std::cerr and std::abort()
+        cpp_code.append(f"    std::cerr << \"Deserialization error: Unknown {enum_name} string: \" << s << \". Aborting.\" << std::endl;")
+        cpp_code.append(f"    std::abort();")
+        cpp_code.append(f"    return static_cast<{enum_name}>(0); // Should not be reached, but for compiler")
         cpp_code.append("}")
         cpp_code.append("")
 
@@ -217,8 +220,9 @@ class MessageGenerator:
         header_content.append("#pragma once")
         header_content.append("#include <string>")
         header_content.append("#include <vector>")
-        header_content.append("#include <stdexcept>") # For from_string error
+        header_content.append("#include <stdexcept>") # For from_string error (though we're replacing with abort)
         header_content.append("#include <iostream>") # For std::cerr in abort
+        header_content.append("#include <cstdlib>") # For std::abort
         header_content.append("#include \"AludaSerialization.hpp\"")
         header_content.append("")
         header_content.append("namespace AludaMessages {")
