@@ -1,18 +1,55 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.19) # FetchContent requires CMake 3.14+
 
-project({{ project_name }})
+project({{ project_name }} CXX)
 
-# Add subdirectories for each component
+set(CMAKE_CXX_STANDARD 17) # Use C++17 standard
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Recommended compiler flags for robust embedded development
+# Add these flags to all targets by default
+add_compile_options(
+    -Wall
+    -Wextra
+    -Werror # Treat warnings as errors for high assurance
+    -fno-exceptions # Disable C++ exceptions for predictable behavior
+    -fno-rtti       # Disable RTTI for smaller code size and predictable behavior
+)
+
+# --- FetchContent for Google Test ---
+# This downloads Google Test at configure time, eliminating the need for a git submodule.
+include(FetchContent)
+
+FetchContent_Declare(
+    googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG release-1.14.0 # Use a specific stable release tag
+)
+
+# Make Google Test available as a CMake target
+FetchContent_MakeAvailable(googletest)
+
+# --- Add AludaMessages Library ---
+# This creates a library for all generated Aluda message structs.
+add_library(AludaMessages STATIC
+    {% for msg in aluda_message_models %}
+    AludaMessages/{{ msg.__name__ }}.cpp
+    {% endfor %}
+)
+target_include_directories(AludaMessages PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/AludaMessages
+)
+
+# --- Add Components ---
+# Each component is added as a subdirectory, which contains its own CMakeLists.txt
+# and defines its own library and tests.
 {% for component in components %}
 add_subdirectory({{ component.name }})
 {% endfor %}
 
-# Add googletest for unit testing
-if(NOT TARGET gtest)
-    add_subdirectory(${GOOGLETEST_DIR} googletest)
-endif()
+enable_testing() # Enable CTest for the project
 
-enable_testing()
-
-# Optionally add tests for each component here
-# e.g., add_test(NAME ComponentTest COMMAND ComponentTestExecutable)
+# --- Add Top-Level Test Executable (if needed, e.g., for integration tests) ---
+# This is optional. Individual component tests are defined within their subdirectories.
+# add_executable({{ project_name }}Tests main.cpp)
+# target_link_libraries({{ project_name }}Tests PRIVATE ...)
