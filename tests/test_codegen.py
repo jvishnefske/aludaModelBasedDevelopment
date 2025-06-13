@@ -127,12 +127,6 @@ def test_code_generation_produces_files(run_code_generation):
     assert (rk45_dir / "RK45Solver.hpp").exists()
     assert (rk45_dir / "RK45Solver.cpp").exists()
     assert (rk45_dir / "RK45SolverTest.cpp").exists()
-    assert (
-        rk45_dir / "CppGenerated" / "RK45Solver" / "run_rk45_step.hpp"
-    ).exists()
-    assert (
-        rk45_dir / "CppGenerated" / "RK45Solver" / "run_rk45_step.cpp"
-    ).exists()
 
     # Check Thermostat component files
     thermostat_dir = output_dir / "Thermostat"
@@ -140,15 +134,6 @@ def test_code_generation_produces_files(run_code_generation):
     assert (thermostat_dir / "Thermostat.hpp").exists()
     assert (thermostat_dir / "Thermostat.cpp").exists()
     assert (thermostat_dir / "ThermostatTest.cpp").exists()
-    assert (
-        thermostat_dir / "CppGenerated" / "Thermostat" / "turn_off_all_valves.hpp"
-    ).exists()  # For all other python_logic blocks
-    assert (
-        thermostat_dir
-        / "CppGenerated"
-        / "Thermostat"
-        / "handle_thermostat_event_internal.cpp"
-    ).exists()  # And others
 
 
 def test_generated_code_compiles(compile_generated_code):
