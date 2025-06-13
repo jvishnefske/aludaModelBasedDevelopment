@@ -58,7 +58,7 @@ def test_rk45_solver_component_details(parsed_components):
     )
 
     assert len(rk45_solver.telemetry) == 2
-    assert "rk45_step_function" in rk45_solver.python_logic
+    assert "run_rk45_step" in rk45_solver.python_logic
     assert rk45_solver.state_machine is None
 
 

@@ -25,6 +25,7 @@ class Transition(BaseModel):
     action: Optional[str] = (
         None  # Name of a method in python_logic to call on transition
     )
+    exit_action: Optional[str] = None  # Add this line
 
 
 class StateMachineDef(BaseModel):

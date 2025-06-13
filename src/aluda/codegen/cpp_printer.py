@@ -265,3 +265,7 @@ class CppPrinter:
                     f"// ERROR: Unexpected Node Type for Direct Printing: {type(node).__name__}"
                 )
                 return f"/* {type(node).__name__} */"  # Fallback text
+
+    def visit_DeclStmt(self, node: DeclStmt) -> str:
+        # Generate code for declaration statement
+        return self._visit(node.decl) + ";"
