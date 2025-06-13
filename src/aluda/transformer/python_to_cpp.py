@@ -40,6 +40,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
     def __init__(self):
         self.includes = []
         self.declarations = []
+        self._current_function_return_type: Optional[CppType] = None # Track return type
 
     def visit(self, node):
         """Visit a node and return the corresponding C++ AST node."""
@@ -52,7 +53,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
     def generic_visit(self, node):
         """Called if no explicit visitor function exists for a node."""
-        # For now, return None for unhandled nodes
+        # For now, return None for unhandled nodes, except for Pass
+        if isinstance(node, ast.Pass):
+            return None # Pass statements don't translate to C++ statements directly
         return None
 
     def visit_Module(self, node: ast.Module) -> TranslationUnit:
@@ -75,6 +78,15 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> FunctionDecl:
         """Visit a Python function definition and convert to C++ function."""
+        # Extract return type from annotation first
+        return_type = CppType(name="void")  # Default
+        if node.returns:
+            return_type = self._extract_type_from_annotation(node.returns)
+        
+        # Store current function's return type for handling 'return' statements
+        original_return_type = self._current_function_return_type
+        self._current_function_return_type = return_type
+
         # Convert parameters with type annotations
         parameters = []
         for arg in node.args.args:
@@ -83,6 +95,21 @@ class PythonToCppTransformer(ast.NodeVisitor):
             # Extract type annotation if present
             if arg.annotation:
                 param_type = self._extract_type_from_annotation(arg.annotation)
+            else:
+                # Heuristic: if no type annotation, assume std::string for 'mode' or 'event_type'
+                # and std::map for 'CUSTOM_STATIC_SM_TRANSITIONS'
+                if arg.arg == "current_mode" or arg.arg == "event_type" or arg.arg == "old_mode" or arg.arg == "new_mode":
+                    param_type = CppType(name="std::string")
+                    if not any(inc.filename == "string" for inc in self.includes):
+                        self.includes.append(IncludeDirective(filename="string", is_system_include=True))
+                elif arg.arg == "CUSTOM_STATIC_SM_TRANSITIONS":
+                    # This is a complex type, assuming std::map<std::string, std::map<std::string, std::string>>
+                    param_type = CppType(name="const std::map<std::string, std::map<std::string, std::string>>&")
+                    if not any(inc.filename == "map" for inc in self.includes):
+                        self.includes.append(IncludeDirective(filename="map", is_system_include=True))
+                    if not any(inc.filename == "string" for inc in self.includes):
+                        self.includes.append(IncludeDirective(filename="string", is_system_include=True))
+
 
             parameters.append(Parameter(name=arg.arg, type=param_type))
 
@@ -93,12 +120,37 @@ class PythonToCppTransformer(ast.NodeVisitor):
             if cpp_stmt:
                 body_stmts.append(cpp_stmt)
 
+        # If function is not void and has no explicit return, add a default return
+        if return_type.name != "void" and not any(isinstance(s, ReturnStmt) for s in body_stmts):
+            # Heuristic: return default-constructed value for common types
+            if return_type.name == "std::string":
+                body_stmts.append(ReturnStmt(value=Literal(value='""', literal_type="str")))
+            elif return_type.name == "int":
+                body_stmts.append(ReturnStmt(value=Literal(value="0", literal_type="int")))
+            elif return_type.name == "float" or return_type.name == "double":
+                body_stmts.append(ReturnStmt(value=Literal(value="0.0f", literal_type="float")))
+            elif return_type.name == "bool":
+                body_stmts.append(ReturnStmt(value=Literal(value="false", literal_type="bool")))
+            elif return_type.name == "std::vector":
+                body_stmts.append(ReturnStmt(value=InitializerList(elements=[], context_type=return_type)))
+            elif return_type.name == "std::tuple":
+                # For tuple, need to return a tuple of default-constructed elements
+                # This is complex without knowing the tuple's template args here.
+                # For now, return a default-constructed tuple if possible, or empty.
+                # A more robust solution would require passing template args to CppType.
+                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name="std::make_tuple"), arguments=[])))
+            elif return_type.name.startswith("AludaMessages::"):
+                # For custom Aluda messages, default construct
+                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=[])))
+            else:
+                # For other custom types, attempt default construction
+                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=[])))
+
+
         body = CompoundStmt(body=body_stmts)
 
-        # Extract return type from annotation
-        return_type = CppType(name="void")  # Default
-        if node.returns:
-            return_type = self._extract_type_from_annotation(node.returns)
+        # Restore original return type
+        self._current_function_return_type = original_return_type
 
         return FunctionDecl(
             name=node.name, return_type=return_type, parameters=parameters, body=body
@@ -112,8 +164,10 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 "float": "float",
                 "str": "std::string",
                 "bool": "bool",
-                "ThermostatSensorData": "ThermostatSensorData",
-                "ThermostatValveState": "ThermostatValveState",
+                "ThermostatSensorData": "AludaMessages::ThermostatSensorData", # Add namespace
+                "ThermostatValveState": "AludaMessages::ThermostatValveState", # Add namespace
+                "RK45Config": "AludaMessages::RK45Config", # Add namespace
+                "VectorState": "AludaMessages::VectorState", # Add namespace
             }
             cpp_name = type_map.get(annotation.id, annotation.id)
 
@@ -185,6 +239,27 @@ class PythonToCppTransformer(ast.NodeVisitor):
         value = None
         if node.value:
             value = self.visit(node.value)
+        elif self._current_function_return_type and self._current_function_return_type.name != "void":
+            # If return value is None but function is not void, try to default construct
+            # This is a fallback for Python functions that implicitly return None
+            # but are typed to return something else.
+            if self._current_function_return_type.name == "std::string":
+                value = Literal(value='""', literal_type="str")
+            elif self._current_function_return_type.name == "int":
+                value = Literal(value="0", literal_type="int")
+            elif self._current_function_return_type.name == "float" or self._current_function_return_type.name == "double":
+                value = Literal(value="0.0f", literal_type="float")
+            elif self._current_function_return_type.name == "bool":
+                value = Literal(value="false", literal_type="bool")
+            elif self._current_function_return_type.name == "std::vector":
+                value = InitializerList(elements=[], context_type=self._current_function_return_type)
+            elif self._current_function_return_type.name == "std::tuple":
+                value = CallExpr(callee=Identifier(name="std::make_tuple"), arguments=[])
+            elif self._current_function_return_type.name.startswith("AludaMessages::"):
+                value = CallExpr(callee=Identifier(name=self._current_function_return_type.name), arguments=[])
+            else:
+                value = CallExpr(callee=Identifier(name=self._current_function_return_type.name), arguments=[])
+
         return ReturnStmt(value=value)
 
     def visit_Expr(self, node: ast.Expr) -> ExprStmt:
@@ -218,6 +293,12 @@ class PythonToCppTransformer(ast.NodeVisitor):
         elif len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             var_name = node.targets[0].id
             init_value = self.visit(node.value)
+            if init_value is None: # Ensure init_value is not None for auto declarations
+                # This should ideally not happen if all expressions are handled,
+                # but as a fallback, return a default-constructed literal if possible.
+                # This might indicate an unhandled expression type.
+                print(f"Warning: Initializer for '{var_name}' is None. Generating default.")
+                init_value = Literal(value="{}", literal_type="raw_expr") # Default empty initializer list
 
             # Infer type from value or use auto
             var_type = CppType(name="auto")

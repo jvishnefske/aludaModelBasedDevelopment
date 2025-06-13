@@ -353,10 +353,19 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
     return current_state; // No matching transition found, or condition not met
 }
 
-{% endif %} // if component.state_machine
+{% endif %} {# if component.state_machine #}
 
-// Note: Generated Python Logic Implementations are in separate CppGenerated/*.cpp files.
-// This component.cpp file calls those functions as needed.
+// --- Generated Python Logic Implementations (as member functions) ---
+{% for block_name, cpp_ast_for_block in transformed_python_logic.items() %}
+// Original Python Block: {{ block_name }}
+// Raw Python:
+// {{ python_logic_raw[block_name] | indent(2, True) }}
+{% for decl in cpp_ast_for_block.declarations %}
+    {% if isinstance(decl, FunctionDecl) %}
+{{ printer.generate_code(decl, component.name) }}
+    {% endif %}
+{% endfor %}
+{% endfor %}
 
 {% if component.namespace %}
 } // namespace {{ component.namespace }}

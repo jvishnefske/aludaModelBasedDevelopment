@@ -26,7 +26,7 @@ from aluda.transformer.cpp_ast_pydantic import (
     Stmt,
     DeclStmt,
 )
-from typing import Union, List
+from typing import Union, List, Optional
 
 
 class CppPrinter:
@@ -53,6 +53,9 @@ class CppPrinter:
         elif isinstance(node, IncludeDirective):
             return self.visit_IncludeDirective(node)
         elif isinstance(node, FunctionDecl):
+            # When _visit is called internally, it's usually for the body,
+            # so we don't pass class_name here. The top-level call to generate_code
+            # or visit_FunctionDecl directly should handle class_name.
             return self.visit_FunctionDecl(node)
         elif isinstance(node, StructDecl):
             return self.visit_StructDecl(node)
@@ -119,17 +122,34 @@ class CppPrinter:
         else:
             return f'#include "{node.filename}"'
 
-    def visit_FunctionDecl(self, node: FunctionDecl) -> str:
+    def visit_FunctionDecl(self, node: FunctionDecl, class_name: Optional[str] = None) -> str:
+        """
+        Visits a FunctionDecl node to generate its definition.
+        Optionally prefixes the function name with a class_name for member functions.
+        """
         params = ", ".join(self._visit(p) for p in node.parameters)
-        func_sig = f"{self._visit(node.return_type)} {node.name}({params})"
+        func_name_full = f"{class_name}::{node.name}" if class_name else node.name
+        func_sig = f"{self._visit(node.return_type)} {func_name_full}({params})"
         if node.is_const:
             func_sig += " const"
         if node.body:
-            # If function has a body, print it
             return func_sig + " " + self._visit(node.body)
         else:
-            # Otherwise, it's just a declaration
+            # This case should ideally not be hit when generating definitions
+            # as definitions should always have a body.
             return func_sig + ";"
+
+    def generate_function_declaration(self, node: FunctionDecl, class_name: Optional[str] = None) -> str:
+        """
+        Generates only the declaration of a FunctionDecl node.
+        Optionally prefixes the function name with a class_name for member functions.
+        """
+        params = ", ".join(self._visit(p) for p in node.parameters)
+        func_name_full = f"{class_name}::{node.name}" if class_name else node.name
+        func_sig = f"{self._visit(node.return_type)} {func_name_full}({params})"
+        if node.is_const:
+            func_sig += " const"
+        return func_sig + ";"
 
     def visit_StructDecl(self, node: StructDecl) -> str:
         bases = ""
@@ -229,7 +249,7 @@ class CppPrinter:
         right_str = self._visit(node.right)
         # Add parentheses for correct operator precedence potentially
         # For simplicity, we'll assume basic precedence for MVP
-        return f"{left_str} {node.op.value} {right_str}"
+        return f"({left_str} {node.op.value} {right_str})" # Added parentheses for safety
 
     def visit_UnaryOp(self, node: UnaryOp) -> str:
         operand_str = self._visit(node.operand)
@@ -250,14 +270,18 @@ class CppPrinter:
             return f"{str(node.context_type)}{{{elements_str}}}"
         return f"{{{elements_str}}}"
 
-    def generate_code(self, node: Union[TranslationUnit, FunctionDecl, CompoundStmt, Stmt, Expr]) -> str:
+    def generate_code(self, node: Union[TranslationUnit, FunctionDecl, CompoundStmt, Stmt, Expr], class_name: Optional[str] = None) -> str:
         """
         Generates C++ code for a given AST node.
         Resets the internal buffer for each call to allow generating code snippets.
         """
         self.output_buffer = [] # Reset buffer for each generation call
         # The _visit method handles the actual recursive traversal and printing
-        result = self._visit(node)
+        # Pass class_name if it's a FunctionDecl at the top level
+        if isinstance(node, FunctionDecl):
+            result = self.visit_FunctionDecl(node, class_name)
+        else:
+            result = self._visit(node)
 
         # If the node was a CompoundStmt or similar that uses _add_line,
         # the result of _visit might be empty, and the content is in the buffer.

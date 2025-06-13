@@ -11,18 +11,16 @@ namespace {{ component.namespace }} {
 #include <vector>    // For std::vector
 #include <functional> // For std::function (channel callbacks)
 #include <tuple>      // For std::tuple (for RK45 solver return type)
+#include <map>        // For std::map (used in handle_thermostat_event_internal)
 
 // Aluda Message and Serialization Includes
-#include "AludaMessages/AludaSerialization.hpp" // Base serialization utilities
+#include "AludaSerialization.hpp" // Base serialization utilities
 {% for msg in all_message_types %}
-#include "AludaMessages/{{ msg }}.hpp"
+#include "{{ msg }}.hpp"
 {% endfor %}
 
-// Include generated C++ for python_logic blocks (forward declaration if functions are internal)
-// These are defined in their respective .cpp files and included here.
-{% for block_name in component.python_logic.keys() %}
-#include "CppGenerated/{{ component.name }}/{{ block_name }}.hpp"
-{% endfor %}
+{# Removed: Include generated C++ for python_logic blocks (forward declaration if functions are internal) #}
+{# These are now member functions of the component class, defined in component.cpp #}
 
 // Component Base Class (a simple stub for now, for common interface/name)
 class AludaComponentBase {
@@ -124,28 +122,13 @@ public:
    // --- python_logic functions (now C++ methods/functions) ---
    // These are declared here, and their implementation is generated into the .cpp file.
    // They operate on context provided through parameters, reflecting Python's function-based nature.
-{% for block_name, func_decl in python_logic_functions.items() if func_decl.body is not none %}
-    {% if func_decl.name == block_name %} // Assuming block_name is the function name
-    // Original Python Block: {{ block_name }}
-    {{ func_decl.return_type }} {{ func_decl.name }}(
-        {%- for param in func_decl.parameters -%}
-            const {{ param.type }}& {{ param.name }}
-            {%- if not loop.last -%}, {% endif -%}
-        {%- endfor -%}
-    );
-        {% else %} // For helper functions that are part of the same block
-    // Helper function from Python Block: {{ block_name }}
-    {{ func_decl.return_type }} {{ func_decl.name }}(
-        {%- for param in func_decl.parameters -%}
-            const {{ param.type }}& {{ param.name }}
-            {%- if not loop.last -%}, {% endif -%}
-        {%- endfor -%}
-    );
-    {% endif %}
+{% for func_name, func_decl in python_logic_functions.items() %}
+    // Original Python Block: {{ func_name }}
+    {{ printer.generate_function_declaration(func_decl) }}
 {% endfor %}
 
 
-{% endif %} // if component.state_machine
+{% endif %} {# if component.state_machine #}
 
 private:
     // --- Internal Helpers for Telemetry Updates ---

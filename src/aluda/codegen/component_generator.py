@@ -31,12 +31,9 @@ class ComponentGenerator:
         (comp_output_dir / "AludaMessages").mkdir(
             exist_ok=True
         )  # Directory for message headers, though they're in global
-        (comp_output_dir / "CppGenerated").mkdir(
-            exist_ok=True
-        )  # Directory for generated C++ logic
-        (comp_output_dir / "CppGenerated" / component.name).mkdir(
-            exist_ok=True
-        )  # Component-specific dir within CppGenerated
+        # Removed: CppGenerated directories are no longer needed as python_logic functions are now member functions
+        # (comp_output_dir / "CppGenerated").mkdir(exist_ok=True)
+        # (comp_output_dir / "CppGenerated" / component.name).mkdir(exist_ok=True)
 
         # 1. Transform python_logic to C++ AST and store raw Python code
         transformed_python_logic_asts = {}
@@ -46,20 +43,19 @@ class ComponentGenerator:
             try:
                 cpp_ast = python_code_to_cpp_ast(python_code)
                 transformed_python_logic_asts[block_name] = cpp_ast
+
+                # Store raw Python code for potential comments in C++
                 raw_python_logic_map[block_name] = python_code
 
                 # Extract function declarations from the transformed AST
                 # Assuming each python_logic block should primarily contain one main function
                 # named after the block_name for now.
+                # If helper functions are generated, they will be part of the same Compilation Unit (component.cpp)
                 for decl in cpp_ast.declarations:
-                    if (
-                        isinstance(decl, FunctionDecl) and decl.name == block_name
-                    ):  # Assumes function name == block_name
-                        python_logic_fndecls[block_name] = (
-                            decl  # Store the FunctionDecl for header template
-                        )
-                        break
-                    # If helper functions are generated, they will be part of the same Compilation Unit (CppGenerated/component/block_name.cpp)
+                    if isinstance(decl, FunctionDecl):
+                        # Store the FunctionDecl for header template.
+                        # We'll use the function's name as the key.
+                        python_logic_fndecls[decl.name] = decl
             except Exception as e:
                 print(f"Error processing python_logic block '{block_name}': {e}")
 
@@ -102,6 +98,7 @@ class ComponentGenerator:
             project_name=project_name,
             all_message_types=filtered_message_types_for_includes,  # Pass filtered list for includes
             python_logic_functions=python_logic_fndecls,  # Used to declare methods in header
+            printer=self.cpp_printer, # Pass printer instance to template context
         )
         with open(comp_output_dir / f"{component.name}.hpp", "w") as f:
             f.write(header_content)
@@ -112,7 +109,7 @@ class ComponentGenerator:
         cpp_content = cpp_template.render(
             component=component,
             project_name=project_name,
-            transformed_python_logic=transformed_python_logic_asts,
+            transformed_python_logic=transformed_python_logic_asts, # Pass full ASTs
             python_logic_raw=raw_python_logic_map,
             all_message_types=filtered_message_types_for_includes,  # Pass filtered list for includes
             printer=self.cpp_printer,  # Pass printer instance to template context
@@ -122,70 +119,8 @@ class ComponentGenerator:
             f.write(cpp_content)
         print(f"  Generated {component.name}.cpp")
 
-        # 4. Generate C++ for transformed python_logic blocks
-        for block_name, cpp_ast_for_block in transformed_python_logic_asts.items():
-            block_header_path = (
-                comp_output_dir / "CppGenerated" / component.name / f"{block_name}.hpp"
-            )
-            block_cpp_path = (
-                comp_output_dir / "CppGenerated" / component.name / f"{block_name}.cpp"
-            )
-
-            # Simple header (or can embed directly if part of component.hpp)
-            with open(block_header_path, "w") as f:
-                f.write(
-                    f"#ifndef CppGenerated_{component.name}_{block_name.upper()}_HPP\n"
-                )
-                f.write(
-                    f"#define CppGenerated_{component.name}_{block_name.upper()}_HPP\n"
-                )
-                # Include necessary headers identified by transformer (e.g., <string>, <vector>)
-                # Note: AludaMessages includes would be handled by component.hpp usually.
-                for inc in cpp_ast_for_block.includes:
-                    f.write(self.cpp_printer.visit_IncludeDirective(inc) + "\n")
-
-                # Forward declare the relevant generated functions (as member functions if namespaced by component)
-                if component.namespace:
-                    f.write(f"namespace {component.namespace} {{\n")
-                for decl in cpp_ast_for_block.declarations:
-                    # Modify FunctionDecl to be a member of the component class
-                    if isinstance(decl, FunctionDecl):
-                        # The function signature becomes `return_type Component::function_name(params)` if it's a member function
-                        # For generated python_logic, it's simpler to make them static or free functions for now, and the
-                        # component.cpp will call them. Or they can be made member functions directly.
-                        # For this MVP, let's assume they are free functions that get linked.
-                        # The call in component.cpp will handle `this->func_name` if needed.
-                        f.write(
-                            f"{self.cpp_printer.visit_FunctionDecl(decl)};\n"
-                        )  # Just declaration
-
-                if component.namespace:
-                    f.write(f"}} // namespace {component.namespace}\n")
-                f.write(
-                    f"#endif // CppGenerated_{component.name}_{block_name.upper()}_HPP\n"
-                )
-
-            # The actual implementation (body of code)
-            with open(block_cpp_path, "w") as f:
-                f.write(f'#include "{block_name}.hpp"\n')
-                # Include specific headers again if needed (e.g., AludaMessages if they were used directly in the block)
-                for inc in cpp_ast_for_block.includes:
-                    # Avoid re-including if it's in the .hpp or already imported by the component.cpp
-                    # This logic could be more sophisticated.
-                    if ".hpp" not in inc.filename:  # Simple filter.
-                        f.write(self.cpp_printer.visit_IncludeDirective(inc) + "\n")
-
-                f.write("\n")
-                if component.namespace:
-                    f.write(f"namespace {component.namespace} {{\n")
-                for decl in cpp_ast_for_block.declarations:
-                    # The full definition including body
-                    f.write(self.cpp_printer.generate_code(decl) + "\n")
-                if component.namespace:
-                    f.write(f"}} // namespace {component.namespace}\n")
-            print(
-                f"  Generated C++ for python_logic block '{block_name}': {block_header_path}, {block_cpp_path}"
-            )
+        # 4. Removed: Generation of C++ for transformed python_logic blocks into separate files
+        # These functions are now member functions of the component class and are defined in component.cpp
 
         # 5. Generate C++ GTest file
         test_template = self.template_env.get_template("component_test.cpp.j2")
@@ -204,7 +139,7 @@ class ComponentGenerator:
         cmake_content = cmake_template.render(
             component=component,
             project_name=project_name,
-            transformed_python_logic=transformed_python_logic_asts,
+            transformed_python_logic=transformed_python_logic_asts, # Still pass this for source file list (though now only component.cpp)
         )
         with open(comp_output_dir / "CMakeLists.txt", "w") as f:
             f.write(cmake_content)
@@ -236,10 +171,6 @@ class ComponentGenerator:
             ALUDA_MESSAGE_MODELS, str(messages_output_dir)
         )
 
-        # Then, generate each component
-        for component in components:
-            self.generate_component(component, project_name)
-
         # Copy AludaSerialization.hpp into AludaMessages directory
         import shutil
         import os
@@ -251,6 +182,10 @@ class ComponentGenerator:
             shutil.copyfile(serialization_header_src, serialization_header_dst)
         else:
             print(f"Warning: AludaSerialization.hpp not found at {serialization_header_src}")
+
+        # Then, generate each component
+        for component in components:
+            self.generate_component(component, project_name)
 
         # Finally, generate the top-level CMakeLists.txt
         self.generate_top_level_cmake(
