@@ -15,6 +15,18 @@ namespace {{ component.namespace }} {
 
 // Aluda Message and Serialization Includes
 #include "AludaSerialization.hpp" // Base serialization utilities
+
+{% set has_cbor_channel = false %}
+{% for channel in component.channels %}
+    {% if channel.transport_type == "cbor_channel" %}
+        {% set has_cbor_channel = true %}
+    {% endif %}
+{% endfor %}
+
+{% if has_cbor_channel %}
+#include <AludaMessages/AludaCborSupport.hpp> // For CBOR parsing support
+{% endif %}
+
 {% for msg in all_message_types %}
 #include "{{ msg }}.hpp"
 {% endfor %}
