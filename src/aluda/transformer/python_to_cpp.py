@@ -26,6 +26,7 @@ from .cpp_ast_pydantic import (
     CallExpr,
     MemberExpr,
     InitializerList,
+    TupleExpr,
     BinaryOpKind,
     UnaryOpKind,
 )
@@ -42,6 +43,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
     def visit(self, node):
         """Visit a node and return the corresponding C++ AST node."""
+        if node is None:
+            return None
+            
         method_name = f'visit_{node.__class__.__name__}'
         visitor = getattr(self, method_name, self.generic_visit)
         return visitor(node)
@@ -62,7 +66,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
         for stmt in node.body:
             result = self.visit(stmt)
             if result:
-                self.declarations.append(result)
+                # Only add top-level declarations (functions, classes, structs, global variables)
+                if isinstance(result, (FunctionDecl, Declaration)):
+                    self.declarations.append(result)
         
         return TranslationUnit(includes=self.includes, declarations=self.declarations)
 
@@ -155,8 +161,26 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
     def visit_Assign(self, node: ast.Assign) -> DeclStmt:
         """Visit a Python assignment statement."""
-        # For now, handle simple assignments like x = value
-        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+        # Handle tuple unpacking: a, b = get_coords(10.0, 20.0)
+        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Tuple):
+            # For tuple unpacking, create a single declaration with structured binding syntax
+            # This is a simplified approach - real C++17 structured bindings would be more complex
+            var_names = []
+            for elt in node.targets[0].elts:
+                if isinstance(elt, ast.Name):
+                    var_names.append(elt.id)
+            
+            if var_names:
+                # Create a declaration with comma-separated names (simplified)
+                var_name = ", ".join(var_names)
+                init_value = self.visit(node.value)
+                var_type = CppType(name="auto")
+                
+                decl = Declaration(name=var_name, type=var_type, init=init_value)
+                return DeclStmt(decl=decl)
+        
+        # Handle simple assignments like x = value
+        elif len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             var_name = node.targets[0].id
             init_value = self.visit(node.value)
             
@@ -173,9 +197,16 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
     def visit_Constant(self, node: ast.Constant) -> Literal:
         """Visit a Python constant (literal)."""
-        value = str(node.value)
-        literal_type = type(node.value).__name__
-        return Literal(value=value, literal_type=literal_type)
+        if node.value is None:
+            return Literal(value="nullptr", literal_type="nullptr_t")
+        elif isinstance(node.value, bool):
+            return Literal(value="true" if node.value else "false", literal_type="bool")
+        elif isinstance(node.value, str):
+            return Literal(value=f'"{node.value}"', literal_type="string")
+        else:
+            value = str(node.value)
+            literal_type = type(node.value).__name__
+            return Literal(value=value, literal_type=literal_type)
 
     def visit_Num(self, node: ast.Num) -> Literal:
         """Visit a Python number (for older Python versions)."""
@@ -186,6 +217,31 @@ class PythonToCppTransformer(ast.NodeVisitor):
     def visit_Str(self, node: ast.Str) -> Literal:
         """Visit a Python string (for older Python versions)."""
         return Literal(value=f'"{node.s}"', literal_type="string")
+
+    def visit_NameConstant(self, node: ast.NameConstant) -> Literal:
+        """Visit a Python name constant (for older Python versions)."""
+        if node.value is None:
+            return Literal(value="nullptr", literal_type="nullptr_t")
+        elif isinstance(node.value, bool):
+            return Literal(value="true" if node.value else "false", literal_type="bool")
+        else:
+            return Literal(value=str(node.value), literal_type=type(node.value).__name__)
+
+    def visit_Attribute(self, node: ast.Attribute) -> MemberExpr:
+        """Visit a Python attribute access (member access)."""
+        obj = self.visit(node.value)
+        if obj:
+            return MemberExpr(object=obj, member=node.attr, is_arrow=False)
+        return None
+
+    def visit_Tuple(self, node: ast.Tuple) -> TupleExpr:
+        """Visit a Python tuple."""
+        elements = []
+        for elt in node.elts:
+            cpp_elt = self.visit(elt)
+            if cpp_elt:
+                elements.append(cpp_elt)
+        return TupleExpr(elements=elements)
 
     def visit_Call(self, node: ast.Call) -> Expr:
         """Visit a Python function call."""
@@ -262,6 +318,10 @@ class PythonToCppTransformer(ast.NodeVisitor):
         # Handle comparison chains like a < b < c
         left = self.visit(node.left)
         
+        # If left is None, we can't create a valid comparison
+        if left is None:
+            return None
+        
         # Map Python comparison operators to C++
         op_map = {
             ast.Eq: BinaryOpKind.EQUALITY,
@@ -276,6 +336,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
         if len(node.ops) == 1 and len(node.comparators) == 1:
             op = op_map.get(type(node.ops[0]), BinaryOpKind.EQUALITY)
             right = self.visit(node.comparators[0])
+            if right is None:
+                return None
             return BinaryOp(op=op, left=left, right=right)
         
         # For comparison chains, convert to logical AND
@@ -285,6 +347,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
         for i, (op, comparator) in enumerate(zip(node.ops, node.comparators)):
             cpp_op = op_map.get(type(op), BinaryOpKind.EQUALITY)
             right = self.visit(comparator)
+            if right is None:
+                continue
             
             comparison = BinaryOp(op=cpp_op, left=current_left, right=right)
             
@@ -344,12 +408,18 @@ class PythonToCppTransformer(ast.NodeVisitor):
         # Convert else branch if present
         else_branch = None
         if node.orelse:
-            else_stmts = []
-            for stmt in node.orelse:
-                cpp_stmt = self.visit(stmt)
-                if cpp_stmt:
-                    else_stmts.append(cpp_stmt)
-            else_branch = CompoundStmt(body=else_stmts)
+            # Check if the else branch is a single if statement (elif case)
+            if len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
+                # This is an elif - convert to nested if
+                else_branch = self.visit(node.orelse[0])
+            else:
+                # Regular else branch
+                else_stmts = []
+                for stmt in node.orelse:
+                    cpp_stmt = self.visit(stmt)
+                    if cpp_stmt:
+                        else_stmts.append(cpp_stmt)
+                else_branch = CompoundStmt(body=else_stmts)
         
         return IfStmt(condition=condition, then_branch=then_branch, else_branch=else_branch)
 
@@ -393,8 +463,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
                     right=end
                 )
                 increment = UnaryOp(
-                    op=UnaryOpKind.PRE_INCREMENT,
-                    operand=Identifier(name=loop_var)
+                    op=UnaryOpKind.POST_INCREMENT,
+                    operand=Identifier(name=loop_var),
+                    is_postfix=True
                 )
                 
                 # Convert body

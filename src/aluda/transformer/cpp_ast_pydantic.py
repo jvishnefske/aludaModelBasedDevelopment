@@ -158,6 +158,12 @@ class InitializerList(Expr):
     context_type: Optional[CppType] = None
 
 
+class TupleExpr(Expr):
+    """A tuple expression like (x, y)."""
+    
+    elements: List[Expr] = Field(default_factory=list)
+
+
 class Stmt(BaseModel):
     """Base class for all statements."""
 
