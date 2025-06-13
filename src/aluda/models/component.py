@@ -1,6 +1,7 @@
 """this may be depricated, and be replaced with the jsonschema based version."""
 
 from pydantic import BaseModel, Field
+from pydantic import ConfigDict
 from typing import List, Dict, Optional, Literal
 
 
@@ -13,6 +14,8 @@ class State(BaseModel):
     exit_action: Optional[str] = (
         None  # Name of a method in python_logic to call on exit
     )
+
+    model_config = ConfigDict(validate_by_name=True)
 
 
 class Transition(BaseModel):
@@ -27,6 +30,8 @@ class Transition(BaseModel):
     )
     exit_action: Optional[str] = None  # Add this line
 
+    model_config = ConfigDict(validate_by_name=True)
+
 
 class StateMachineDef(BaseModel):
     """Structured definition for a finite state machine."""
@@ -34,6 +39,8 @@ class StateMachineDef(BaseModel):
     initial_state: str
     states: List[State]
     transitions: List[Transition]
+
+    model_config = ConfigDict(validate_by_name=True)
 
 
 # --- Core Aluda Component Models ---
@@ -46,17 +53,23 @@ class Channel(BaseModel):
     )
     description: Optional[str] = None
 
+    model_config = ConfigDict(validate_by_name=True)
+
 
 class Argument(BaseModel):
     name: str
     arg_type: str  # Python type string (e.g., "float", "int", "str") or name of an AludaMessage type (e.g., "VectorState")
     description: Optional[str] = None
 
+    model_config = ConfigDict(validate_by_name=True)
+
 
 class Command(BaseModel):
     name: str
     args: List[Argument] = Field(default_factory=list)
     description: Optional[str] = None
+
+    model_config = ConfigDict(validate_by_name=True)
 
 
 class Event(BaseModel):
@@ -70,12 +83,16 @@ class Event(BaseModel):
     )  # Arguments for the event message
     description: Optional[str] = None
 
+    model_config = ConfigDict(validate_by_name=True)
+
 
 class TelemetryChannel(BaseModel):
     name: str
     data_type: str  # Python type string (e.g., "float", "int", "str") or name of an AludaMessage type (e.g., "ThermostatValveState")
     update_frequency: Literal["ON_CHANGE", "PERIODIC"] = "ON_CHANGE"
     description: Optional[str] = None
+
+    model_config = ConfigDict(validate_by_name=True)
 
 
 class Component(BaseModel):
@@ -102,3 +119,5 @@ class Component(BaseModel):
         default_factory=dict,
         description="Python code snippets for component logic (math, actions, conditions, state machine operations).",
     )
+
+    model_config = ConfigDict(validate_by_name=True)
