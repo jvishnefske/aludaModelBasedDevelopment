@@ -1,4 +1,6 @@
+import ast
 from typing import List, Optional, Type, Any
+
 class TranslationUnit(ast.AST):
     def __init__(self, includes: List[IncludeDirective], declarations: List[Declaration]):
         self.includes = includes
