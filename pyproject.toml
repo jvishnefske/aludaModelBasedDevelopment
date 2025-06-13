@@ -18,7 +18,19 @@ dependencies = [
 Homepage = "https://github.com/yourorg/aluda" # Placeholder
 
 [tool.pytest.ini_options]
-python_files = [
-    "test_toml_format.py"
-]
-pythonpath = ["src"]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+
+[tool.poetry.group.dev.dependencies]
+flake8 = "^7.2.0"
+black = "^25.1.0"
+flake8-pyproject = "^1.2.3"
+
+[tool.flake8]
+max-line-length = 127
+max-complexity = 10
+select = ["E9", "F63", "F7", "F82"]
+statistics = true
+exit-zero = true
+count = true
+show-source = true
