@@ -4,7 +4,7 @@ import json
 from typing import List, Optional, Literal, Union, Dict, Any
 from enum import Enum as PyEnum  # To avoid conflict with schema's 'enum' keyword
 
-from pydantic import BaseModel, Field, validator, root_validator, ValidationError
+from pydantic import BaseModel, Field, ValidationError, ConfigDict, model_validator
 
 # --- Enums from AludaActiveObject Schema ---
 
@@ -89,9 +89,7 @@ class PydanticAludaDataType(BaseModel):
     # ... other fields based on AludaDataType.json
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticAludaStateMachine(BaseModel):
@@ -100,9 +98,7 @@ class PydanticAludaStateMachine(BaseModel):
     # ... other fields based on AludaStateMachine.json
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 # --- Pydantic Models for AludaActiveObject Sub-definitions ---
@@ -117,9 +113,7 @@ class PydanticPortArgument(BaseModel):
     )
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticPort(BaseModel):
@@ -136,23 +130,20 @@ class PydanticPort(BaseModel):
     )
     description: Optional[str] = None
 
-    @root_validator(skip_on_failure=True)
-    def check_async_input_fields(cls, values: Dict[str, Any]) -> Dict[str, Any]:
-        kind, direction = values.get("kind"), values.get("direction")
-        if kind == PortKind.ASYNC and direction == PortDirection.INPUT:
-            if values.get("priority") is None:
+    @model_validator(mode="after")
+    def check_async_input_fields(self) -> "PydanticPort":
+        if self.kind == PortKind.ASYNC and self.direction == PortDirection.INPUT:
+            if self.priority is None:
                 raise ValueError(
-                    f"Port '{values.get('name')}': priority is required for async input ports"
+                    f"Port '{self.name}': priority is required for async input ports"
                 )
-            if values.get("queue_full_behavior") is None:
+            if self.queue_full_behavior is None:
                 raise ValueError(
-                    f"Port '{values.get('name')}': queueFullBehavior is required for async input ports"
+                    f"Port '{self.name}': queueFullBehavior is required for async input ports"
                 )
-        return values
+        return self
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticCustomMessage(BaseModel):
@@ -161,9 +152,7 @@ class PydanticCustomMessage(BaseModel):
     priority: Optional[int] = None
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticCommand(BaseModel):
@@ -177,9 +166,7 @@ class PydanticCommand(BaseModel):
     )
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticEvent(BaseModel):
@@ -192,9 +179,7 @@ class PydanticEvent(BaseModel):
     persistence: EventPersistence = EventPersistence.VOLATILE
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticLimits(BaseModel):
@@ -202,8 +187,7 @@ class PydanticLimits(BaseModel):
     orange: Optional[float] = None
     yellow: Optional[float] = None
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class PydanticTelemetryChannel(BaseModel):
@@ -219,9 +203,7 @@ class PydanticTelemetryChannel(BaseModel):
     high_limits: Optional[PydanticLimits] = Field(default=None, alias="highLimits")
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticParameter(BaseModel):
@@ -235,9 +217,7 @@ class PydanticParameter(BaseModel):
     save_opcode: Optional[int] = Field(default=None, alias="saveOpcode")
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticInternalInterface(BaseModel):
@@ -246,8 +226,7 @@ class PydanticInternalInterface(BaseModel):
     priority: Optional[int] = None
     description: Optional[str] = None
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class PydanticThreadSettings(BaseModel):
@@ -255,9 +234,7 @@ class PydanticThreadSettings(BaseModel):
     stack_size: int = Field(..., alias="stackSize")
     cpu_affinity: Optional[int] = Field(default=None, alias="cpuAffinity")
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticQueueSettings(BaseModel):
@@ -266,9 +243,7 @@ class PydanticQueueSettings(BaseModel):
         default=QueueFullBehavior.BLOCK, alias="fullBehavior"
     )
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticHandlerSpecification(BaseModel):
@@ -278,8 +253,7 @@ class PydanticHandlerSpecification(BaseModel):
     implementation: str
     description: Optional[str] = None
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class PydanticHandlers(BaseModel):
@@ -299,9 +273,7 @@ class PydanticHandlers(BaseModel):
         default=None, alias="timeoutHandler"
     )
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 # --- Main PydanticAludaActiveObject Model ---
@@ -342,23 +314,20 @@ class PydanticAludaActiveObject(BaseModel):
     )  # Local type definisions
     handlers: Optional[PydanticHandlers] = None
 
-    @root_validator(skip_on_failure=True)
+    @model_validator(mode="after")
     def check_thread_settings_for_active_kind(
-        cls, values: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        kind = values.get("kind")
+        self
+    ) -> "PydanticAludaActiveObject":
         if (
-            kind == AludaActiveObjectKind.ACTIVE
-            and values.get("thread_settings") is None
+            self.kind == AludaActiveObjectKind.ACTIVE
+            and self.thread_settings is None
         ):
             raise ValueError(
                 "threadSettings is required when ActiveObject kind is 'active'"
             )
-        return values
+        return self
 
-    class Config:
-        allow_population_by_field_name = True  # Allows using JSON keys like 'baseClass' for Pydantic field 'base_class'
-        extra = "forbid"  # To ensure no extra fields are passed from JSON if not defined in Pydantic model
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 # 2. Function to Load JSON and Create Pydantic Object
@@ -377,7 +346,7 @@ def load_active_object_from_json_file(
 
         # Pydantic automatically validates against the model structure on parsing
         # and uses alias for field names if specified in Config.
-        pydantic_ao = PydanticAludaActiveObject.parse_obj(data)
+        pydantic_ao = PydanticAludaActiveObject.model_validate(data)
         print(f"Successfully loaded and validated Active Object: {pydantic_ao.name}")
         return pydantic_ao
     except FileNotFoundError:

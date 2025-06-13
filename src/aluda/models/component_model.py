@@ -4,7 +4,7 @@ import json
 from typing import List, Optional, Any
 from enum import Enum as PyEnum  # To avoid conflict with schema's 'enum' keyword
 
-from pydantic import BaseModel, Field, model_validator, ValidationError
+from pydantic import BaseModel, Field, model_validator, ValidationError, ConfigDict
 
 # --- Enums from AludaActiveObject Schema ---
 
@@ -89,9 +89,7 @@ class PydanticAludaDataType(BaseModel):
     # ... other fields based on AludaDataType.json
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticAludaStateMachine(BaseModel):
@@ -100,9 +98,7 @@ class PydanticAludaStateMachine(BaseModel):
     # ... other fields based on AludaStateMachine.json
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 # --- Pydantic Models for AludaActiveObject Sub-definitions ---
@@ -117,9 +113,7 @@ class PydanticPortArgument(BaseModel):
     )
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticPort(BaseModel):
@@ -149,9 +143,7 @@ class PydanticPort(BaseModel):
                 )
         return self
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticCustomMessage(BaseModel):
@@ -160,9 +152,7 @@ class PydanticCustomMessage(BaseModel):
     priority: Optional[int] = None
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticCommand(BaseModel):
@@ -176,9 +166,7 @@ class PydanticCommand(BaseModel):
     )
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticEvent(BaseModel):
@@ -191,9 +179,7 @@ class PydanticEvent(BaseModel):
     persistence: EventPersistence = EventPersistence.VOLATILE
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticLimits(BaseModel):
@@ -201,8 +187,7 @@ class PydanticLimits(BaseModel):
     orange: Optional[float] = None
     yellow: Optional[float] = None
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class PydanticTelemetryChannel(BaseModel):
@@ -218,9 +203,7 @@ class PydanticTelemetryChannel(BaseModel):
     high_limits: Optional[PydanticLimits] = Field(default=None, alias="highLimits")
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticParameter(BaseModel):
@@ -234,9 +217,7 @@ class PydanticParameter(BaseModel):
     save_opcode: Optional[int] = Field(default=None, alias="saveOpcode")
     description: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticInternalInterface(BaseModel):
@@ -245,8 +226,7 @@ class PydanticInternalInterface(BaseModel):
     priority: Optional[int] = None
     description: Optional[str] = None
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class PydanticThreadSettings(BaseModel):
@@ -254,9 +234,7 @@ class PydanticThreadSettings(BaseModel):
     stack_size: int = Field(..., alias="stackSize")
     cpu_affinity: Optional[int] = Field(default=None, alias="cpuAffinity")
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticQueueSettings(BaseModel):
@@ -265,9 +243,7 @@ class PydanticQueueSettings(BaseModel):
         default=QueueFullBehavior.BLOCK, alias="fullBehavior"
     )
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 class PydanticHandlerSpecification(BaseModel):
@@ -277,8 +253,7 @@ class PydanticHandlerSpecification(BaseModel):
     implementation: str
     description: Optional[str] = None
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class PydanticHandlers(BaseModel):
@@ -298,9 +273,7 @@ class PydanticHandlers(BaseModel):
         default=None, alias="timeoutHandler"
     )
 
-    class Config:
-        allow_population_by_field_name = True
-        extra = "forbid"
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 # --- Main PydanticAludaActiveObject Model ---
@@ -349,9 +322,7 @@ class PydanticAludaActiveObject(BaseModel):
             )
         return self
 
-    class Config:
-        allow_population_by_field_name = True  # Allows using JSON keys like 'baseClass' for Pydantic field 'base_class'
-        extra = "forbid"  # To ensure no extra fields are passed from JSON if not defined in Pydantic model
+    model_config = ConfigDict(validate_by_name=True, extra="forbid")
 
 
 # 2. Function to Load JSON and Create Pydantic Object
