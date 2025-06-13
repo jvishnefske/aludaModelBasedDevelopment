@@ -69,6 +69,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 # Only add top-level declarations (functions, classes, structs, global variables)
                 if isinstance(result, (FunctionDecl, Declaration)):
                     self.declarations.append(result)
+                elif isinstance(result, DeclStmt):
+                    # Extract the declaration from DeclStmt for top-level variables
+                    self.declarations.append(result.decl)
         
         return TranslationUnit(includes=self.includes, declarations=self.declarations)
 
@@ -202,7 +205,11 @@ class PythonToCppTransformer(ast.NodeVisitor):
         elif isinstance(node.value, bool):
             return Literal(value="true" if node.value else "false", literal_type="bool")
         elif isinstance(node.value, str):
-            return Literal(value=f'"{node.value}"', literal_type="string")
+            return Literal(value=f'"{node.value}"', literal_type="str")
+        elif isinstance(node.value, int):
+            return Literal(value=str(node.value), literal_type="int")
+        elif isinstance(node.value, float):
+            return Literal(value=str(node.value), literal_type="float")
         else:
             value = str(node.value)
             literal_type = type(node.value).__name__
@@ -216,12 +223,12 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
     def visit_Str(self, node: ast.Str) -> Literal:
         """Visit a Python string (for older Python versions)."""
-        return Literal(value=f'"{node.s}"', literal_type="string")
+        return Literal(value=f'"{node.s}"', literal_type="str")
 
     def visit_NameConstant(self, node: ast.NameConstant) -> Literal:
         """Visit a Python name constant (for older Python versions)."""
         if node.value is None:
-            return Literal(value="nullptr", literal_type="nullptr_t")
+            return Literal(value="nullptr", literal_type="NoneType")
         elif isinstance(node.value, bool):
             return Literal(value="true" if node.value else "false", literal_type="bool")
         else:
@@ -279,7 +286,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
             elif func_name == "len":
                 if node.args:
                     obj = self.visit(node.args[0])
-                    return MemberExpr(object=obj, member="size", is_arrow=False)
+                    if obj:
+                        return MemberExpr(object=obj, member="size", is_arrow=False)
         
         # Default function call handling
         callee = self.visit(node.func)
@@ -289,7 +297,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
             if cpp_arg:
                 arguments.append(cpp_arg)
         
-        return CallExpr(callee=callee, arguments=arguments)
+        if callee:
+            return CallExpr(callee=callee, arguments=arguments)
+        return None
 
     def visit_BinOp(self, node: ast.BinOp) -> BinaryOp:
         """Visit a Python binary operation."""
@@ -311,7 +321,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
         left = self.visit(node.left)
         right = self.visit(node.right)
         
-        return BinaryOp(op=op, left=left, right=right)
+        if left and right:
+            return BinaryOp(op=op, left=left, right=right)
+        return None
 
     def visit_Compare(self, node: ast.Compare) -> Expr:
         """Visit a Python comparison operation."""
@@ -374,7 +386,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
         result = self.visit(node.values[0])
         for value in node.values[1:]:
             right = self.visit(value)
-            result = BinaryOp(op=cpp_op, left=result, right=right)
+            if result and right:
+                result = BinaryOp(op=cpp_op, left=result, right=right)
         
         return result
 
@@ -391,11 +404,15 @@ class PythonToCppTransformer(ast.NodeVisitor):
         op = op_map.get(type(node.op), UnaryOpKind.PLUS)
         operand = self.visit(node.operand)
         
-        return UnaryOp(op=op, operand=operand)
+        if operand:
+            return UnaryOp(op=op, operand=operand)
+        return None
 
     def visit_If(self, node: ast.If) -> IfStmt:
         """Visit a Python if statement."""
         condition = self.visit(node.test)
+        if not condition:
+            return None
         
         # Convert then branch
         then_stmts = []
@@ -451,6 +468,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
                     end = self.visit(node.iter.args[1])
                     step = self.visit(node.iter.args[2])
                 
+                if not end:
+                    return None
+                
                 # Create for loop components
                 init_decl = Declaration(
                     name=loop_var, 
@@ -483,6 +503,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
     def visit_While(self, node: ast.While) -> WhileStmt:
         """Visit a Python while statement."""
         condition = self.visit(node.test)
+        if not condition:
+            return None
         
         body_stmts = []
         for stmt in node.body:
