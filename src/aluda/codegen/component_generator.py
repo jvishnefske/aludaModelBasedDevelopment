@@ -6,6 +6,7 @@ from aluda.models.component import Component
 from aluda.models import ALUDA_MESSAGE_MODELS
 from aluda.transformer import python_code_to_cpp_ast, FunctionDecl  # Added FunctionDecl for C++
 from aluda.codegen.cpp_printer import CppPrinter
+from aluda.codegen.message_generator import MessageGenerator
 
 
 class ComponentGenerator:
