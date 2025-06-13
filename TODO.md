@@ -10,8 +10,8 @@ These items are crucial for a functional end-to-end demonstration of Aluda's cor
 
 ### 1. Message System & Serialization
 *   **Robust C++ Serialization/Deserialization:**
-    *   Implement proper binary serialization/deserialization for `AludaMessage` types in `AludaSerialization.hpp/.cpp`. This typically involves fixed-size fields, length-prefixing for strings, and handling arrays/vectors.
-    *   Ensure all standard `int32_t`, `float`, `bool`, `std::string`, `std::vector` types are correctly handled.
+    *   [x] Implement proper binary serialization/Deserialization for `AludaMessage` types in `AludaSerialization.hpp/.cpp`. This typically involves fixed-size fields, length-prefixing for strings, and handling arrays/vectors.
+    *   [x] Ensure all standard `int32_t`, `float`, `bool`, `std::string`, `std::vector` types are correctly handled.
     *   [x] Implement serialization/deserialization for generated `enum class` types.
 *   **C++ `enum class` Enhancement:**
     *   Improve the `to_string` and `from_string` helpers for C++ enums to be more generic and potentially use `std::string_view` for efficiency.

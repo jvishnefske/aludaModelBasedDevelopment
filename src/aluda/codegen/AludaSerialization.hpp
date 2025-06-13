@@ -1,87 +1,167 @@
-#ifndef ALUDA_SERIALIZATION_HPP
-#define ALUDA_SERIALIZATION_HPP
+#pragma once
 
 #include <string>
 #include <vector>
-#include <map>
-#include <cstdint>
-#include <cstring> // For strcmp
+#include <cstdint> // For uint8_t, int32_t etc.
 #include <stdexcept> // For std::runtime_error
-#include <type_traits> // For std::is_enum_v
+#include <cstring>   // For memcpy
+#include <type_traits> // For std::is_enum_v, std::underlying_type_t
 
 namespace Aluda { namespace Serialization {
 
-// Simple dummy Serializer/Deserializer for concept.
-// Real implementation would handle byte order, variable-length encoding etc.
+// Note on Endianness:
+// For MVP, this implementation assumes the host system's endianness for primitive types.
+// A production-grade serializer would include explicit byte order conversion (e.g., using
+// ntohl/htonl or custom byte swapping functions) to ensure portability across different
+// architectures. This is a known limitation for the current MVP.
+
 class Serializer {
 public:
-    std::string buffer; // Store as string for simplicity
+    std::vector<uint8_t> buffer;
+
+    // Constructor to reserve initial capacity
+    explicit Serializer(size_t initial_capacity = 256) {
+        buffer.reserve(initial_capacity);
+    }
+
+    // Helper to write raw bytes
+    void write_bytes(const void* data, size_t size) {
+        const uint8_t* bytes = static_cast<const uint8_t*>(data);
+        buffer.insert(buffer.end(), bytes, bytes + size);
+    }
 
     template<typename T>
     Serializer& operator<<(const T& value) {
         if constexpr (std::is_same_v<T, float>) {
-            buffer += std::to_string(value);
+            write_bytes(&value, sizeof(float));
         } else if constexpr (std::is_same_v<T, int32_t>) {
-            buffer += std::to_string(value);
+            write_bytes(&value, sizeof(int32_t));
         } else if constexpr (std::is_same_v<T, bool>) {
-            buffer += (value ? "true" : "false");
+            uint8_t b_val = value ? 1 : 0;
+            write_bytes(&b_val, sizeof(uint8_t));
         } else if constexpr (std::is_same_v<T, std::string>) {
-            // Simplified size prefix and then value - actual implementation needs real byte-length
-            buffer += std::to_string(value.size());
-            buffer += ":"; // Separator for string length
-            buffer += value;
-        } else if constexpr (std::is_enum_v<T>) { // For enums, serialize underlying integer
-            buffer += std::to_string(static_cast<int32_t>(value));
+            // Write string length first (as int32_t)
+            int32_t len = static_cast<int32_t>(value.length());
+            *this << len;
+            // Then write string data
+            write_bytes(value.data(), len);
+        } else if constexpr (std::is_enum_v<T>) {
+            // Serialize enums as their underlying integer type
+            *this << static_cast<std::underlying_type_t<T>>(value);
         } else {
-            // For custom structs, assume a serialize method (POD)
-            value.serialize(*this);
+            // Fallback for custom types: requires them to have their own operator<<
+            // This allows chaining for complex types (e.g., structs)
+            value.serialize(*this); // Assumes custom types have a serialize method
         }
-        buffer += ";"; // Simple delimiter for demonstration
         return *this;
+    }
+
+    // Overload for std::vector<T>
+    template<typename T>
+    Serializer& operator<<(const std::vector<T>& vec) {
+        // Write vector size first (as int32_t)
+        int32_t size = static_cast<int32_t>(vec.size());
+        *this << size;
+        // Then write each element
+        for (const auto& item : vec) {
+            *this << item;
+        }
+        return *this;
+    }
+
+    // Get the serialized buffer
+    const std::vector<uint8_t>& get_buffer() const {
+        return buffer;
+    }
+
+    // Get the size of the serialized data
+    size_t size() const {
+        return buffer.size();
+    }
+
+    // Clear the buffer for reuse
+    void reset() {
+        buffer.clear();
     }
 };
 
 class Deserializer {
 public:
-    std::string buffer;
+    const std::vector<uint8_t>& buffer;
     size_t current_pos = 0;
 
-    Deserializer(const std::string& buf) : buffer(buf) {}
+    Deserializer(const std::vector<uint8_t>& buf) : buffer(buf) {}
+
+    // Helper to read raw bytes
+    void read_bytes(void* data, size_t size) {
+        if (current_pos + size > buffer.size()) {
+            throw std::runtime_error("Deserialization error: Not enough data in buffer.");
+        }
+        std::memcpy(data, buffer.data() + current_pos, size);
+        current_pos += size;
+    }
 
     template<typename T>
     Deserializer& operator>>(T& value) {
-        size_t semicolon_pos = buffer.find(';', current_pos);
-        if (semicolon_pos == std::string::npos) {
-            throw std::runtime_error("Serialization error: missing delimiter");
-        }
-        std::string segment = buffer.substr(current_pos, semicolon_pos - current_pos);
-        
         if constexpr (std::is_same_v<T, float>) {
-            value = std::stof(segment);
+            read_bytes(&value, sizeof(float));
         } else if constexpr (std::is_same_v<T, int32_t>) {
-            value = std::stoi(segment);
+            read_bytes(&value, sizeof(int32_t));
         } else if constexpr (std::is_same_v<T, bool>) {
-            value = (segment == "true");
+            uint8_t b_val;
+            read_bytes(&b_val, sizeof(uint8_t));
+            value = (b_val != 0);
         } else if constexpr (std::is_same_v<T, std::string>) {
-            // Highly simplified: assuming size prefix then colon, then string
-            size_t colon_pos = segment.find(':');
-            if (colon_pos != std::string::npos) {
-                // int len = std::stoi(segment.substr(0, colon_pos)); // Use the length
-                value = segment.substr(colon_pos + 1);
-            } else {
-                value = segment; // No length prefix for simplicity
+            // Read string length first
+            int32_t len;
+            *this >> len;
+            if (len < 0 || current_pos + len > buffer.size()) {
+                throw std::runtime_error("Deserialization error: Invalid string length or not enough data.");
             }
-        } else if constexpr (std::is_enum_v<T>) { // For enums, deserialize underlying integer
-            value = static_cast<T>(std::stoi(segment));
+            value.assign(reinterpret_cast<const char*>(buffer.data() + current_pos), len);
+            current_pos += len;
+        } else if constexpr (std::is_enum_v<T>) {
+            // Deserialize enums from their underlying integer type
+            std::underlying_type_t<T> temp_val;
+            *this >> temp_val;
+            value = static_cast<T>(temp_val);
         } else {
-            // For custom structs, assume a deserialize method
-            value.deserialize(*this);
+            // Fallback for custom types: requires them to have their own operator>>
+            // This allows chaining for complex types (e.g., structs)
+            value.deserialize(*this); // Assumes custom types have a deserialize method
         }
-        current_pos = semicolon_pos + 1;
         return *this;
+    }
+
+    // Overload for std::vector<T>
+    template<typename T>
+    Deserializer& operator>>(std::vector<T>& vec) {
+        // Read vector size first
+        int32_t size;
+        *this >> size;
+        if (size < 0) {
+            throw std::runtime_error("Deserialization error: Invalid vector size.");
+        }
+        vec.clear();
+        vec.reserve(size); // Pre-allocate for efficiency
+        // Read each element
+        for (int32_t i = 0; i < size; ++i) {
+            T item;
+            *this >> item;
+            vec.push_back(item);
+        }
+        return *this;
+    }
+
+    // Get the number of bytes read so far
+    size_t bytes_read() const {
+        return current_pos;
+    }
+
+    // Check if all data has been read
+    bool is_complete() const {
+        return current_pos == buffer.size();
     }
 };
 
 }} // namespace Aluda::Serialization
-
-#endif // ALUDA_SERIALIZATION_HPP
