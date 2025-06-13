@@ -237,6 +237,18 @@ class ComponentGenerator:
         for component in components:
             self.generate_component(component, project_name)
 
+        # Copy AludaSerialization.hpp into AludaMessages directory
+        import shutil
+        import os
+
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        serialization_header_src = os.path.join(current_dir, "AludaSerialization.hpp")
+        serialization_header_dst = self.output_base_dir / "AludaMessages" / "AludaSerialization.hpp"
+        if os.path.exists(serialization_header_src):
+            shutil.copyfile(serialization_header_src, serialization_header_dst)
+        else:
+            print(f"Warning: AludaSerialization.hpp not found at {serialization_header_src}")
+
         # Finally, generate the top-level CMakeLists.txt
         self.generate_top_level_cmake(
             components, project_name, str(self.output_base_dir)

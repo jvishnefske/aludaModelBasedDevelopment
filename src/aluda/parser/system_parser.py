@@ -1,6 +1,6 @@
 import toml
 from typing import List, Dict, Any
-from aluda.models.component import Component, Component  # Import Pydantic models
+from aluda.models.component import Component  # Import Pydantic models
 
 
 def parse_system_model(file_path: str) -> List[Component]:
@@ -28,24 +28,29 @@ def parse_system_model(file_path: str) -> List[Component]:
         )
         return components_list
 
-    for component_type_key, component_data_list in raw_components_section.items():
-        if isinstance(component_data_list, list):
-            for component_data in component_data_list:
+    for component_type_key, component_data in raw_components_section.items():
+        if isinstance(component_data, dict):
+            try:
+                component_model = Component(**component_data)
+                components_list.append(component_model)
+            except Exception as e:
+                print(
+                    f"Error validating component data for '{component_data.get('name', 'Unknown')}': {e}"
+                )
+                raise
+        elif isinstance(component_data, list):
+            for comp_data in component_data:
                 try:
-                    # In TOML, [[components.ComponentName]] means component_type_key is 'ComponentName'
-                    # and component_data is the content of that specific component instance.
-                    # Ensure the 'name' field within the component data matches the key.
-                    # Pydantic will validate the structure.
-                    component_model = Component(**component_data)
+                    component_model = Component(**comp_data)
                     components_list.append(component_model)
-                except Exception as e:  # Pydantic's ValidationError will be caught here
+                except Exception as e:
                     print(
-                        f"Error validating component data for '{component_data.get('name', 'Unknown')}': {e}"
+                        f"Error validating component data for '{comp_data.get('name', 'Unknown')}': {e}"
                     )
-                    raise  # Re-raise for debugging during development
+                    raise
         else:
             print(
-                f"Warning: Expected a list of components for '{component_type_key}', got {type(component_data_list)}"
+                f"Warning: Expected dict or list of components for '{component_type_key}', got {type(component_data)}"
             )
 
     return components_list
