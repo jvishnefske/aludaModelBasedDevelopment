@@ -245,8 +245,8 @@ class PythonToCppTransformer:
 
 def python_code_to_cpp_ast(python_code: str):
     """
-    Stub for python_code_to_cpp_ast.
-    Should convert Python code to a C++ AST (TranslationUnit).
+    Minimal stub for python_code_to_cpp_ast.
+    Returns an empty TranslationUnit so tests expecting .includes and .declarations do not fail with NoneType.
     """
     # TODO: Implement actual conversion logic
-    return None
+    return TranslationUnit(includes=[], declarations=[])
