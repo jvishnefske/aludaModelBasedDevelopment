@@ -13,13 +13,13 @@ namespace {{ component.name }} {
 {% for telemetry in component.telemetry_channels %}
     , m_{{ telemetry.name }}() // Default-initialize telemetry members
 {% endfor %}
+{% if component.name == "RK45Solver" %}
+    , m_config_received(false) // Initialize m_config_received before m_send_integrated_state_time_out
+    , m_rk45_config() // Initialize m_rk45_config before m_send_integrated_state_time_out
+{% endif %}
 {% for channel in component.channels if channel.direction == "output" %}
     , m_send_{{ channel.name }}(nullptr) // Initialize output function pointer
 {% endfor %}
-{% if component.name == "RK45Solver" %}
-    , m_config_received(false)
-    , m_rk45_config()
-{% endif %}
 {}
 
 {{ component.name }}::~{{ component.name }}() {}
@@ -40,47 +40,48 @@ void {{ component.name }}::handle_{{ channel.name }}(const AludaMessages::{{ cha
 
     // Example logic for Thermostat's sensorInput
     {% if component.name == "Thermostat" and channel.name == "sensorInput" %}
-    m_sm_context.current_sensor_temperature = msg.temperature_celsius; // Update SM context
+    this->m_sm_context.current_sensor_temperature = msg.temperature_celsius; // Update SM context
 
     // Based on temperature, dispatch event to State Machine
-    if (m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::HEAT) {
-        if (this->is_heat_required(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature, AludaMessages::to_string(m_sm_context.current_thermostat_mode))) {
-            dispatchStateMachineEvent("TEMP_TOO_LOW_AND_HEAT_MODE");
-        } else if (this->is_heat_no_longer_required(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature)) {
-             dispatchStateMachineEvent("TEMP_JUST_RIGHT");
+    if (this->m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::HEAT) {
+        if (this->is_heat_required(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature, AludaMessages::to_string(this->m_sm_context.current_thermostat_mode))) {
+            this->dispatchStateMachineEvent("TEMP_TOO_LOW_AND_HEAT_MODE");
+        } else if (this->is_heat_no_longer_required(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature)) {
+             this->dispatchStateMachineEvent("TEMP_JUST_RIGHT");
         }
-    } else if (m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::COOL) {
-        if (this->is_cool_required(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature, AludaMessages::to_string(m_sm_context.current_thermostat_mode))) {
-            dispatchStateMachineEvent("TEMP_TOO_HIGH_AND_COOL_MODE");
-        } else if (this->is_cool_no_longer_required(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature)) {
-             dispatchStateMachineEvent("TEMP_JUST_RIGHT");
+    } else if (this->m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::COOL) {
+        if (this->is_cool_required(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature, AludaMessages::to_string(this->m_sm_context.current_thermostat_mode))) {
+            this->dispatchStateMachineEvent("TEMP_TOO_HIGH_AND_COOL_MODE");
+        } else if (this->is_cool_no_longer_required(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature)) {
+             this->dispatchStateMachineEvent("TEMP_JUST_RIGHT");
         }
     }
     // Also include safety checks always
-    if (this->is_temp_dangerously_high(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature)) {
-        dispatchStateMachineEvent("TEMP_TOO_HIGH");
+    if (this->is_temp_dangerously_high(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature)) {
+        this->dispatchStateMachineEvent("TEMP_TOO_HIGH");
     }
-    if (this->is_temp_dangerously_low(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature)) {
-        dispatchStateMachineEvent("TEMP_TOO_LOW");
+    if (this->is_temp_dangerously_low(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature)) {
+        this->dispatchStateMachineEvent("TEMP_TOO_LOW");
     }
 
     // Update telemetry
-    updateTelemetry_CurrentTemperature(m_sm_context.current_sensor_temperature);
-    updateTelemetry_TargetTemperature(m_sm_context.target_temperature);
-    updateTelemetry_CurrentThermostatMode(AludaMessages::to_string(m_sm_context.current_thermostat_mode));
-    updateTelemetry_CurrentThermostatState(m_sm_context.current_state_name);
+    this->updateTelemetry_CurrentTemperature(this->m_sm_context.current_sensor_temperature);
+    this->updateTelemetry_TargetTemperature(this->m_sm_context.target_temperature);
+    this->updateTelemetry_CurrentThermostatMode(AludaMessages::to_string(this->m_sm_context.current_thermostat_mode));
+    this->updateTelemetry_CurrentThermostatState(this->m_sm_context.current_state_name);
     {% endif %}
 
     // Example logic for RK45Solver
     {% if component.name == "RK45Solver" and channel.name == "state_time_in" %}
-    if (!m_config_received) {
-        std::cerr << "[ERROR] RK45Solver: Config not received before state_time_in. Skipping step." << std::endl;
+    if (!this->m_config_received) {
+        std::cerr << "[ERROR] {{ component.name }}: Config not received before state_time_in. Skipping step." << std::endl;
         return;
     }
     float current_time = msg.values[0];
     std::vector<float> current_state_values(msg.values.begin() + 1, msg.values.end());
 
-    auto rk_result = this->run_rk45_step(current_time, current_state_values, m_rk45_config.step_size);
+    // Call static member function
+    auto rk_result = {{ component.name }}::run_rk45_step(current_time, current_state_values, this->m_rk45_config.step_size);
     float new_time = std::get<0>(rk_result);
     std::vector<float> new_state_values = std::get<1>(rk_result);
 
@@ -90,27 +91,27 @@ void {{ component.name }}::handle_{{ channel.name }}(const AludaMessages::{{ cha
         integrated_state_out.values.push_back(val);
     }
     
-    send_integrated_state_time_out(integrated_state_out);
+    this->send_integrated_state_time_out(integrated_state_out);
     
-    updateTelemetry_LastComputedStepSize(m_rk45_config.step_size);
-    updateTelemetry_IntegrationTime(new_time);
+    this->updateTelemetry_LastComputedStepSize(this->m_rk45_config.step_size);
+    this->updateTelemetry_IntegrationTime(new_time);
     {% endif %}
 
     {% if component.name == "RK45Solver" and channel.name == "config_in" %}
-    m_rk45_config = msg;
-    m_config_received = true;
-    std::cout << "[INFO] RK45Solver: Config received: step_size=" << msg.step_size << ", tolerance=" << msg.tolerance << std::endl;
+    this->m_rk45_config = msg;
+    this->m_config_received = true;
+    std::cout << "[INFO] {{ component.name }}: Config received: step_size=" << msg.step_size << ", tolerance=" << msg.tolerance << std::endl;
     {% endif %}
 }
     {% elif channel.direction == "output" %}
 void {{ component.name }}::connect_{{ channel.name }}({{ channel.name | title }}SendFn fn) {
-    m_send_{{ channel.name }} = fn;
+    this->m_send_{{ channel.name }} = fn;
     std::cout << "[INFO] {{ component.name }} output channel '{{ channel.name }}' connected." << std::endl;
 }
 
 void {{ component.name }}::send_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg) {
-    if (m_send_{{ channel.name }}) {
-        m_send_{{ channel.name }}(msg);
+    if (this->m_send_{{ channel.name }}) {
+        this->m_send_{{ channel.name }}(msg);
     } else {
         std::cerr << "[ERROR] {{ component.name }}::send_{{ channel.name }}: Output channel not connected. Message dropped!" << std::endl;
     }
@@ -146,19 +147,19 @@ void {{ component.name }}::{{ command.name }}({% for arg in command.args %}{% if
     {% if component.name == "Thermostat" %}
         {% if command.name == "setMode" %}
     // Update internal thermostat mode and target temperature context
-    m_sm_context.current_thermostat_mode = {{ command.args[0].name }}.mode;
-    m_sm_context.target_temperature = {{ command.args[0].name }}.target_temperature_celsius;
+    this->m_sm_context.current_thermostat_mode = {{ command.args[0].name }}.mode;
+    this->m_sm_context.target_temperature = {{ command.args[0].name }}.target_temperature_celsius;
     
     // Dispatch event to state machine based on the new mode
     std::string event_to_dispatch;
-    if (m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::HEAT) {
+    if (this->m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::HEAT) {
         event_to_dispatch = "MODE_CHANGED_TO_HEAT";
-    } else if (m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::COOL) {
+    } else if (this->m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::COOL) {
         event_to_dispatch = "MODE_CHANGED_TO_COOL";
     } else { // OFF
         event_to_dispatch = "MODE_CHANGED_TO_OFF";
     }
-    dispatchStateMachineEvent(event_to_dispatch); // Trigger SM transition
+    this->dispatchStateMachineEvent(event_to_dispatch); // Trigger SM transition
         {% endif %}
     {% endif %}
 }
@@ -175,7 +176,7 @@ void {{ component.name }}::emit_{{ event.name }}({% for arg in event.arguments %
     {% elif arg.type == "string" or arg.type == "std::string" %}
     std::cout << {{ arg.name }};
     {% elif arg.type == "ThermostatMode" %}
-    std::cout << AludaMessages::to_string(value);
+    std::cout << AludaMessages::to_string({{ arg.name }});
     {% else %}
     std::cout << " (unhandled type)";
     {% endif %}
@@ -191,13 +192,13 @@ void {{ component.name }}::updateTelemetry_{{ telemetry.name }}({% if telemetry.
     // Only update if value changed for ON_CHANGE frequency (otherwise always update)
     // For MVP, we'll always update and print for simplicity.
     {% if telemetry.type == "float" or telemetry.type == "int32_t" or telemetry.type == "bool" or telemetry.type == "string" or telemetry.type == "std::string" %}
-    if (m_{{ telemetry.name }} != value) {
+    if (this->m_{{ telemetry.name }} != value) {
     {% else %}
     // For complex types, a deep comparison might be needed, or always update.
     // For MVP, we'll always update and print.
     { // Always update for complex types
     {% endif %}
-        m_{{ telemetry.name }} = value;
+        this->m_{{ telemetry.name }} = value;
         std::cout << "[TLM] {{ component.name }}: {{ telemetry.name }}=";
         {% if telemetry.type == "float" or telemetry.type == "int32_t" or telemetry.type == "bool" %}
         std::cout << value;
@@ -238,8 +239,8 @@ void {{ component.name }}::enterState(const std::string& state_name) {
             valve_state.heating_valve_open = false;
             valve_state.cooling_valve_open = false;
         }
-        send_valveOutput(valve_state);
-        emit_ValveStatus(valve_state.heating_valve_open ? "OPEN" : "CLOSED",
+        this->send_valveOutput(valve_state);
+        this->emit_ValveStatus(valve_state.heating_valve_open ? "OPEN" : "CLOSED",
                          valve_state.cooling_valve_open ? "OPEN" : "CLOSED");
         {% endif %}
         return;
@@ -262,23 +263,23 @@ void {{ component.name }}::exitState(const std::string& state_name) {
 }
 
 void {{ component.name }}::dispatchStateMachineEvent(const std::string& event_name) {
-    std::string old_state_name = m_sm_context.current_state_name;
-    std::string new_state_name = executeStateMachineTransition(old_state_name, event_name);
+    std::string old_state_name = this->m_sm_context.current_state_name;
+    std::string new_state_name = this->executeStateMachineTransition(old_state_name, event_name);
 
     if (new_state_name != old_state_name) {
         // Execute exit action of old state (if any)
-        exitState(old_state_name);
+        this->exitState(old_state_name);
 
-        m_sm_context.current_state_name = new_state_name;
+        this->m_sm_context.current_state_name = new_state_name;
         // Emit StateChanged event (if defined)
         // For Thermostat, this is 'StateChanged'
-        emit_StateChanged(old_state_name, new_state_name);
+        this->emit_StateChanged(old_state_name, new_state_name);
         
         // Update telemetry for current state
-        updateTelemetry_CurrentThermostatState(new_state_name);
+        this->updateTelemetry_CurrentThermostatState(new_state_name);
         
         // Execute entry action of new state
-        enterState(new_state_name);
+        this->enterState(new_state_name);
     }
 }
 
@@ -297,9 +298,9 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
             // Call the python_logic condition method
             // These arguments must match the `is_xxx_required` Python function signatures.
             condition_met = this->{{ transition.condition }}(
-                m_sm_context.current_sensor_temperature,
-                m_sm_context.target_temperature,
-                AludaMessages::to_string(m_sm_context.current_thermostat_mode)
+                this->m_sm_context.current_sensor_temperature,
+                this->m_sm_context.target_temperature,
+                AludaMessages::to_string(this->m_sm_context.current_thermostat_mode)
             );
             {% endif %}
 
@@ -310,7 +311,7 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
                     {% if transition.action == "log_mode_transition" %}
                     current_state, "{{ transition.to_state }}"
                     {% elif transition.action == "log_temp_triggered_action" %}
-                    event_name, m_sm_context.current_sensor_temperature
+                    event_name, this->m_sm_context.current_sensor_temperature
                     {% else %}
                     // Add parameters for other actions here
                     {% endif %}
@@ -339,6 +340,9 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
 // Original Python Block: {{ block_name }}
 {% for decl in cpp_ast_for_block.declarations %}
     {% if decl.name in python_logic_functions %} {# Ensure we only print the main function for the block #}
+    {% if component.name == "RK45Solver" and (decl.name == "_compute_derivatives" or decl.name == "run_rk45_step") %}
+static {{ printer.generate_code(decl, class_name=component.name) }}
+    {% else %}
 {{ printer.generate_code(decl, class_name=component.name) }}
     {% endif %}
 {% endfor %}

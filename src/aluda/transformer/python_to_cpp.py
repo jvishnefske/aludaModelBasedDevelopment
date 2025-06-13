@@ -822,6 +822,12 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
             if first_elem_type:
                 context_type = CppType(name="std::vector", template_args=[first_elem_type])
+        elif node.ctx == ast.Load(): # Handle empty list literal `[]`
+            # If it's an empty list, and we have a type hint, that type hint should be used.
+            # This is hard to get from `ast.List` directly without a symbol table.
+            # For now, rely on explicit type hints in Python code (e.g., `x: list[float] = []`).
+            pass
+
 
         return InitializerList(elements=elements, context_type=context_type)
 

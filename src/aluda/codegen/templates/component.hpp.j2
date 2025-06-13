@@ -53,6 +53,12 @@ public:
     StateMachineContext m_sm_context;
     {% endif %}
 
+    // Reordered for -Wreorder fix: m_config_received and m_rk45_config before m_send_...
+    {% if component.name == "RK45Solver" %}
+    bool m_config_received;
+    AludaMessages::RK45Config m_rk45_config; // Store received config
+    {% endif %}
+
     {% for telemetry in component.telemetry_channels %}
     // Telemetry channel: {{ telemetry.name }}
     // Assuming telemetry values are stored as member variables
@@ -69,12 +75,6 @@ public:
     AludaMessages::{{ telemetry.type }} m_{{ telemetry.name }};
     {% endif %}
     {% endfor %}
-
-    // For RK45Solver, add a simple flag to ensure configuration is received before processing state_time_in
-    {% if component.name == "RK45Solver" %}
-    bool m_config_received;
-    AludaMessages::RK45Config m_rk45_config; // Store received config
-    {% endif %}
 
     // --- Channels (Input/Output) ---
     // Input channels (typically callbacks or virtual functions)
@@ -132,7 +132,11 @@ public:
     // For MVP, we'll just declare them here. Implementation in .cpp
     {% for func_name, func_decl in python_logic_functions.items() %}
     // Original Python Block: {{ func_name }}
+    {% if component.name == "RK45Solver" and (func_name == "_compute_derivatives" or func_name == "run_rk45_step") %}
+    static {{ printer.generate_function_declaration(func_decl, class_name=component.name) }}
+    {% else %}
     {{ printer.generate_function_declaration(func_decl, class_name=component.name) }}
+    {% endif %}
     {% endfor %}
 };
 
