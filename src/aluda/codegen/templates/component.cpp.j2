@@ -356,7 +356,7 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
 // --- Generated Python Logic Implementations (as C++ methods) ---
 {% for block_name, cpp_ast_for_block in transformed_python_logic.items() %}
     {% for decl in cpp_ast_for_block.declarations %}
-        {% if isinstance(decl, Loop) %} {# Assuming Loop is an AST node, or directly handle CompoundStmt for body #}
+        {% if decl.__class__.__name__ == "Loop" %} {# Assuming Loop is an AST node, or directly handle CompoundStmt for body #}
         // This is a placeholder for `generate_code` to properly print function body.
         {# The main function of the block is decl.name == block_name #}
         {# Here, we print all declarations within the transformed block. #}
