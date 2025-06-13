@@ -59,6 +59,8 @@ class CppPrinter:
             return self.visit_Declaration(node)
         elif isinstance(node, Parameter):
             return self.visit_Parameter(node)
+        elif isinstance(node, DeclStmt):
+            return self.visit_DeclStmt(node)
         elif isinstance(node, CompoundStmt):
             return self.visit_CompoundStmt(node)
         elif isinstance(node, ExprStmt):
