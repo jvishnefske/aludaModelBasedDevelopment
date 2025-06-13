@@ -93,6 +93,8 @@ class CppPrinter:
             return self.visit_InitializerList(node)
         elif isinstance(node, CppType):
             return str(node)  # Use the __str__ method of CppType
+        elif isinstance(node, TupleExpr):
+            return self.visit_TupleExpr(node)
         else:
             raise TypeError(f"Unknown AST node type: {type(node).__name__}")
 
@@ -272,3 +274,8 @@ class CppPrinter:
     def visit_DeclStmt(self, node: DeclStmt) -> str:
         # Generate code for declaration statement
         return self._visit(node.decl) + ";"
+
+    def visit_TupleExpr(self, node: "TupleExpr") -> str:
+        # Generate C++ code for tuple expression, e.g., a comma-separated list in parentheses
+        elements_str = ", ".join(self._visit(elem) for elem in node.elements)
+        return f"std::make_tuple({elements_str})"
