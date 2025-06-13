@@ -34,8 +34,7 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 # Add a library for AludaMessages
 add_library(AludaMessages STATIC
     AludaMessages.cpp
-    AludaSerialization.hpp # Included directly as a header, not compiled
-    AludaCborSupport.hpp # Included directly as a header, not compiled
+    # Removed AludaSerialization.hpp and AludaCborSupport.hpp as they are headers, not sources
 )
 target_include_directories(AludaMessages PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
