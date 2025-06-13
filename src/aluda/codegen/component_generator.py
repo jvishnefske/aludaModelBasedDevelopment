@@ -56,8 +56,8 @@ class ComponentGenerator:
                         )
                         break
                     # If helper functions are generated, they will be part of the same Compilation Unit (CppGenerated/component/block_name.cpp)
-
-        # ... existing code ...
+            except Exception as e:
+                print(f"Error processing python_logic block '{block_name}': {e}")
 
         # Collect all unique message types used by this component's channels, commands, events, telemetry
         # This list informs which AludaMessages/*.hpp headers to include.
