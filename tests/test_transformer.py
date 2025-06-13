@@ -56,7 +56,7 @@ def test_function_definition():
     assert len(func_decl.parameters) == 2
     assert (
         func_decl.parameters[0].name == "a"
-        and str(func_decl.parameters[0].type) == "int"
+        and str(func_decl.parameters[0].type) == "int32_t" # Changed from "int"
     )
     assert (
         func_decl.parameters[1].name == "b_val"
@@ -109,19 +109,52 @@ def process_coords():
     assert isinstance(process_coords_func, FunctionDecl)
     assert process_coords_func.name == "process_coords"
 
-    # a, b = get_coords(10.0, 20.0) should translate to something like `auto a, b = get_coords(...)`
-    # or `auto [a, b = get_coords(...)` (C++17 structured bindings)
-    # Current implementation will convert `a,b` to "a, b" identifier
-    assign_stmt = process_coords_func.body.body[0]
-    assert isinstance(assign_stmt, DeclStmt)
-    assert (
-        assign_stmt.decl.name == "a, b"
-    )  # This might be where structured binding or tie needs to be added by codegen
-    assert str(assign_stmt.decl.type) == "auto"
-    assert isinstance(assign_stmt.decl.init, CallExpr)
-    assert assign_stmt.decl.init.callee.name == "get_coords"
+    # a, b = get_coords(10.0, 20.0) should translate to:
+    # auto aluda_temp_tuple_result = get_coords(10.0f, 20.0f);
+    # auto a = std::get<0>(aluda_temp_tuple_result);
+    # auto b = std::get<1>(aluda_temp_tuple_result);
 
-    # print_cpp_code(cpp_ast)
+    # Check the temporary tuple variable declaration
+    temp_tuple_decl_stmt = process_coords_func.body.body[0]
+    assert isinstance(temp_tuple_decl_stmt, DeclStmt)
+    assert temp_tuple_decl_stmt.decl.name == "aluda_temp_tuple_result"
+    assert str(temp_tuple_decl_stmt.decl.type) == "auto"
+    assert isinstance(temp_tuple_decl_stmt.decl.init, CallExpr)
+    assert isinstance(temp_tuple_decl_stmt.decl.init.callee, Identifier)
+    assert temp_tuple_decl_stmt.decl.init.callee.name == "get_coords"
+
+    # Check the unpacked variable 'a'
+    a_decl_stmt = process_coords_func.body.body[1]
+    assert isinstance(a_decl_stmt, DeclStmt)
+    assert a_decl_stmt.decl.name == "a"
+    assert str(a_decl_stmt.decl.type) == "auto"
+    assert isinstance(a_decl_stmt.decl.init, CallExpr)
+    assert isinstance(a_decl_stmt.decl.init.callee, Identifier)
+    assert a_decl_stmt.decl.init.callee.name == "std::get<0>"
+    assert len(a_decl_stmt.decl.init.arguments) == 1
+    assert isinstance(a_decl_stmt.decl.init.arguments[0], Identifier)
+    assert a_decl_stmt.decl.init.arguments[0].name == "aluda_temp_tuple_result"
+
+    # Check the unpacked variable 'b'
+    b_decl_stmt = process_coords_func.body.body[2]
+    assert isinstance(b_decl_stmt, DeclStmt)
+    assert b_decl_stmt.decl.name == "b"
+    assert str(b_decl_stmt.decl.type) == "auto"
+    assert isinstance(b_decl_stmt.decl.init, CallExpr)
+    assert isinstance(b_decl_stmt.decl.init.callee, Identifier)
+    assert b_decl_stmt.decl.init.callee.name == "std::get<1>"
+    assert len(b_decl_stmt.decl.init.arguments) == 1
+    assert isinstance(b_decl_stmt.decl.init.arguments[0], Identifier)
+    assert b_decl_stmt.decl.init.arguments[0].name == "aluda_temp_tuple_result"
+
+    # Check print statements
+    print_a_stmt = process_coords_func.body.body[3]
+    assert isinstance(print_a_stmt, ExprStmt)
+    assert isinstance(print_a_stmt.expr, BinaryOp) # std::cout << a << std::endl
+
+    print_b_stmt = process_coords_func.body.body[4]
+    assert isinstance(print_b_stmt, ExprStmt)
+    assert isinstance(print_b_stmt.expr, BinaryOp) # std::cout << b << std::endl
 
 
 # Test complex boolean operations

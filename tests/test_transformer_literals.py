@@ -31,7 +31,7 @@ my_dict = {"key": 1, "val": 2}
         isinstance(decls[1], Declaration)
         and decls[1].name == "y"
         and str(decls[1].type) == "auto"
-        and decls[1].init.value == "3.14"
+        and decls[1].init.value == "3.14f" # Changed from "3.14"
     )
     assert (
         isinstance(decls[2], Declaration)
@@ -56,7 +56,7 @@ my_dict = {"key": 1, "val": 2}
     list_decl = decls[5]
     assert isinstance(list_decl, Declaration)
     assert list_decl.name == "my_list"
-    assert str(list_decl.type) == "auto"
+    assert str(list_decl.type) == "std::vector<int32_t>" # Added specific type for vector
     assert isinstance(list_decl.init, InitializerList)
     assert len(list_decl.init.elements) == 3
 
@@ -66,4 +66,8 @@ my_dict = {"key": 1, "val": 2}
     assert dict_decl.name == "my_dict"
     assert str(dict_decl.type) == "auto"
     assert isinstance(dict_decl.init, InitializerList)
-    assert len(dict_decl.init.elements) == 4  # key, value, key, value
+    assert len(dict_decl.init.elements) == 2  # Should be 2 elements (pairs), not 4
+    assert isinstance(dict_decl.init.elements[0], InitializerList)
+    assert dict_decl.init.elements[0].elements[0].value == '"key"'
+    assert dict_decl.init.elements[0].elements[1].value == "1"
+

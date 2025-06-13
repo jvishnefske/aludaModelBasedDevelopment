@@ -19,10 +19,10 @@ from src.aluda.transformer.cpp_ast_pydantic import (
     ReturnStmt,
     BreakStmt,
     ContinueStmt,
-    ExprStmt,  # Added missing import
-    Declaration,  # Added missing import
-    UnaryOp,  # Added missing import
-    UnaryOpKind,  # Added missing import
+    ExprStmt,
+    Declaration,
+    UnaryOp,
+    UnaryOpKind,
 )
 from src.aluda.codegen.cpp_printer import CppPrinter
 
@@ -52,7 +52,7 @@ def test_function_definition():
     assert len(func_decl.parameters) == 2
     assert (
         func_decl.parameters[0].name == "a"
-        and str(func_decl.parameters[0].type) == "int32_t"
+        and str(func_decl.parameters[0].type) == "int32_t" # Changed from "int"
     )
     assert (
         func_decl.parameters[1].name == "b_val"
@@ -234,7 +234,7 @@ def sum_range(n: int) -> int:
     assert isinstance(for_stmt.body, CompoundStmt)
     assert len(for_stmt.body.body) == 1
     assign_in_loop = for_stmt.body.body[0]
-    assert isinstance(assign_in_loop, ExprStmt)
+    assert isinstance(assign_in_loop, ExprStmt) # Now expects ExprStmt due to += transformation
     assert isinstance(assign_in_loop.expr, BinaryOp)
     assert assign_in_loop.expr.op == BinaryOpKind.ADD_ASSIGN # total = total + i -> total += i
 
@@ -272,8 +272,8 @@ def countdown(n: int):
     assert isinstance(print_stmt, ExprStmt)
     assert isinstance(print_stmt.expr, BinaryOp) # std::cout << n << std::endl
     assign_stmt = while_stmt.body.body[1]
-    assert isinstance(assign_stmt, ExprStmt)
-    assert isinstance(assign_stmt.expr, BinaryOp) # n = n - 1 -> n -= 1
+    assert isinstance(assign_stmt, ExprStmt) # Now expects ExprStmt due to -= transformation
+    assert isinstance(assign_stmt.expr, BinaryOp)
     assert assign_stmt.expr.op == BinaryOpKind.SUBTRACT_ASSIGN
 
 
@@ -299,7 +299,7 @@ def process_list(items: list[int]):
 
     # Check loop initialization: int i = 0
     assert isinstance(for_stmt.init, Declaration)
-    assert for_stmt.init.name == "i"
+    assert for_stmt.init.name == "aluda_idx_item" # Changed to expected generated name
     assert str(for_stmt.init.type) == "int32_t"
     assert for_stmt.init.init.value == "0"
 
@@ -307,28 +307,29 @@ def process_list(items: list[int]):
     assert isinstance(for_stmt.condition, BinaryOp)
     assert for_stmt.condition.op == BinaryOpKind.LESS_THAN
     assert isinstance(for_stmt.condition.left, Identifier)
-    assert for_stmt.condition.left.name == "i"
+    assert for_stmt.condition.left.name == "aluda_idx_item" # Changed to expected generated name
     assert isinstance(for_stmt.condition.right, MemberExpr)
     assert for_stmt.condition.right.object.name == "items"
     assert for_stmt.condition.right.member == "size"
 
     # Check loop increment: ++i
     assert isinstance(for_stmt.increment, UnaryOp)
-    assert for_stmt.increment.op == UnaryOpKind.POST_INCREMENT # or PRE_INCREMENT, depending on implementation
-    assert for_stmt.increment.operand.name == "i"
+    assert for_stmt.increment.op == UnaryOpKind.POST_INCREMENT
+    assert for_stmt.increment.operand.name == "aluda_idx_item" # Changed to expected generated name
 
     # Check loop body
     assert isinstance(for_stmt.body, CompoundStmt)
-    assert len(for_stmt.body.body) == 3 # item declaration, if-continue, if-break, print
+    # The body now contains: item declaration, if-continue, if-break, print
+    assert len(for_stmt.body.body) == 4
 
-    # Check 'item' declaration inside loop: auto item = items[i];
+    # Check 'item' declaration inside loop: auto item = items[aluda_idx_item];
     item_decl_stmt = for_stmt.body.body[0]
     assert isinstance(item_decl_stmt, DeclStmt)
     assert item_decl_stmt.decl.name == "item"
     assert str(item_decl_stmt.decl.type) == "auto"
-    assert isinstance(item_decl_stmt.decl.init, MemberExpr) # items[i] is represented as a member access on items with index i
+    assert isinstance(item_decl_stmt.decl.init, MemberExpr)
     assert item_decl_stmt.decl.init.object.name == "items"
-    assert item_decl_stmt.decl.init.member == "[i]" # This is a simplification, ideally it's an ArraySubscriptExpr
+    assert item_decl_stmt.decl.init.member == "[aluda_idx_item]" # Updated to match generated index var
 
     # Check if statements containing break/continue
     if_continue = for_stmt.body.body[1]
@@ -339,9 +340,8 @@ def process_list(items: list[int]):
     assert isinstance(if_break, IfStmt)
     assert isinstance(if_break.then_branch.body[0], BreakStmt)
 
-    # The print statement is now the 4th item in the body, after the item declaration and two if statements
-    # This test needs to be adjusted if the transformer changes to range-based for or iterators.
-    # The original test had 3 items in body, now it's 4.
-    # print_stmt = for_stmt.body.body[2] # This was the old index
-    # assert isinstance(print_stmt, ExprStmt)
-    # assert isinstance(print_stmt.expr, BinaryOp) # std::cout << item << std::endl
+    # Check print statement
+    print_stmt = for_stmt.body.body[3] # Corrected index
+    assert isinstance(print_stmt, ExprStmt)
+    assert isinstance(print_stmt.expr, BinaryOp) # std::cout << item << std::endl
+

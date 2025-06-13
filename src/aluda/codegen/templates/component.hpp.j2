@@ -98,9 +98,9 @@ public:
 
     // --- Commands ---
     {% for command in component.commands %}
-    // Command: {{ command.name }} (Args: {{ command.arguments | map(attribute='name') | join(', ') }})
+    // Command: {{ command.name }} (Args: {{ command.args | map(attribute='name') | join(', ') }})
     // This would be a public method to handle incoming commands
-    void {{ command.name }}({% for arg in command.arguments %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.type in ["ThermostatMode"] else "" }}{{ arg.type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.type in ["ThermostatMode", "ThermostatControlCmd"] else "" }}{{ arg.type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %});
+    void {{ command.name }}({% for arg in command.args %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.type in ["ThermostatMode"] else "" }}{{ arg.type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.type in ["ThermostatMode", "ThermostatControlCmd"] else "" }}{{ arg.type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %});
     {% endfor %}
 
     // --- Events ---

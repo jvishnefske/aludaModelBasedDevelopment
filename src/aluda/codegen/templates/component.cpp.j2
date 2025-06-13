@@ -120,11 +120,11 @@ void {{ component.name }}::send_{{ channel.name }}(const AludaMessages::{{ chann
 
 // --- Command Handlers ---
 {% for command in component.commands %}
-void {{ component.name }}::{{ command.name }}({% for arg in command.arguments %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.type in ["ThermostatMode"] else "" }}{{ arg.type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.type in ["ThermostatMode", "ThermostatControlCmd"] else "" }}{{ arg.type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}) {
+void {{ component.name }}::{{ command.name }}({% for arg in command.args %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.type in ["ThermostatMode"] else "" }}{{ arg.type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.type in ["ThermostatMode", "ThermostatControlCmd"] else "" }}{{ arg.type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}) {
     std::cout << "[CMD] {{ component.name }} received command: {{ command.name }}";
-    {% if command.arguments %}
+    {% if command.args %}
     std::cout << " with args: ";
-    {% for arg in command.arguments %}
+    {% for arg in command.args %}
     std::cout << "{{ arg.name }}=";
     {% if arg.type in ["float", "int32_t", "bool"] %}
     std::cout << {{ arg.name }};
@@ -146,8 +146,8 @@ void {{ component.name }}::{{ command.name }}({% for arg in command.arguments %}
     {% if component.name == "Thermostat" %}
         {% if command.name == "setMode" %}
     // Update internal thermostat mode and target temperature context
-    m_sm_context.current_thermostat_mode = {{ command.arguments[0].name }}.mode;
-    m_sm_context.target_temperature = {{ command.arguments[0].name }}.target_temperature_celsius;
+    m_sm_context.current_thermostat_mode = {{ command.args[0].name }}.mode;
+    m_sm_context.target_temperature = {{ command.args[0].name }}.target_temperature_celsius;
     
     // Dispatch event to state machine based on the new mode
     std::string event_to_dispatch;
@@ -175,7 +175,7 @@ void {{ component.name }}::emit_{{ event.name }}({% for arg in event.arguments %
     {% elif arg.type == "string" or arg.type == "std::string" %}
     std::cout << {{ arg.name }};
     {% elif arg.type == "ThermostatMode" %}
-    std::cout << AludaMessages::to_string({{ arg.name }});
+    std::cout << AludaMessages::to_string(value);
     {% else %}
     std::cout << " (unhandled type)";
     {% endif %}

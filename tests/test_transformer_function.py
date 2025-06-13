@@ -23,6 +23,7 @@ def greet(name: str):
     items_decl = func_decl.body.body[1]
     assert isinstance(items_decl, DeclStmt)
     assert items_decl.decl.name == "items"
+    assert str(items_decl.decl.type) == "std::vector<int32_t>" # Added type assertion for list
 
     # Check len() translation
     len_stmt = func_decl.body.body[2]
@@ -30,11 +31,19 @@ def greet(name: str):
     assert isinstance(len_stmt.expr, BinaryOp)  # std::cout << ...
     # Navigate through the << chain to find the size() call
     current = len_stmt.expr
+    found_size_call = False
     while isinstance(current, BinaryOp) and current.op == BinaryOpKind.LEFT_SHIFT:
-        if isinstance(current.right, MemberExpr):
-            assert current.right.member == "size"
+        # Check if the left side is a MemberExpr ending in .size
+        if isinstance(current.left, MemberExpr) and current.left.member == "size":
+            assert current.left.object.name == "items"
+            found_size_call = True
             break
-        elif isinstance(current.left, BinaryOp):
-            current = current.left
-        else:
+        # Check if the right side is a MemberExpr ending in .size (less common for `cout << obj.size()`)
+        if isinstance(current.right, MemberExpr) and current.right.member == "size":
+            assert current.right.object.name == "items"
+            found_size_call = True
             break
+        # Move to the left operand to continue searching the chain
+        current = current.left
+    assert found_size_call, "Did not find 'items.size' in the print statement."
+

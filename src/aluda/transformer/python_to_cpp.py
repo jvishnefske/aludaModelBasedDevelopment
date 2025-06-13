@@ -42,6 +42,10 @@ class PythonToCppTransformer(ast.NodeVisitor):
         self.includes = []
         self.declarations = []
         self._current_function_return_type: Optional[CppType] = None # Track return type
+        # Simple scope tracking for variable declarations.
+        # In a real transpiler, this would be a proper symbol table.
+        # For MVP, just track variables declared within the current function.
+        self._current_scope_vars: set[str] = set()
 
     def visit(self, node):
         """Visit a node and return the corresponding C++ AST node."""
@@ -89,6 +93,14 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> FunctionDecl:
         """Visit a Python function definition and convert to C++ function."""
+        # Reset scope for each function
+        original_scope_vars = self._current_scope_vars
+        self._current_scope_vars = set()
+
+        # Add parameters to current scope
+        for arg in node.args.args:
+            self._current_scope_vars.add(arg.arg)
+
         # Extract return type from annotation first
         return_type = CppType(name="void")  # Default
         if node.returns:
@@ -161,7 +173,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
         body = CompoundStmt(body=body_stmts)
 
-        # Restore original return type
+        # Restore original scope and return type
+        self._current_scope_vars = original_scope_vars
         self._current_function_return_type = original_return_type
 
         return FunctionDecl(
@@ -266,7 +279,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
             return ExprStmt(expr=expr)
         return None
 
-    def visit_Assign(self, node: ast.Assign) -> Union[DeclStmt, List[Stmt]]:
+    def visit_Assign(self, node: ast.Assign) -> Union[DeclStmt, List[Stmt], ExprStmt]:
         """Visit a Python assignment statement."""
         # Handle tuple unpacking: a, b = func()
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Tuple):
@@ -276,6 +289,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
             temp_decl = Declaration(name=temp_var_name, type=CppType(name="auto"), init=init_value)
             
             statements: List[Stmt] = [DeclStmt(decl=temp_decl)]
+            self._current_scope_vars.add(temp_var_name) # Add temp var to scope
 
             # Assign each element using std::get<N>()
             for i, elt in enumerate(node.targets[0].elts):
@@ -291,6 +305,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
                         )
                     )
                     statements.append(DeclStmt(decl=unpacked_decl))
+                    self._current_scope_vars.add(var_name) # Add unpacked var to scope
                 else:
                     print(f"Warning: Unsupported element in tuple unpacking: {type(elt).__name__}. Skipping.")
             return statements
@@ -303,11 +318,49 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 print(f"Warning: Initializer for '{var_name}' is None. Generating default.")
                 init_value = Literal(value="{}", literal_type="raw_expr") # Default empty initializer list
 
-            # Infer type from value or use auto
-            var_type = CppType(name="auto")
-
-            decl = Declaration(name=var_name, type=var_type, init=init_value)
-            return DeclStmt(decl=decl)
+            # Heuristic for compound assignments (e.g., x = x + y => x += y)
+            if (
+                isinstance(node.value, ast.BinOp)
+                and isinstance(node.value.left, ast.Name)
+                and node.value.left.id == var_name
+            ):
+                op_map_compound = {
+                    ast.Add: BinaryOpKind.ADD_ASSIGN,
+                    ast.Sub: BinaryOpKind.SUBTRACT_ASSIGN,
+                    ast.Mult: BinaryOpKind.MULTIPLY_ASSIGN,
+                    ast.Div: BinaryOpKind.DIVIDE_ASSIGN, # Note: Python 3 / is float division, // is integer division
+                    ast.Mod: BinaryOpKind.MODULO_ASSIGN,
+                    ast.BitAnd: BinaryOpKind.BITWISE_AND_ASSIGN,
+                    ast.BitOr: BinaryOpKind.BITWISE_OR_ASSIGN,
+                    ast.BitXor: BinaryOpKind.BITWISE_XOR_ASSIGN,
+                    ast.LShift: BinaryOpKind.LEFT_SHIFT_ASSIGN,
+                    ast.RShift: BinaryOpKind.RIGHT_SHIFT_ASSIGN,
+                }
+                compound_op = op_map_compound.get(type(node.value.op))
+                if compound_op:
+                    return ExprStmt(
+                        expr=BinaryOp(
+                            op=compound_op,
+                            left=Identifier(name=var_name),
+                            right=self.visit(node.value.right),
+                        )
+                    )
+            
+            # If variable is already in scope, it's a re-assignment, generate ExprStmt
+            if var_name in self._current_scope_vars:
+                return ExprStmt(
+                    expr=BinaryOp(
+                        op=BinaryOpKind.ASSIGN, # Simple assignment operator
+                        left=Identifier(name=var_name),
+                        right=init_value
+                    )
+                )
+            else:
+                # Otherwise, it's a new declaration, generate DeclStmt
+                var_type = CppType(name="auto") # Type will be inferred by C++
+                decl = Declaration(name=var_name, type=var_type, init=init_value)
+                self._current_scope_vars.add(var_name) # Add new var to scope
+                return DeclStmt(decl=decl)
         return None
 
     def visit_Name(self, node: ast.Name) -> Identifier:
@@ -419,7 +472,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
                     # This is a very specific heuristic for the state machine actions/conditions
                     return CallExpr(callee=MemberExpr(object=Identifier(name="this"), member=node.args[0].id, is_arrow=True), arguments=[])
                 elif len(node.args) == 1 and isinstance(node.args[0], ast.Call) and isinstance(node.args[0].func, ast.Name) and node.args[0].func.id == "find_state_by_name":
-                    # This is a specific pattern from the example, needs to be handled carefully
+                    # This is a specific pattern from the example, needs to be handled carefully.
                     # For now, we'll just return a placeholder or error, as this is complex.
                     print("Warning: `eval(find_state_by_name(...))` pattern is not directly transpilable. Skipping.")
                     return None
@@ -637,7 +690,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
                 # Create for loop components
                 init_decl = Declaration(
-                    name=loop_var, type=CppType(name="int"), init=start
+                    name=loop_var, type=CppType(name="int32_t"), init=start # Use int32_t
                 )
                 condition = BinaryOp(
                     op=BinaryOpKind.LESS_THAN, left=Identifier(name=loop_var), right=end
@@ -650,17 +703,62 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
                 # Convert body
                 body_stmts = []
+                # Add loop variable to scope
+                self._current_scope_vars.add(loop_var)
                 for stmt in node.body:
                     cpp_stmt = self.visit(stmt)
                     if isinstance(cpp_stmt, list):
                         body_stmts.extend(cpp_stmt)
                     elif cpp_stmt:
                         body_stmts.append(cpp_stmt)
+                # Remove loop variable from scope after loop
+                self._current_scope_vars.remove(loop_var)
                 body = CompoundStmt(body=body_stmts)
 
                 return ForStmt(
                     init=init_decl, condition=condition, increment=increment, body=body
                 )
+        # Handle 'for item in items:' for lists
+        elif (
+            isinstance(node.iter, ast.Name)
+            and isinstance(node.target, ast.Name)
+            and node.iter.id in self._current_scope_vars # Assume 'items' is already declared
+        ):
+            list_name = node.iter.id
+            item_name = node.target.id
+            
+            # Generate a C-style for loop: for (int i = 0; i < list_name.size(); ++i) { auto item_name = list_name[i]; ... }
+            index_var = f"aluda_idx_{item_name}" # Unique index variable name
+            
+            init_decl = Declaration(name=index_var, type=CppType(name="int32_t"), init=Literal(value="0", literal_type="int"))
+            condition = BinaryOp(op=BinaryOpKind.LESS_THAN, left=Identifier(name=index_var), right=MemberExpr(object=Identifier(name=list_name), member="size", is_arrow=False))
+            increment = UnaryOp(op=UnaryOpKind.POST_INCREMENT, operand=Identifier(name=index_var), is_postfix=True)
+
+            # Body of the for loop will include the item declaration and original loop body
+            loop_body_stmts = []
+            # Add index variable to scope
+            self._current_scope_vars.add(index_var)
+
+            # auto item_name = list_name[index_var];
+            item_access_expr = MemberExpr(object=Identifier(name=list_name), member=f"[{index_var}]", is_arrow=False) # Simplified array access
+            item_decl = Declaration(name=item_name, type=CppType(name="auto"), init=item_access_expr)
+            loop_body_stmts.append(DeclStmt(decl=item_decl))
+            self._current_scope_vars.add(item_name) # Add item variable to scope
+
+            for stmt in node.body:
+                cpp_stmt = self.visit(stmt)
+                if isinstance(cpp_stmt, list):
+                    loop_body_stmts.extend(cpp_stmt)
+                elif cpp_stmt:
+                    loop_body_stmts.append(cpp_stmt)
+            
+            # Remove item and index variables from scope after loop
+            self._current_scope_vars.remove(item_name)
+            self._current_scope_vars.remove(index_var)
+
+            body = CompoundStmt(body=loop_body_stmts)
+
+            return ForStmt(init=init_decl, condition=condition, increment=increment, body=body)
 
         return None
 
@@ -696,8 +794,31 @@ class PythonToCppTransformer(ast.NodeVisitor):
             cpp_elt = self.visit(elt)
             if cpp_elt:
                 elements.append(cpp_elt)
+        
+        # Try to infer context type for initializer list if elements are present and uniform
+        context_type = None
+        if elements:
+            # This is a heuristic: assume all elements are of the same type as the first
+            first_elem_type = None
+            if isinstance(elements[0], Literal):
+                if elements[0].literal_type == "int":
+                    first_elem_type = CppType(name="int32_t")
+                elif elements[0].literal_type == "float":
+                    first_elem_type = CppType(name="float")
+                elif elements[0].literal_type == "str":
+                    first_elem_type = CppType(name="std::string")
+                elif elements[0].literal_type == "bool":
+                    first_elem_type = CppType(name="bool")
+            elif isinstance(elements[0], Identifier):
+                # Cannot infer type from identifier alone without symbol table
+                pass
+            elif isinstance(elements[0], CallExpr) and isinstance(elements[0].callee, Identifier) and elements[0].callee.name.startswith("AludaMessages::"):
+                first_elem_type = CppType(name=elements[0].callee.name)
 
-        return InitializerList(elements=elements)
+            if first_elem_type:
+                context_type = CppType(name="std::vector", template_args=[first_elem_type])
+
+        return InitializerList(elements=elements, context_type=context_type)
 
     def visit_Dict(self, node: ast.Dict) -> InitializerList:
         """Visit a Python dictionary literal."""
