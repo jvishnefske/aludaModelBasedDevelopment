@@ -202,6 +202,15 @@ class ComponentGenerator:
         else:
             print(f"Warning: AludaSerialization.hpp not found at {serialization_header_src}")
 
+        # Copy AludaCborSupport.hpp into AludaMessages directory (or a common AludaSupport dir)
+        # For now, place it in AludaMessages for simplicity, but a dedicated 'AludaSupport' might be better long-term.
+        cbor_support_header_src = os.path.join(current_dir, "AludaCborSupport.hpp")
+        cbor_support_header_dst = self.output_base_dir / "AludaMessages" / "AludaCborSupport.hpp"
+        if os.path.exists(cbor_support_header_src):
+            shutil.copyfile(cbor_support_header_src, cbor_support_header_dst)
+        else:
+            print(f"Warning: AludaCborSupport.hpp not found at {cbor_support_header_src}")
+
         # Then, generate each component
         for component in components:
             self.generate_component(component, project_name)

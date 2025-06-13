@@ -77,6 +77,11 @@ These items are crucial for a functional end-to-end demonstration of Aluda's cor
 
 These are potential features for future releases, prioritized as Aluda matures.
 
+*   **CBOR Channel Support (Modeling & Preparation):**
+    *   [x] Define C++ `CBOR_Handler` structure to model CBOR parsing callbacks.
+    *   [x] Update `Channel` model to include `cbor_channel` as a valid transport type.
+    *   [ ] Implement actual CBOR serialization/deserialization logic for channels.
+    *   [ ] Generate C++ code for CBOR-based channel communication.
 *   **Advanced Channel Transports:**
     *   TCP/UDP socket-based communication for HIL/SIL/PIL (Hardware/Software/Processor-in-the-Loop).
     *   Serial port communication.

@@ -48,7 +48,7 @@ class Channel(BaseModel):
     name: str
     message_type: str  # String name of the AludaMessage type (e.g., "SensorData")
     direction: Literal["input", "output"]
-    transport_type: Literal["in_memory_queue", "tcp_socket", "serial_port"] = (
+    transport_type: Literal["in_memory_queue", "tcp_socket", "serial_port", "cbor_channel"] = ( # ADD "cbor_channel"
         "in_memory_queue"
     )
     description: Optional[str] = None
