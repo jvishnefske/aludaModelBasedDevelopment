@@ -68,10 +68,15 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> FunctionDecl:
         """Visit a Python function definition and convert to C++ function."""
-        # Convert parameters
+        # Convert parameters with type annotations
         parameters = []
         for arg in node.args.args:
-            param_type = CppType(name="auto")  # Default type for now
+            param_type = CppType(name="auto")  # Default
+            
+            # Extract type annotation if present
+            if arg.annotation:
+                param_type = self._extract_type_from_annotation(arg.annotation)
+            
             parameters.append(Parameter(name=arg.arg, type=param_type))
         
         # Convert body
@@ -83,8 +88,10 @@ class PythonToCppTransformer(ast.NodeVisitor):
         
         body = CompoundStmt(body=body_stmts)
         
-        # Default return type
-        return_type = CppType(name="void")
+        # Extract return type from annotation
+        return_type = CppType(name="void")  # Default
+        if node.returns:
+            return_type = self._extract_type_from_annotation(node.returns)
         
         return FunctionDecl(
             name=node.name,
@@ -92,6 +99,45 @@ class PythonToCppTransformer(ast.NodeVisitor):
             parameters=parameters,
             body=body
         )
+
+    def _extract_type_from_annotation(self, annotation) -> CppType:
+        """Extract C++ type from Python type annotation."""
+        if isinstance(annotation, ast.Name):
+            type_map = {
+                "int": "int",
+                "float": "float", 
+                "str": "std::string",
+                "bool": "bool",
+                "ThermostatSensorData": "ThermostatSensorData",
+                "ThermostatValveState": "ThermostatValveState",
+            }
+            cpp_name = type_map.get(annotation.id, annotation.id)
+            
+            # Add string include if needed
+            if cpp_name == "std::string":
+                if not any(inc.filename == "string" for inc in self.includes):
+                    self.includes.append(IncludeDirective(filename="string", is_system_include=True))
+            
+            return CppType(name=cpp_name)
+        
+        elif isinstance(annotation, ast.Subscript):
+            # Handle generic types like tuple[float, float]
+            if isinstance(annotation.value, ast.Name) and annotation.value.id == "tuple":
+                # Add tuple include
+                if not any(inc.filename == "tuple" for inc in self.includes):
+                    self.includes.append(IncludeDirective(filename="tuple", is_system_include=True))
+                
+                # Extract template arguments
+                template_args = []
+                if isinstance(annotation.slice, ast.Tuple):
+                    for elt in annotation.slice.elts:
+                        template_args.append(self._extract_type_from_annotation(elt))
+                else:
+                    template_args.append(self._extract_type_from_annotation(annotation.slice))
+                
+                return CppType(name="std::tuple", template_args=template_args)
+        
+        return CppType(name="auto")
 
     def visit_Return(self, node: ast.Return) -> ReturnStmt:
         """Visit a Python return statement."""
@@ -105,6 +151,20 @@ class PythonToCppTransformer(ast.NodeVisitor):
         expr = self.visit(node.value)
         if expr:
             return ExprStmt(expr=expr)
+        return None
+
+    def visit_Assign(self, node: ast.Assign) -> DeclStmt:
+        """Visit a Python assignment statement."""
+        # For now, handle simple assignments like x = value
+        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            var_name = node.targets[0].id
+            init_value = self.visit(node.value)
+            
+            # Infer type from value or use auto
+            var_type = CppType(name="auto")
+            
+            decl = Declaration(name=var_name, type=var_type, init=init_value)
+            return DeclStmt(decl=decl)
         return None
 
     def visit_Name(self, node: ast.Name) -> Identifier:
@@ -127,8 +187,45 @@ class PythonToCppTransformer(ast.NodeVisitor):
         """Visit a Python string (for older Python versions)."""
         return Literal(value=f'"{node.s}"', literal_type="string")
 
-    def visit_Call(self, node: ast.Call) -> CallExpr:
+    def visit_Call(self, node: ast.Call) -> Expr:
         """Visit a Python function call."""
+        if isinstance(node.func, ast.Name):
+            func_name = node.func.id
+            
+            # Handle print() specially - convert to std::cout
+            if func_name == "print":
+                # Add iostream include
+                if not any(inc.filename == "iostream" for inc in self.includes):
+                    self.includes.append(IncludeDirective(filename="iostream", is_system_include=True))
+                
+                # Convert print(args) to std::cout << arg1 << arg2 << std::endl
+                result = Identifier(name="std::cout")
+                
+                for arg in node.args:
+                    cpp_arg = self.visit(arg)
+                    if cpp_arg:
+                        result = BinaryOp(
+                            op=BinaryOpKind.LEFT_SHIFT,
+                            left=result,
+                            right=cpp_arg
+                        )
+                
+                # Add std::endl
+                result = BinaryOp(
+                    op=BinaryOpKind.LEFT_SHIFT,
+                    left=result,
+                    right=Identifier(name="std::endl")
+                )
+                
+                return result
+            
+            # Handle len() function
+            elif func_name == "len":
+                if node.args:
+                    obj = self.visit(node.args[0])
+                    return MemberExpr(object=obj, member="size", is_arrow=False)
+        
+        # Default function call handling
         callee = self.visit(node.func)
         arguments = []
         for arg in node.args:
@@ -159,6 +256,63 @@ class PythonToCppTransformer(ast.NodeVisitor):
         right = self.visit(node.right)
         
         return BinaryOp(op=op, left=left, right=right)
+
+    def visit_Compare(self, node: ast.Compare) -> Expr:
+        """Visit a Python comparison operation."""
+        # Handle comparison chains like a < b < c
+        left = self.visit(node.left)
+        
+        # Map Python comparison operators to C++
+        op_map = {
+            ast.Eq: BinaryOpKind.EQUALITY,
+            ast.NotEq: BinaryOpKind.INEQUALITY,
+            ast.Lt: BinaryOpKind.LESS_THAN,
+            ast.LtE: BinaryOpKind.LESS_EQUAL,
+            ast.Gt: BinaryOpKind.GREATER_THAN,
+            ast.GtE: BinaryOpKind.GREATER_EQUAL,
+        }
+        
+        # For simple comparisons (single operator)
+        if len(node.ops) == 1 and len(node.comparators) == 1:
+            op = op_map.get(type(node.ops[0]), BinaryOpKind.EQUALITY)
+            right = self.visit(node.comparators[0])
+            return BinaryOp(op=op, left=left, right=right)
+        
+        # For comparison chains, convert to logical AND
+        result = None
+        current_left = left
+        
+        for i, (op, comparator) in enumerate(zip(node.ops, node.comparators)):
+            cpp_op = op_map.get(type(op), BinaryOpKind.EQUALITY)
+            right = self.visit(comparator)
+            
+            comparison = BinaryOp(op=cpp_op, left=current_left, right=right)
+            
+            if result is None:
+                result = comparison
+            else:
+                result = BinaryOp(op=BinaryOpKind.LOGICAL_AND, left=result, right=comparison)
+            
+            current_left = right
+        
+        return result
+
+    def visit_BoolOp(self, node: ast.BoolOp) -> BinaryOp:
+        """Visit a Python boolean operation (and, or)."""
+        op_map = {
+            ast.And: BinaryOpKind.LOGICAL_AND,
+            ast.Or: BinaryOpKind.LOGICAL_OR,
+        }
+        
+        cpp_op = op_map.get(type(node.op), BinaryOpKind.LOGICAL_AND)
+        
+        # Combine all values with the operator
+        result = self.visit(node.values[0])
+        for value in node.values[1:]:
+            right = self.visit(value)
+            result = BinaryOp(op=cpp_op, left=result, right=right)
+        
+        return result
 
     def visit_UnaryOp(self, node: ast.UnaryOp) -> UnaryOp:
         """Visit a Python unary operation."""
@@ -199,6 +353,62 @@ class PythonToCppTransformer(ast.NodeVisitor):
         
         return IfStmt(condition=condition, then_branch=then_branch, else_branch=else_branch)
 
+    def visit_For(self, node: ast.For) -> ForStmt:
+        """Visit a Python for loop."""
+        # Handle range() calls specially
+        if (isinstance(node.iter, ast.Call) and 
+            isinstance(node.iter.func, ast.Name) and 
+            node.iter.func.id == "range"):
+            
+            # Convert for i in range(n) to C++ for loop
+            if isinstance(node.target, ast.Name):
+                loop_var = node.target.id
+                
+                # Handle different range() patterns
+                if len(node.iter.args) == 1:
+                    # range(n) -> for(int i = 0; i < n; ++i)
+                    start = Literal(value="0", literal_type="int")
+                    end = self.visit(node.iter.args[0])
+                    step = Literal(value="1", literal_type="int")
+                elif len(node.iter.args) == 2:
+                    # range(start, end)
+                    start = self.visit(node.iter.args[0])
+                    end = self.visit(node.iter.args[1])
+                    step = Literal(value="1", literal_type="int")
+                else:
+                    # range(start, end, step)
+                    start = self.visit(node.iter.args[0])
+                    end = self.visit(node.iter.args[1])
+                    step = self.visit(node.iter.args[2])
+                
+                # Create for loop components
+                init_decl = Declaration(
+                    name=loop_var, 
+                    type=CppType(name="int"), 
+                    init=start
+                )
+                condition = BinaryOp(
+                    op=BinaryOpKind.LESS_THAN,
+                    left=Identifier(name=loop_var),
+                    right=end
+                )
+                increment = UnaryOp(
+                    op=UnaryOpKind.PRE_INCREMENT,
+                    operand=Identifier(name=loop_var)
+                )
+                
+                # Convert body
+                body_stmts = []
+                for stmt in node.body:
+                    cpp_stmt = self.visit(stmt)
+                    if cpp_stmt:
+                        body_stmts.append(cpp_stmt)
+                body = CompoundStmt(body=body_stmts)
+                
+                return ForStmt(init=init_decl, condition=condition, increment=increment, body=body)
+        
+        return None
+
     def visit_While(self, node: ast.While) -> WhileStmt:
         """Visit a Python while statement."""
         condition = self.visit(node.test)
@@ -219,6 +429,37 @@ class PythonToCppTransformer(ast.NodeVisitor):
     def visit_Continue(self, node: ast.Continue) -> ContinueStmt:
         """Visit a Python continue statement."""
         return ContinueStmt()
+
+    def visit_List(self, node: ast.List) -> InitializerList:
+        """Visit a Python list literal."""
+        elements = []
+        for elt in node.elts:
+            cpp_elt = self.visit(elt)
+            if cpp_elt:
+                elements.append(cpp_elt)
+        
+        # Add vector include
+        if not any(inc.filename == "vector" for inc in self.includes):
+            self.includes.append(IncludeDirective(filename="vector", is_system_include=True))
+        
+        return InitializerList(elements=elements)
+
+    def visit_Dict(self, node: ast.Dict) -> InitializerList:
+        """Visit a Python dictionary literal."""
+        elements = []
+        for key, value in zip(node.keys, node.values):
+            # Create pair-like structure
+            key_expr = self.visit(key)
+            value_expr = self.visit(value)
+            if key_expr and value_expr:
+                # For now, represent as initializer list
+                elements.extend([key_expr, value_expr])
+        
+        # Add map include
+        if not any(inc.filename == "map" for inc in self.includes):
+            self.includes.append(IncludeDirective(filename="map", is_system_include=True))
+        
+        return InitializerList(elements=elements)
 
 
 def python_code_to_cpp_ast(python_code: str) -> TranslationUnit:
