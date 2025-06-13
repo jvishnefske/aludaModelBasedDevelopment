@@ -3,8 +3,8 @@ import pytest
 import subprocess
 from pathlib import Path
 
-from aluda.parser.system_parser import parse_system_model
-from aluda.codegen.component_generator import ComponentGenerator
+# Import main_generate_code from src.main
+from src.main import main_generate_code
 
 
 @pytest.fixture(scope="module")
@@ -24,17 +24,12 @@ def generated_code_dir(tmp_path_factory):
 @pytest.fixture(scope="module")
 def run_code_generation(aluda_system_model_path, generated_code_dir):
     """Parses the model and runs code generation."""
-    components = parse_system_model(aluda_system_model_path)
-    template_dir = os.path.abspath(
-        os.path.join(
-            os.path.dirname(__file__), "..", "src", "aluda", "codegen", "templates"
-        )
+    # Call the main generation function which handles all steps
+    main_generate_code(
+        system_model_path=Path(aluda_system_model_path),
+        output_base_dir=Path(generated_code_dir),
+        project_name="AludaSystem"
     )
-
-    generator = ComponentGenerator(
-        output_base_dir=str(generated_code_dir), template_dir=template_dir
-    )
-    generator.generate_all(components, project_name="AludaSystem")
     return generated_code_dir
 
 

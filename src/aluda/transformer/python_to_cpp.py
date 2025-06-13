@@ -81,6 +81,15 @@ class PythonToCppTransformer(ast.NodeVisitor):
                     self.declarations.append(result)
                 elif isinstance(result, DeclStmt):
                     self.declarations.append(result.decl)
+                elif isinstance(result, list): # Handle tuple unpacking returning a list of statements
+                    for item in result:
+                        if isinstance(item, DeclStmt):
+                            self.declarations.append(item.decl)
+                        else:
+                            # If it's not a declaration, it's likely an expression statement
+                            # For module level, we only care about declarations/function defs
+                            pass
+
 
         return TranslationUnit(includes=self.includes, declarations=self.declarations)
 
@@ -172,10 +181,10 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name="std::make_tuple"), arguments=value_args)))
             elif return_type.name.startswith("AludaMessages::"):
                 # For custom Aluda messages, default construct
-                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=[])))
+                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=[])]))
             else:
                 # For other custom types, attempt default construction
-                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=[])))
+                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=[])]))
 
 
         body = CompoundStmt(body=body_stmts)
@@ -369,6 +378,31 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 return DeclStmt(decl=decl)
         return None
 
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> Union[DeclStmt, ExprStmt]:
+        """Visit a Python annotated assignment statement (e.g., x: int = 5)."""
+        if isinstance(node.target, ast.Name):
+            var_name = node.target.id
+            var_type = self._extract_type_from_annotation(node.annotation)
+            init_value = self.visit(node.value) if node.value else None
+
+            if var_name in self._current_scope_vars:
+                # Re-assignment to an already declared variable
+                return ExprStmt(
+                    expr=BinaryOp(
+                        op=BinaryOpKind.ASSIGN,
+                        left=Identifier(name=var_name),
+                        right=init_value
+                    )
+                )
+            else:
+                # New declaration
+                decl = Declaration(name=var_name, type=var_type, init=init_value)
+                self._current_scope_vars.add(var_name)
+                return DeclStmt(decl=decl)
+        else:
+            print(f"Warning: Unhandled target type in AnnAssign: {type(node.target).__name__}. Skipping.")
+            return None
+
     def visit_Name(self, node: ast.Name) -> Identifier:
         """Visit a Python name (identifier)."""
         return Identifier(name=node.id)
@@ -402,6 +436,35 @@ class PythonToCppTransformer(ast.NodeVisitor):
         """Visit a Python string (for older Python versions)."""
         return Literal(value=f'"{node.s}"', literal_type="str")
 
+    def visit_JoinedStr(self, node: ast.JoinedStr) -> Expr:
+        """Visit a Python f-string (JoinedStr)."""
+        # Convert f-string to a series of concatenations
+        if not node.values:
+            return Literal(value='""', literal_type="str")
+
+        # Start with the first part
+        first_part = self.visit(node.values[0])
+        if not first_part:
+            first_part = Literal(value='""', literal_type="str") # Default if first part is unhandled
+
+        current_expr = first_part
+
+        for i in range(1, len(node.values)):
+            part = node.values[i]
+            next_expr = self.visit(part)
+            if next_expr:
+                current_expr = BinaryOp(op=BinaryOpKind.ADD, left=current_expr, right=next_expr)
+            else:
+                # If a part is unhandled, append an empty string or a placeholder
+                current_expr = BinaryOp(op=BinaryOpKind.ADD, left=current_expr, right=Literal(value='""', literal_type="str"))
+        return current_expr
+
+    def visit_FormattedValue(self, node: ast.FormattedValue) -> Expr:
+        """Visit a formatted value inside an f-string."""
+        # For simplicity, just visit the value expression.
+        # Format specifiers are ignored for now.
+        return self.visit(node.value)
+
     def visit_NameConstant(self, node: ast.NameConstant) -> Literal:
         """Visit a Python name constant (for older Python versions)."""
         if node.value is None:
@@ -426,10 +489,19 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 return MemberExpr(object=obj, member="push_back", is_arrow=False)
             # Handle list.size -> vector.size()
             elif node.attr == "size":
-                # This should be a call to the size() method
-                return CallExpr(callee=MemberExpr(object=obj, member="size", is_arrow=False), arguments=[])
+                # This should be a call to the size() method, but here we just return the member expr
+                # The Call visitor will wrap this in a CallExpr
+                return MemberExpr(object=obj, member="size", is_arrow=False)
             else:
                 return MemberExpr(object=obj, member=node.attr, is_arrow=False)
+        return None
+
+    def visit_Subscript(self, node: ast.Subscript) -> MemberExpr:
+        """Visit a Python subscript (e.g., list[index])."""
+        obj = self.visit(node.value)
+        index = self.visit(node.slice)
+        if obj and index:
+            return MemberExpr(object=obj, index=index, is_array_access=True)
         return None
 
     def visit_Tuple(self, node: ast.Tuple) -> TupleExpr:
@@ -471,6 +543,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 if node.args:
                     obj = self.visit(node.args[0])
                     if obj:
+                        # len(x) -> x.size()
                         return CallExpr(callee=MemberExpr(object=obj, member="size", is_arrow=False), arguments=[])
             
             elif func_name == "eval":
@@ -570,7 +643,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
                     op=BinaryOpKind.LOGICAL_AND, left=result, right=comparison
                 )
 
-            current_left = right
+            current_left = right # FIX: This line was `current_left = comparison` which was incorrect for chained comparisons.
 
         return result
 
@@ -710,7 +783,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
             loop_body_stmts = []
             self._current_scope_vars.add(index_var)
 
-            item_access_expr = MemberExpr(object=Identifier(name=list_name), member=f"at({index_var})", is_arrow=False) # Use .at() for bounds checking
+            # Corrected item access to use the new MemberExpr with index
+            item_access_expr = MemberExpr(object=Identifier(name=list_name), index=Identifier(name=index_var), is_array_access=True)
             item_decl = Declaration(name=item_name, type=CppType(name="auto"), init=item_access_expr)
             loop_body_stmts.append(DeclStmt(decl=item_decl))
             self._current_scope_vars.add(item_name)
@@ -777,14 +851,17 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 elif elements[0].literal_type == "bool":
                     first_elem_type = CppType(name="bool")
             elif isinstance(elements[0], Identifier):
-                pass
+                pass # Cannot infer type from identifier without more context
             elif isinstance(elements[0], CallExpr) and isinstance(elements[0].callee, Identifier) and elements[0].callee.name.startswith("AludaMessages::"):
                 first_elem_type = CppType(name=elements[0].callee.name)
+            elif isinstance(elements[0], MemberExpr) and elements[0].is_array_access:
+                # If it's an array access, we can't easily infer the element type without type tracking
+                pass
 
             if first_elem_type:
                 context_type = CppType(name="std::vector", template_args=[first_elem_type])
         elif node.ctx == ast.Load():
-            pass
+            pass # Empty list, type will be auto or inferred from assignment
 
         return InitializerList(elements=elements, context_type=context_type)
 

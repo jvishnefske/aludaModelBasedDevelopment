@@ -308,9 +308,12 @@ def process_list(items: list[int]):
     assert for_stmt.condition.op == BinaryOpKind.LESS_THAN
     assert isinstance(for_stmt.condition.left, Identifier)
     assert for_stmt.condition.left.name == "aluda_idx_item" # Changed to expected generated name
-    assert isinstance(for_stmt.condition.right, MemberExpr)
-    assert for_stmt.condition.right.object.name == "items"
-    assert for_stmt.condition.right.member == "size"
+    # The right side should be a CallExpr for items.size()
+    assert isinstance(for_stmt.condition.right, CallExpr)
+    assert isinstance(for_stmt.condition.right.callee, MemberExpr)
+    assert for_stmt.condition.right.callee.object.name == "items"
+    assert for_stmt.condition.right.callee.member == "size"
+    assert not for_stmt.condition.right.callee.is_array_access
 
     # Check loop increment: ++i
     assert isinstance(for_stmt.increment, UnaryOp)
@@ -329,7 +332,9 @@ def process_list(items: list[int]):
     assert str(item_decl_stmt.decl.type) == "auto"
     assert isinstance(item_decl_stmt.decl.init, MemberExpr)
     assert item_decl_stmt.decl.init.object.name == "items"
-    assert item_decl_stmt.decl.init.member == "[aluda_idx_item]" # Updated to match generated index var
+    assert item_decl_stmt.decl.init.is_array_access == True
+    assert isinstance(item_decl_stmt.decl.init.index, Identifier)
+    assert item_decl_stmt.decl.init.index.name == "aluda_idx_item"
 
     # Check if statements containing break/continue
     if_continue = for_stmt.body.body[1]
@@ -344,4 +349,3 @@ def process_list(items: list[int]):
     print_stmt = for_stmt.body.body[3] # Corrected index
     assert isinstance(print_stmt, ExprStmt)
     assert isinstance(print_stmt.expr, BinaryOp) # std::cout << item << std::endl
-

@@ -1,4 +1,5 @@
 from tests.test_transformer import *
+from src.aluda.transformer.cpp_ast_pydantic import CallExpr, MemberExpr
 
 
 def test_function_calls():
@@ -25,25 +26,29 @@ def greet(name: str):
     assert items_decl.decl.name == "items"
     assert str(items_decl.decl.type) == "std::vector<int32_t>" # Added type assertion for list
 
-    # Check len() translation
+    # Check len() translation within print statement
     len_stmt = func_decl.body.body[2]
     assert isinstance(len_stmt, ExprStmt)
     assert isinstance(len_stmt.expr, BinaryOp)  # std::cout << ...
-    # Navigate through the << chain to find the size() call
-    current = len_stmt.expr
+    
+    # Navigate through the << chain to find the CallExpr for len(items)
+    current_expr = len_stmt.expr
     found_size_call = False
-    while isinstance(current, BinaryOp) and current.op == BinaryOpKind.LEFT_SHIFT:
-        # Check if the left side is a MemberExpr ending in .size
-        if isinstance(current.left, MemberExpr) and current.left.member == "size":
-            assert current.left.object.name == "items"
-            found_size_call = True
-            break
-        # Check if the right side is a MemberExpr ending in .size (less common for `cout << obj.size()`)
-        if isinstance(current.right, MemberExpr) and current.right.member == "size":
-            assert current.right.object.name == "items"
-            found_size_call = True
-            break
-        # Move to the left operand to continue searching the chain
-        current = current.left
-    assert found_size_call, "Did not find 'items.size' in the print statement."
+    
+    # Helper function to recursively find the CallExpr for len(items)
+    def find_call_expr_for_len(expr):
+        if isinstance(expr, CallExpr):
+            if isinstance(expr.callee, MemberExpr) and expr.callee.member == "size":
+                if isinstance(expr.callee.object, Identifier) and expr.callee.object.name == "items":
+                    return True
+        elif isinstance(expr, BinaryOp):
+            # Recursively check left and right operands
+            if find_call_expr_for_len(expr.left):
+                return True
+            if find_call_expr_for_len(expr.right):
+                return True
+        return False
 
+    found_size_call = find_call_expr_for_len(current_expr)
+    
+    assert found_size_call, "Did not find 'items.size()' call in the print statement."
