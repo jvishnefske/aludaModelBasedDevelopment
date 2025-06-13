@@ -4,7 +4,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from aluda.models.component import Component
 from aluda.models import ALUDA_MESSAGE_MODELS
-from aluda.transformer import python_code_to_cpp_ast
+from aluda.transformer import python_code_to_cpp_ast, FunctionDecl  # Added FunctionDecl for C++
 from aluda.codegen.cpp_printer import CppPrinter
 
 
@@ -56,14 +56,23 @@ class ComponentGenerator:
                         )
                         break
                     # If helper functions are generated, they will be part of the same Compilation Unit (CppGenerated/component/block_name.cpp)
-            except Exception as e:
-                print(
-                    f"WARNING: Could not transform python_logic '{block_name}' for component '{component.name}': {e}"
+
+    # ... existing code ...
+
+        # Extract function declarations from the transformed AST
+        # Assuming each python_logic block should primarily contain one main function
+        # named after the block_name for now.
+        for decl in cpp_ast.declarations:
+            if (
+                isinstance(decl, FunctionDef) and decl.name == block_name
+            ):  # Assumes function name == block_name
+                python_logic_fndecls[block_name] = (
+                    decl  # Store the FunctionDecl for header template
                 )
-                # Create a dummy AST with an error message to prevent generation failure
-                transformed_python_logic_asts[block_name] = (
-                    cpp_ast  # Still keep the partial AST
-                )
+                break
+            # If helper functions are generated, they will be part of the same Compilation Unit (CppGenerated/component/block_name.cpp)
+
+    # ... existing code ...
 
         # Collect all unique message types used by this component's channels, commands, events, telemetry
         # This list informs which AludaMessages/*.hpp headers to include.
