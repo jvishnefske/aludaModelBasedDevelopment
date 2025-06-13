@@ -116,6 +116,7 @@ class ComponentGenerator:
             python_logic_raw=raw_python_logic_map,
             all_message_types=filtered_message_types_for_includes,  # Pass filtered list for includes
             printer=self.cpp_printer,  # Pass printer instance to template context
+            isinstance=isinstance,  # Add isinstance to template globals
         )
         with open(comp_output_dir / f"{component.name}.cpp", "w") as f:
             f.write(cpp_content)
