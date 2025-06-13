@@ -1,3 +1,5 @@
+{# src/aluda/codegen/templates/component.cpp.j2 #}
+
 #include "{{ component.name }}.hpp"
 #include <iostream> // For MVP logging
 #include <stdexcept> // For std::runtime_error
@@ -121,19 +123,19 @@ void {{ component.name }}::send_{{ channel.name }}(const AludaMessages::{{ chann
 
 // --- Command Handlers ---
 {% for command in component.commands %}
-void {{ component.name }}::{{ command.name }}({% for arg in command.args %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.type in ["ThermostatMode"] else "" }}{{ arg.type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.type in ["ThermostatMode", "ThermostatControlCmd"] else "" }}{{ arg.type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}) {
+void {{ component.name }}::{{ command.name }}({% for arg in command.args %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.arg_type in ["ThermostatMode", "ThermostatControlCmd"] else "" }}{{ arg.arg_type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}) {
     std::cout << "[CMD] {{ component.name }} received command: {{ command.name }}";
     {% if command.args %}
     std::cout << " with args: ";
     {% for arg in command.args %}
     std::cout << "{{ arg.name }}=";
-    {% if arg.type in ["float", "int32_t", "bool"] %}
+    {% if arg.arg_type in ["float", "int32_t", "bool"] %}
     std::cout << {{ arg.name }};
-    {% elif arg.type == "string" or arg.type == "std::string" %}
+    {% elif arg.arg_type == "string" or arg.arg_type == "std::string" %}
     std::cout << {{ arg.name }};
-    {% elif arg.type == "ThermostatMode" %}
+    {% elif arg.arg_type == "ThermostatMode" %}
     std::cout << AludaMessages::to_string({{ arg.name }});
-    {% elif arg.type == "ThermostatControlCmd" %}
+    {% elif arg.arg_type == "ThermostatControlCmd" %}
     std::cout << "mode=" << AludaMessages::to_string({{ arg.name }}.mode) << ", target_temp=" << {{ arg.name }}.target_temperature_celsius;
     {% else %}
     std::cout << " (unhandled type)";
@@ -167,16 +169,16 @@ void {{ component.name }}::{{ command.name }}({% for arg in command.args %}{% if
 
 // --- Event Emitters ---
 {% for event in component.events %}
-void {{ component.name }}::emit_{{ event.name }}({% for arg in event.arguments %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.type in ["ThermostatMode"] else "" }}{{ arg.type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.type in ["ThermostatMode"] else "" }}{{ arg.type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}) {
+void {{ component.name }}::emit_{{ event.name }}({% for arg in event.arguments %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}) {
     std::cout << "[EVT:{{ event.severity | default('INFO') }}] {{ component.name }}::{{ event.name }}: ";
     {% for arg in event.arguments %}
     std::cout << "{{ arg.name }}=";
-    {% if arg.type in ["float", "int32_t", "bool"] %}
+    {% if arg.arg_type in ["float", "int32_t", "bool"] %}
     std::cout << {{ arg.name }};
-    {% elif arg.type == "string" or arg.type == "std::string" %}
+    {% elif arg.arg_type == "string" or arg.arg_type == "std::string" %}
     std::cout << {{ arg.name }};
-    {% elif arg.type == "ThermostatMode" %}
-    std::cout << AludaMessages::to_string({{ arg.name }});
+    {% elif arg.arg_type == "ThermostatMode" %}
+    std::cout << AludaMessages::to_string(value);
     {% else %}
     std::cout << " (unhandled type)";
     {% endif %}
@@ -188,10 +190,10 @@ void {{ component.name }}::emit_{{ event.name }}({% for arg in event.arguments %
 
 // --- Telemetry Update Methods ---
 {% for telemetry in component.telemetry_channels %}
-void {{ component.name }}::updateTelemetry_{{ telemetry.name }}({% if telemetry.type == "float" %}float value{% elif telemetry.type == "int32_t" %}int32_t value{% elif telemetry.type == "bool" %}bool value{% elif telemetry.type == "string" or telemetry.type == "std::string" %}const std::string& value{% else %}const AludaMessages::{{ telemetry.type }}& value{% endif %}) {
+void {{ component.name }}::updateTelemetry_{{ telemetry.name }}({% if telemetry.data_type == "float" %}float value{% elif telemetry.data_type == "int32_t" %}int32_t value{% elif telemetry.data_type == "bool" %}bool value{% elif telemetry.data_type == "string" or telemetry.data_type == "std::string" %}const std::string& value{% else %}const AludaMessages::{{ telemetry.data_type }}& value{% endif %}) {
     // Only update if value changed for ON_CHANGE frequency (otherwise always update)
     // For MVP, we'll always update and print for simplicity.
-    {% if telemetry.type == "float" or telemetry.type == "int32_t" or telemetry.type == "bool" or telemetry.type == "string" or telemetry.type == "std::string" %}
+    {% if telemetry.data_type == "float" or telemetry.data_type == "int32_t" or telemetry.data_type == "bool" or telemetry.data_type == "string" or telemetry.data_type == "std::string" %}
     if (this->m_{{ telemetry.name }} != value) {
     {% else %}
     // For complex types, a deep comparison might be needed, or always update.
@@ -200,11 +202,11 @@ void {{ component.name }}::updateTelemetry_{{ telemetry.name }}({% if telemetry.
     {% endif %}
         this->m_{{ telemetry.name }} = value;
         std::cout << "[TLM] {{ component.name }}: {{ telemetry.name }}=";
-        {% if telemetry.type == "float" or telemetry.type == "int32_t" or telemetry.type == "bool" %}
+        {% if telemetry.data_type == "float" or telemetry.data_type == "int32_t" or telemetry.data_type == "bool" %}
         std::cout << value;
-        {% elif telemetry.type == "string" or telemetry.type == "std::string" %}
+        {% elif telemetry.data_type == "string" or telemetry.data_type == "std::string" %}
         std::cout << value;
-        {% elif telemetry.type == "ThermostatMode" %}
+        {% elif telemetry.data_type == "ThermostatMode" %}
         std::cout << AludaMessages::to_string(value);
         {% else %}
         std::cout << " (complex telemetry type)";
@@ -339,17 +341,10 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
 {% for block_name, cpp_ast_for_block in transformed_python_logic.items() %}
 // Original Python Block: {{ block_name }}
 {% for decl in cpp_ast_for_block.declarations %}
-    {% if decl.name in python_logic_functions %} {# Ensure we only print the main function for the block #}
-    {% if component.name == "RK45Solver" and (decl.name == "_compute_derivatives" or decl.name == "run_rk45_step") %}
-static {{ printer.generate_code(decl, class_name=component.name) }}
-    {% else %}
+    {% if decl.name in python_logic_functions %}
 {{ printer.generate_code(decl, class_name=component.name) }}
-    {% endif %}
-{% endif %} {# Missing endif for 'if decl.name in python_logic_functions' #}
-{% endfor %}
-{% if component.name == "RK45Solver" and block_name == "_compute_derivatives" %}
-    (void)t; // Suppress unused parameter warning for 't' in _compute_derivatives
 {% endif %}
+{% endfor %}
 {% endfor %}
 
 } // namespace {{ component.name }}

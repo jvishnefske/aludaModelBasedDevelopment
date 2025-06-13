@@ -1,10 +1,19 @@
+# src/aluda/codegen/message_generator.py
 import inspect
 from enum import Enum
 from typing import Any, List, Type, Union, get_origin, get_args
 from pathlib import Path
+from jinja2 import Environment, FileSystemLoader # NEW IMPORT
 
 from pydantic import BaseModel, Field
-from pydantic.fields import FieldInfo
+
+# NEW IMPORTS for CppPrinter and AST nodes
+from aluda.codegen.cpp_printer import CppPrinter
+from aluda.transformer.cpp_ast_pydantic import (
+    CppType, FunctionDecl, Parameter, CompoundStmt, ExprStmt,
+    CallExpr, MemberExpr, Identifier, Literal, BinaryOp, UnaryOp,
+    InitializerList, StructDecl, BinaryOpKind, UnaryOpKind, Declaration
+)
 
 
 class MessageGenerator:
@@ -13,8 +22,14 @@ class MessageGenerator:
     It also generates serialization/deserialization methods for these structs.
     """
 
-    def __init__(self, output_base_dir: str):
+    def __init__(self, output_base_dir: str, template_dir: str): # template_dir added
         self.output_base_dir = Path(output_base_dir)
+        self.cpp_printer = CppPrinter() # Initialize CppPrinter
+        self.template_env = Environment( # Initialize Jinja2 environment
+            loader=FileSystemLoader(template_dir), trim_blocks=True, lstrip_blocks=True
+        )
+        self.messages_hpp_template = self.template_env.get_template("aluda_messages.hpp.j2")
+        self.messages_cpp_template = self.template_env.get_template("aluda_messages.cpp.j2")
 
     def python_type_to_cpp_type(self, py_type: Type[Any]) -> str:
         """Converts a Python type to its corresponding C++ type string."""
@@ -78,136 +93,213 @@ class MessageGenerator:
 
         return "\n".join(cpp_code)
 
+    # NEW HELPER METHODS for serialization/deserialization
+    def _get_serializer_write_method(self, cpp_type: str) -> str:
+        if cpp_type == "float":
+            return "write_float"
+        elif cpp_type == "int32_t":
+            return "write_int32"
+        elif cpp_type == "bool":
+            return "write_bool"
+        elif cpp_type == "std::string":
+            return "write_string"
+        elif cpp_type.startswith("std::vector<"):
+            return "write_vector"
+        # For custom types (other AludaMessages structs), use write_custom
+        return "write_custom"
+
+    def _get_deserializer_read_method(self, cpp_type: str) -> str:
+        if cpp_type == "float":
+            return "read_float"
+        elif cpp_type == "int32_t":
+            return "read_int32"
+        elif cpp_type == "bool":
+            return "read_bool"
+        elif cpp_type == "std::string":
+            return "read_string"
+        elif cpp_type.startswith("std::vector<"):
+            return "read_vector"
+        # For custom types (other AludaMessages structs), use read_custom
+        return "read_custom"
+
     def generate_message_struct(
         self, message_model: Type[BaseModel], namespace: str = "AludaMessages"
-    ) -> str:
-        """
-        Generates the C++ struct definition for a given Pydantic message model,
-        including serialization and deserialization methods.
-        """
+    ) -> tuple[str, str, str, str, str]: # Returns (struct_hpp, serialize_decl_hpp, deserialize_decl_hpp, serialize_def_cpp, deserialize_def_cpp)
         struct_name = message_model.__name__
-        cpp_code = []
-
-        # Forward declarations for nested structs
-        forward_declared_types = set()
+        fields = {}
         for field_name, field_info in message_model.model_fields.items():
-            py_type = field_info.annotation
-            origin = get_origin(py_type)
-            args = get_args(py_type)
+            fields[field_name] = field_info.annotation
 
-            if origin is list:
-                if args and inspect.isclass(args[0]) and issubclass(args[0], BaseModel) and args[0].__name__ != struct_name:
-                    if args[0].__name__ not in forward_declared_types:
-                        cpp_code.append(f"struct {args[0].__name__};")
-                        forward_declared_types.add(args[0].__name__)
-            elif inspect.isclass(py_type) and issubclass(py_type, BaseModel) and py_type.__name__ != struct_name:
-                if py_type.__name__ not in forward_declared_types:
-                    cpp_code.append(f"struct {py_type.__name__};")
-                    forward_declared_types.add(py_type.__name__)
-        if forward_declared_types:
-            cpp_code.append("")
+        # Generate C++ struct definition (AST)
+        members = []
+        for field_name, field_type in fields.items():
+            cpp_type = self.python_type_to_cpp_type(field_type)
+            members.append(Declaration(name=field_name, type=CppType(name=cpp_type))) # Changed 'cpp_type' to 'type'
 
-        cpp_code.append(f"struct {struct_name} {{")
+        struct_decl = StructDecl(name=struct_name, fields=members) # Changed 'members' to 'fields'
+        struct_hpp_str = self.cpp_printer.generate_code(struct_decl)
 
-        # Member variables
-        for field_name, field_info in message_model.model_fields.items():
-            py_type = field_info.annotation
-            cpp_type = self.python_type_to_cpp_type(py_type)
-            cpp_code.append(f"    {cpp_type} {field_name};")
-        cpp_code.append("};")
-        cpp_code.append("")
-
-        # Serialization function
-        cpp_code.append(f"inline void serialize(Aluda::Serialization::Serializer& s, const {struct_name}& msg) {{")
+        # Generate serialization function (AST)
+        serialize_params = [
+            Parameter(name="s", type=CppType(name="Aluda::Serialization::Serializer", is_reference=True)),
+            Parameter(name="msg", type=CppType(name=struct_name, is_const=True, is_reference=True))
+        ]
+        serialize_body_stmts = []
         if not message_model.model_fields: # Handle EmptyModel specifically
-            cpp_code.append("    (void)s; // Suppress unused parameter warning")
-            cpp_code.append("    (void)msg; // Suppress unused parameter warning")
-        for field_name, field_info in message_model.model_fields.items():
-            py_type = field_info.annotation
-            origin = get_origin(py_type)
-            args = get_args(py_type)
+            serialize_body_stmts.append(ExprStmt(expr=UnaryOp(op=UnaryOpKind.VOID_CAST, operand=Identifier(name="s"))))
+            serialize_body_stmts.append(ExprStmt(expr=UnaryOp(op=UnaryOpKind.VOID_CAST, operand=Identifier(name="msg"))))
+        else:
+            for field_name, field_type in fields.items():
+                py_type = field_type # Use py_type for type checking
+                cpp_field_type = self.python_type_to_cpp_type(py_type)
+                write_method = self._get_serializer_write_method(cpp_field_type)
 
-            if origin is list:
-                element_py_type = args[0]
-                if issubclass(element_py_type, BaseModel):
-                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ serialize(s_inner, item); }});")
-                elif issubclass(element_py_type, str):
-                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ s_inner.write_string(item); }});")
-                elif issubclass(element_py_type, bool):
-                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ s_inner.write_bool(item); }});")
-                elif issubclass(element_py_type, int):
-                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ s_inner.write_int32(item); }});")
-                elif issubclass(element_py_type, float):
-                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ s_inner.write_float(item); }});")
-                elif issubclass(element_py_type, Enum):
-                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ s_inner.write_string(to_string(item)); }});")
+                if get_origin(py_type) is list: # Check if it's a list (std::vector)
+                    element_py_type = get_args(py_type)[0]
+                    if issubclass(element_py_type, BaseModel):
+                        lambda_body = "serialize(s_inner, item);"
+                    elif issubclass(element_py_type, Enum):
+                        lambda_body = "s_inner.write_string(to_string(item));"
+                    else:
+                        # For primitive types in vector, use direct write method
+                        primitive_write_method = self._get_serializer_write_method(self.python_type_to_cpp_type(element_py_type))
+                        lambda_body = f"s_inner.{primitive_write_method}(item);"
+
+                    serialize_body_stmts.append(
+                        ExprStmt(
+                            CallExpr(
+                                callee=MemberExpr(object=Identifier(name="s"), member=write_method),
+                                arguments=[
+                                    MemberExpr(object=Identifier(name="msg"), member=field_name),
+                                    Literal(value=f"[](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ {lambda_body} }}", literal_type="raw_expr")
+                                ]
+                            )
+                        )
+                    )
+                elif issubclass(py_type, Enum):
+                    # Enums are serialized as strings
+                    serialize_body_stmts.append(
+                        ExprStmt(
+                            CallExpr(
+                                callee=MemberExpr(object=Identifier(name="s"), member="write_string"),
+                                arguments=[CallExpr(callee=Identifier(name="to_string"), arguments=[MemberExpr(object=Identifier(name="msg"), member=field_name)])]
+                            )
+                        )
+                    )
                 else:
-                    raise TypeError(f"Unsupported list element type for serialization: {element_py_type}")
-            elif issubclass(py_type, str):
-                cpp_code.append(f"    s.write_string(msg.{field_name});")
-            elif issubclass(py_type, bool):
-                cpp_code.append(f"    s.write_bool(msg.{field_name});")
-            elif issubclass(py_type, int):
-                cpp_code.append(f"    s.write_int32(msg.{field_name});")
-            elif issubclass(py_type, float):
-                cpp_code.append(f"    s.write_float(msg.{field_name});")
-            elif issubclass(py_type, Enum):
-                cpp_code.append(f"    s.write_string(to_string(msg.{field_name}));") # Serialize enum as its string representation
-            elif issubclass(py_type, BaseModel):
-                cpp_code.append(f"    serialize(s, msg.{field_name});")
-            else:
-                raise TypeError(f"Unsupported Python type for serialization: {py_type}")
-        cpp_code.append("}")
-        cpp_code.append("")
+                    serialize_body_stmts.append(
+                        ExprStmt(
+                            CallExpr(
+                                callee=MemberExpr(object=Identifier(name="s"), member=write_method),
+                                arguments=[MemberExpr(object=Identifier(name="msg"), member=field_name)]
+                            )
+                        )
+                    )
+        
+        # Serialization function declaration (for HPP)
+        serialize_func_decl_hpp = FunctionDecl(
+            name="serialize",
+            return_type=CppType(name="void"),
+            parameters=serialize_params,
+            body=None, # No body for declaration
+            is_inline=True # Mark as inline
+        )
+        serialize_decl_hpp_str = self.cpp_printer.generate_function_declaration(serialize_func_decl_hpp)
 
-        # Deserialization function
-        cpp_code.append(f"inline void deserialize(Aluda::Serialization::Deserializer& d, {struct_name}& msg) {{")
+        # Serialization function definition (for CPP)
+        serialize_func_def_cpp = FunctionDecl(
+            name="serialize",
+            return_type=CppType(name="void"),
+            parameters=serialize_params,
+            body=CompoundStmt(body=serialize_body_stmts),
+            is_inline=True # Mark as inline
+        )
+        serialize_def_cpp_str = self.cpp_printer.generate_code(serialize_func_def_cpp)
+
+        # Generate deserialization function (AST)
+        deserialize_params = [
+            Parameter(name="d", type=CppType(name="Aluda::Serialization::Deserializer", is_reference=True)),
+            Parameter(name="msg", type=CppType(name=struct_name, is_reference=True))
+        ]
+        deserialize_body_stmts = []
         if not message_model.model_fields: # Handle EmptyModel specifically
-            cpp_code.append("    (void)d; // Suppress unused parameter warning")
-            cpp_code.append("    (void)msg; // Suppress unused parameter warning")
-        for field_name, field_info in message_model.model_fields.items():
-            py_type = field_info.annotation
-            origin = get_origin(py_type)
-            args = get_args(py_type)
+            deserialize_body_stmts.append(ExprStmt(expr=UnaryOp(op=UnaryOpKind.VOID_CAST, operand=Identifier(name="d"))))
+            deserialize_body_stmts.append(ExprStmt(expr=UnaryOp(op=UnaryOpKind.VOID_CAST, operand=Identifier(name="msg"))))
+        else:
+            for field_name, field_type in fields.items():
+                py_type = field_type # Use py_type for type checking
+                cpp_field_type = self.python_type_to_cpp_type(py_type)
+                read_method = self._get_deserializer_read_method(cpp_field_type)
 
-            if origin is list:
-                element_py_type = args[0]
-                if issubclass(element_py_type, BaseModel):
-                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ deserialize(d_inner, item); }});")
-                elif issubclass(element_py_type, str):
-                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ item = d_inner.read_string(); }});")
-                elif issubclass(element_py_type, bool):
-                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ item = d_inner.read_bool(); }});")
-                elif issubclass(element_py_type, int):
-                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ item = d_inner.read_int32(); }});")
-                elif issubclass(element_py_type, float):
-                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ item = d_inner.read_float(); }});")
-                elif issubclass(element_py_type, Enum):
-                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ item = from_string(d_inner.read_string()); }});")
+                if get_origin(py_type) is list: # Check if it's a list (std::vector)
+                    element_py_type = get_args(py_type)[0]
+                    if issubclass(element_py_type, BaseModel):
+                        lambda_body = "deserialize(d_inner, item);"
+                    elif issubclass(element_py_type, Enum):
+                        lambda_body = "item = from_string(d_inner.read_string());"
+                    else:
+                        # For primitive types in vector, use direct read method
+                        primitive_read_method = self._get_deserializer_read_method(self.python_type_to_cpp_type(element_py_type))
+                        lambda_body = f"item = d_inner.{primitive_read_method}();"
+
+                    deserialize_body_stmts.append(
+                        ExprStmt(
+                            CallExpr(
+                                callee=MemberExpr(object=Identifier(name="d"), member=read_method),
+                                arguments=[
+                                    MemberExpr(object=Identifier(name="msg"), member=field_name),
+                                    Literal(value=f"[](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ {lambda_body} }}", literal_type="raw_expr")
+                                ]
+                            )
+                        )
+                    )
+                elif issubclass(py_type, Enum):
+                    # Enums are deserialized from strings
+                    deserialize_body_stmts.append(
+                        ExprStmt(
+                            BinaryOp(
+                                left=MemberExpr(object=Identifier(name="msg"), member=field_name),
+                                op=BinaryOpKind.ASSIGN,
+                                right=CallExpr(callee=Identifier(name="from_string"), arguments=[CallExpr(callee=MemberExpr(object=Identifier(name="d"), member="read_string"), arguments=[])])
+                            )
+                        )
+                    )
                 else:
-                    raise TypeError(f"Unsupported list element type for deserialization: {element_py_type}")
-            elif issubclass(py_type, str):
-                cpp_code.append(f"    msg.{field_name} = d.read_string();")
-            elif issubclass(py_type, bool):
-                cpp_code.append(f"    msg.{field_name} = d.read_bool();")
-            elif issubclass(py_type, int):
-                cpp_code.append(f"    msg.{field_name} = d.read_int32();")
-            elif issubclass(py_type, float):
-                cpp_code.append(f"    msg.{field_name} = d.read_float();")
-            elif issubclass(py_type, Enum):
-                cpp_code.append(f"    msg.{field_name} = from_string(d.read_string());") # Deserialize enum from its string representation
-            elif issubclass(py_type, BaseModel):
-                cpp_code.append(f"    deserialize(d, msg.{field_name});")
-            else:
-                raise TypeError(f"Unsupported Python type for deserialization: {py_type}")
-        cpp_code.append("}")
-        cpp_code.append("")
+                    deserialize_body_stmts.append(
+                        ExprStmt(
+                            BinaryOp(
+                                left=MemberExpr(object=Identifier(name="msg"), member=field_name),
+                                op=BinaryOpKind.ASSIGN,
+                                right=CallExpr(callee=MemberExpr(object=Identifier(name="d"), member=read_method), arguments=[])
+                            )
+                        )
+                    )
+        
+        # Deserialization function declaration (for HPP)
+        deserialize_func_decl_hpp = FunctionDecl(
+            name="deserialize",
+            return_type=CppType(name="void"),
+            parameters=deserialize_params,
+            body=None, # No body for declaration
+            is_inline=True # Mark as inline
+        )
+        deserialize_decl_hpp_str = self.cpp_printer.generate_function_declaration(deserialize_func_decl_hpp)
 
-        return "\n".join(cpp_code)
+        # Deserialization function definition (for CPP)
+        deserialize_func_def_cpp = FunctionDecl(
+            name="deserialize",
+            return_type=CppType(name="void"),
+            parameters=deserialize_params,
+            body=CompoundStmt(body=deserialize_body_stmts),
+            is_inline=True # Mark as inline
+        )
+        deserialize_def_cpp_str = self.cpp_printer.generate_code(deserialize_func_def_cpp)
 
-    def generate_all_messages(
-        self, all_types_to_generate: List[Type[Any]], output_dir: str
-    ):
+        return (struct_hpp_str,
+                serialize_decl_hpp_str, deserialize_decl_hpp_str,
+                serialize_def_cpp_str, deserialize_def_cpp_str)
+
+    def generate_all_messages(self, all_types_to_generate: List[Type[Any]], output_dir: str):
         """
         Generates C++ header and source files for all provided message models and enums.
         """
@@ -217,25 +309,13 @@ class MessageGenerator:
         messages_output_path = base_output_path / "dependencies"
         messages_output_path.mkdir(parents=True, exist_ok=True) # Ensure the new directory exists
 
-        header_content = []
-        source_content = [] # Source file will be mostly empty for inline functions
-
-        header_content.append("#pragma once")
-        header_content.append("#include <string>")
-        header_content.append("#include <vector>")
-        header_content.append("#include <cstdint>") # For int32_t
-        header_content.append("#include <stdexcept>") # For from_string error (though we're replacing with abort)
-        header_content.append("#include <iostream>") # For std::cerr in abort
-        header_content.append("#include <cstdlib>") # For std::abort
-        header_content.append("#include \"AludaSerialization.hpp\"")
-        header_content.append("")
-        header_content.append("namespace AludaMessages {")
-        header_content.append("")
-
-        source_content.append("#include \"AludaMessages.hpp\"")
-        source_content.append("")
-        source_content.append("namespace AludaMessages {")
-        source_content.append("")
+        all_enum_definitions = []
+        all_struct_definitions = []
+        all_message_names = [] # For struct forward declarations
+        all_serialize_declarations = [] # For serialize/deserialize function forward declarations
+        all_deserialize_declarations = []
+        all_serialization_implementations = []
+        all_deserialization_implementations = []
 
         # Separate enums and models for ordered generation
         enums_to_generate = [t for t in all_types_to_generate if inspect.isclass(t) and issubclass(t, Enum) and t is not Enum]
@@ -243,17 +323,36 @@ class MessageGenerator:
 
         # Generate enums first
         for enum_type in enums_to_generate:
-            header_content.append(self._generate_enum_definition(enum_type))
+            all_enum_definitions.append(self._generate_enum_definition(enum_type))
 
         # Generate models (structs)
-        # To handle nested structs, we need to ensure inner structs are defined before outer ones.
-        # For now, a simple iterative approach might work for shallow nesting, relying on forward declarations.
         for model_type in models_to_generate:
-            header_content.append(self.generate_message_struct(model_type))
+            (struct_hpp,
+             serialize_decl_hpp, deserialize_decl_hpp,
+             serialize_def_cpp, deserialize_def_cpp) = self.generate_message_struct(model_type)
+            
+            all_struct_definitions.append(struct_hpp)
+            all_message_names.append(model_type.__name__) # For struct forward declarations
+            all_serialize_declarations.append(serialize_decl_hpp)
+            all_deserialize_declarations.append(deserialize_decl_hpp)
+            all_serialization_implementations.append(serialize_def_cpp)
+            all_deserialization_implementations.append(deserialize_def_cpp)
+            
+        # Render the combined header file
+        hpp_content = self.messages_hpp_template.render(
+            enum_definitions=all_enum_definitions,
+            struct_definitions=all_struct_definitions,
+            message_names=all_message_names, # For struct forward declarations
+            serialize_declarations=all_serialize_declarations,
+            deserialize_declarations=all_deserialize_declarations
+        )
+        (messages_output_path / "AludaMessages.hpp").write_text(hpp_content)
+        print(f"Generated AludaMessages.hpp in {messages_output_path}")
 
-        header_content.append("} // namespace AludaMessages")
-        source_content.append("} // namespace AludaMessages")
-
-        # Write files to the new 'dependencies' subfolder
-        (messages_output_path / "AludaMessages.hpp").write_text("\n".join(header_content))
-        (messages_output_path / "AludaMessages.cpp").write_text("\n".join(source_content))
+        # Render the combined source file
+        cpp_content = self.messages_cpp_template.render(
+            serialization_implementations=all_serialization_implementations,
+            deserialization_implementations=all_deserialization_implementations
+        )
+        (messages_output_path / "AludaMessages.cpp").write_text(cpp_content)
+        print(f"Generated AludaMessages.cpp in {messages_output_path}")

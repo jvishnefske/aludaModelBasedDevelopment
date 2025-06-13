@@ -94,6 +94,7 @@ class UnaryOpKind(str, Enum):
     POST_DECREMENT = "--"  # x-- (operator is after operand)
     ADDRESS_OF = "&"
     DEREFERENCE = "*"
+    VOID_CAST = "(void)" # Added for (void) variable;
 
 
 class Expr(BaseModel):

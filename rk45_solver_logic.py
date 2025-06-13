@@ -1,11 +1,16 @@
+# rk45_solver_logic.py
+
 def _compute_derivatives(t: float, y: list[float]) -> list[float]:
     # Placeholder for the system's Ordinary Differential Equation (ODE).
     # Example: Simple exponential decay for a single variable.
     # For a multi-variable state, this would be a vector of derivatives.
-    # Assuming y[0] is time, and y[1:] are state variables.
     # Here, let's assume y is just the state vector, and t is passed separately.
     # dy/dt = -0.1 * y
-    return [-0.1 * v for v in y]
+    
+    result: list[float] = [] # Explicitly type-hint and initialize
+    for v in y:
+        result.append(-0.1 * v)
+    return result
 
 
 def run_rk45_step(
@@ -17,12 +22,16 @@ def run_rk45_step(
 
     # K1 = h * f(t_n, y_n)
     k1_derivs = _compute_derivatives(current_time, current_state_values)
-    k1 = [dt * d for d in k1_derivs]
+    
+    k1: list[float] = [] # Explicitly type-hint and initialize
+    for d in k1_derivs:
+        k1.append(dt * d)
 
     # y_{n+1} = y_n + K1 (simple Euler for now)
-    new_state_values = [
-        current_state_values[i] + k1[i] for i in range(len(current_state_values))
-    ]
+    new_state_values: list[float] = [] # Explicitly type-hint and initialize
+    for i in range(len(current_state_values)):
+        new_state_values.append(current_state_values[i] + k1[i])
+
     new_time = current_time + dt
 
     return (new_time, new_state_values)

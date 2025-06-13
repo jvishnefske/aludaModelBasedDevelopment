@@ -145,4 +145,3 @@ def test_generated_unit_tests_pass(compile_generated_code):
         print("--- CTest STDERR ---")
         print(e.stderr)
         pytest.fail(f"Generated C++ unit tests failed. See detailed logs above.")
-

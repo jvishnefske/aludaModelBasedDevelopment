@@ -1,3 +1,4 @@
+# src/aluda/codegen/cpp_printer.py
 from aluda.transformer.cpp_ast_pydantic import (
     TranslationUnit,
     IncludeDirective,
@@ -130,10 +131,8 @@ class CppPrinter:
         """
         params = ", ".join(self._visit(p) for p in node.parameters)
         
-        # Handle static member function definition: only one class qualification
-        # The template explicitly adds 'static' for declarations.
-        # For definitions, we only add the class_name qualification.
-        # The 'static' keyword should not be printed here again if it's a definition.
+        # For definitions, only qualify with class_name, do NOT add 'static' keyword here.
+        # The 'static' keyword is only for declarations in the header.
         func_name_full = f"{class_name}::{node.name}" if class_name else node.name
 
         func_sig = f"{self._visit(node.return_type)} {func_name_full}({params})"
@@ -153,24 +152,35 @@ class CppPrinter:
         """
         params = ", ".join(self._visit(p) for p in node.parameters)
         func_name_full = f"{class_name}::{node.name}" if class_name else node.name
-        func_sig = f"{'static ' if node.is_static else ''}{self._visit(node.return_type)} {func_name_full}({params})"
+        # Add 'static' keyword only if node.is_static is true
+        static_keyword = "static " if node.is_static else ""
+        # Add 'inline' keyword only if node.is_inline is true
+        inline_keyword = "inline " if node.is_inline else ""
+        func_sig = f"{static_keyword}{inline_keyword}{self._visit(node.return_type)} {func_name_full}({params})"
         if node.is_const:
             func_sig += " const"
         return func_sig + ";"
 
     def visit_StructDecl(self, node: StructDecl) -> str:
+        # This method is now used to generate the struct definition string directly
+        # for inclusion in the Jinja2 template.
+        # It should not use _add_line as it's not writing to the main buffer.
+        output = []
         bases = ""
         if node.bases:
-            bases = " : public " + ", public ".join(self._visit(b) for b in node.bases)
-        self._add_line(f"struct {node.name}{bases} {{")
-        self.indent_level += 1
+            bases = " : public " + ", public ".join(str(b) for b in node.bases)
+        output.append(f"struct {node.name}{bases} {{")
+        
+        # Fields
         for field in node.fields:
-            self._add_line(self._visit(field) + ";")
+            output.append(f"    {self.visit_Declaration(field)};")
+        
+        # Methods (if any, though for messages, they are global serialize/deserialize)
         for method in node.methods:
-            self._add_line(self._visit(method))
-        self.indent_level -= 1
-        self._add_line("};")
-        return ""  # Handled by _add_line calls
+            output.append(f"    {self.generate_function_declaration(method, class_name=node.name)}")
+
+        output.append("};")
+        return "\n".join(output)
 
     def visit_Declaration(self, node: Declaration) -> str:
         decl_str = f"{self._visit(node.type)} {node.name}"
@@ -188,15 +198,12 @@ class CppPrinter:
         block_str = "{\n"
         self.indent_level += 1
         for stmt in node.body:
-            if isinstance(stmt, str):  # Handle raw string comments
-                block_str += f"{self._indent()}{stmt}\n"
-            else:
-                stmt_output = self._visit(stmt)
-                if stmt_output:
-                    lines = stmt_output.split("\n")
-                    for line in lines:
-                        if line.strip():  # Avoid extra indentation for empty lines
-                            block_str += f"{self._indent()}{line}\n"
+            stmt_output = self._visit(stmt)
+            if stmt_output:
+                lines = stmt_output.split("\n")
+                for line in lines:
+                    if line.strip():
+                        block_str += f"{self._indent()}{line}\n"
         self.indent_level -= 1
         block_str += self._indent() + "}"
         return block_str
@@ -245,20 +252,19 @@ class CppPrinter:
         return node.name
 
     def visit_Literal(self, node: Literal) -> str:
-        if (
-            node.literal_type == "raw_expr"
-        ):  # For special cases like ternary operator string
+        if node.literal_type == "raw_expr":
             return node.value
         return node.value
 
     def visit_BinaryOp(self, node: BinaryOp) -> str:
         left_str = self._visit(node.left)
         right_str = self._visit(node.right)
-        # Add parentheses for correct operator precedence potentially
         return f"({left_str} {node.op.value} {right_str})"
 
     def visit_UnaryOp(self, node: UnaryOp) -> str:
         operand_str = self._visit(node.operand)
+        if node.op == UnaryOpKind.VOID_CAST:
+            return f"{node.op.value}{operand_str}" # Prints as (void)operand
         if node.is_postfix:
             return f"{operand_str}{node.op.value}" # Correct postfix printing
         return f"{node.op.value}{operand_str}"
@@ -267,17 +273,18 @@ class CppPrinter:
         obj_str = self._visit(node.object)
         op = "->" if node.is_arrow else "."
         
-        # Special handling for array-like access (e.g., `items[i]`)
-        if node.member.startswith('[') and node.member.endswith(']'):
-            return f"{obj_str}{node.member}" # Prints as `obj[index]`
+        # Special handling for array-like access (e.g., `items.at(i)`)
+        # The transformer now generates `member="at(index)"` for list access
+        if node.member.startswith('at(') and node.member.endswith(')'):
+            return f"{obj_str}.{node.member}" # Prints as `obj.at(index)`
+        elif node.member.startswith('[') and node.member.endswith(']'): # For direct array access
+            return f"{obj_str}{node.member}"
         
         return f"{obj_str}{op}{node.member}"
 
     def visit_InitializerList(self, node: InitializerList) -> str:
         elements_str = ", ".join(self._visit(elem) for elem in node.elements)
         if node.context_type:
-            # E.g., std::vector<int>{1, 2, 3}
-            # CppType's __str__ will already add <Type> if templated
             return f"{str(node.context_type)}{{{elements_str}}}"
         return f"{{{elements_str}}}"
 
@@ -286,29 +293,24 @@ class CppPrinter:
         Generates C++ code for a given AST node.
         Resets the internal buffer for each call to allow generating code snippets.
         """
-        self.output_buffer = [] # Reset buffer for each generation call
-        # The _visit method handles the actual recursive traversal and printing
-        # Pass class_name if it's a FunctionDecl at the top level
-        if isinstance(node, FunctionDecl):
+        self.output_buffer = []
+        if isinstance(node, TranslationUnit):
+            result = self.visit_TranslationUnit(node)
+        elif isinstance(node, FunctionDecl):
             result = self.visit_FunctionDecl(node, class_name)
+        elif isinstance(node, StructDecl): # Handle StructDecl directly for message generation
+            result = self.visit_StructDecl(node)
         else:
             result = self._visit(node)
 
-        # If the node was a CompoundStmt or similar that uses _add_line,
-        # the result of _visit might be empty, and the content is in the buffer.
-        # Otherwise, _visit returns the string directly.
         if self.output_buffer:
             return "\n".join(self.output_buffer)
         else:
             return result
 
     def visit_DeclStmt(self, node: DeclStmt) -> str:
-        # Generate code for declaration statement
         return self._visit(node.decl) + ";"
 
     def visit_TupleExpr(self, node: "TupleExpr") -> str:
-        # This should ideally not be called directly for tuple unpacking,
-        # as tuple unpacking is handled by visit_Assign.
-        # If it's a standalone tuple literal, it might be used for std::make_tuple.
         elements_str = ", ".join(self._visit(elem) for elem in node.elements)
         return f"std::make_tuple({elements_str})"

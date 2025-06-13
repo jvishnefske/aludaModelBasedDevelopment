@@ -1,3 +1,5 @@
+{# src/aluda/codegen/templates/component.hpp.j2 #}
+
 #pragma once
 
 #include <string>
@@ -62,17 +64,17 @@ public:
     {% for telemetry in component.telemetry_channels %}
     // Telemetry channel: {{ telemetry.name }}
     // Assuming telemetry values are stored as member variables
-    {% if telemetry.type == "float" %}
+    {% if telemetry.data_type == "float" %} {# Changed from type to data_type #}
     float m_{{ telemetry.name }};
-    {% elif telemetry.type == "int32_t" %}
+    {% elif telemetry.data_type == "int32_t" %} {# Changed from type to data_type #}
     int32_t m_{{ telemetry.name }};
-    {% elif telemetry.type == "bool" %}
+    {% elif telemetry.data_type == "bool" %} {# Changed from type to data_type #}
     bool m_{{ telemetry.name }};
-    {% elif telemetry.type == "string" or telemetry.type == "std::string" %}
+    {% elif telemetry.data_type == "string" or telemetry.data_type == "std::string" %} {# Changed from type to data_type #}
     std::string m_{{ telemetry.name }};
     {% else %}
     // Assuming it's a custom message type from AludaMessages
-    AludaMessages::{{ telemetry.type }} m_{{ telemetry.name }};
+    AludaMessages::{{ telemetry.data_type }} m_{{ telemetry.name }}; {# Changed from type to data_type #}
     {% endif %}
     {% endfor %}
 
@@ -100,20 +102,20 @@ public:
     {% for command in component.commands %}
     // Command: {{ command.name }} (Args: {{ command.args | map(attribute='name') | join(', ') }})
     // This would be a public method to handle incoming commands
-    void {{ command.name }}({% for arg in command.args %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.type in ["ThermostatMode"] else "" }}{{ arg.type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.type in ["ThermostatMode", "ThermostatControlCmd"] else "" }}{{ arg.type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %});
+    void {{ command.name }}({% for arg in command.args %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.arg_type in ["ThermostatMode", "ThermostatControlCmd"] else "" }}{{ arg.arg_type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}); {# Changed arg.type to arg.arg_type #}
     {% endfor %}
 
     // --- Events ---
     {% for event in component.events %}
     // Event: {{ event.name }} (Args: {{ event.arguments | map(attribute='name') | join(', ') }})
     // This would be a method to emit an event
-    void emit_{{ event.name }}({% for arg in event.arguments %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.type in ["ThermostatMode"] else "" }}{{ arg.type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.type in ["ThermostatMode"] else "" }}{{ arg.type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %});
+    void emit_{{ event.name }}({% for arg in event.arguments %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}); {# Changed arg.type to arg.arg_type #}
     {% endfor %}
 
     // --- Telemetry Update Methods ---
     {% for telemetry in component.telemetry_channels %}
     // Update Telemetry: {{ telemetry.name }}
-    void updateTelemetry_{{ telemetry.name }}({% if telemetry.type == "float" %}float value{% elif telemetry.type == "int32_t" %}int32_t value{% elif telemetry.type == "bool" %}bool value{% elif telemetry.type == "string" or telemetry.type == "std::string" %}const std::string& value{% else %}const AludaMessages::{{ telemetry.type }}& value{% endif %});
+    void updateTelemetry_{{ telemetry.name }}({% if telemetry.data_type == "float" %}float value{% elif telemetry.data_type == "int32_t" %}int32_t value{% elif telemetry.data_type == "bool" %}bool value{% elif telemetry.data_type == "string" or telemetry.data_type == "std::string" %}const std::string& value{% else %}const AludaMessages::{{ telemetry.data_type }}& value{% endif %}); {# Changed type to data_type #}
     {% endfor %}
 
     // --- State Machine Dispatcher (if applicable) ---
@@ -132,11 +134,7 @@ public:
     // For MVP, we'll just declare them here. Implementation in .cpp
     {% for func_name, func_decl in python_logic_functions.items() %}
     // Original Python Block: {{ func_name }}
-    {% if component.name == "RK45Solver" and (func_name == "_compute_derivatives" or func_name == "run_rk45_step") %}
-    static {{ printer.generate_function_declaration(func_decl, class_name=component.name) }}
-    {% else %}
     {{ printer.generate_function_declaration(func_decl, class_name=component.name) }}
-    {% endif %}
     {% endfor %}
 };
 

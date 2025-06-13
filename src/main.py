@@ -78,7 +78,10 @@ def main_generate_code(
     # 1. Generate Messages (Structs and Enums)
     print("Generating Aluda messages (C++ structs and enums)...")
     # The MessageGenerator will now place files in output_base_dir/dependencies
-    message_generator = MessageGenerator(str(output_base_dir))
+    message_generator = MessageGenerator(
+        output_base_dir=str(output_base_dir), # This is the base, message_generator adds 'dependencies'
+        template_dir=str(TEMPLATES_DIR) # <--- THIS MUST BE PRESENT
+    )
 
     all_user_defined_types: List[Type[Any]] = []
     if user_messages_module:

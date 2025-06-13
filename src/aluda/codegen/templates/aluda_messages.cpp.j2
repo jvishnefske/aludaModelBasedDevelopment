@@ -2,7 +2,12 @@
 
 namespace AludaMessages {
 
-// All functions are inline in the header, so this file is intentionally empty.
-// It exists to satisfy CMake's requirement for a source file for the library.
+{% for serialization_impl in serialization_implementations %}
+{{ serialization_impl }}
+{% endfor %}
+
+{% for deserialization_impl in deserialization_implementations %}
+{{ deserialization_impl }}
+{% endfor %}
 
 } // namespace AludaMessages
