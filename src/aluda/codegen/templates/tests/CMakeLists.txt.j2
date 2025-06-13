@@ -10,7 +10,7 @@ include(GoogleTest)
 {% for component in components %}
 # Define test executable for {{ component.name }}
 # Corrected path to test source file: go up one directory from 'tests/'
-add_executable(test_{{ component.name }} ../{{ component.name }}/{{ component.name }}Test.cpp)
+add_executable(test_{{ component.name }} ${CMAKE_CURRENT_SOURCE_DIR}/../{{ component.name }}/{{ component.name }}Test.cpp) # Explicitly use CMAKE_CURRENT_SOURCE_DIR
 
 # Link test executable against component library, messages, and GTest/GMock
 target_link_libraries(test_{{ component.name }} PRIVATE
