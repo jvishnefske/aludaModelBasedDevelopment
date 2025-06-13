@@ -69,7 +69,7 @@ class MessageGenerator:
         cpp_code.append(f"inline {enum_name} from_string(const std::string& s) {{")
         for member in enum_type:
             cpp_code.append(f"    if (s == \"{member.value}\") return {enum_name}::{member.name};")
-        cpp_code.append(f"    throw std::runtime_error(\"Unknown {enum_name} string: \" + s);")
+        cpp_code.append(f"    throw std::runtime_error(\"Unknown {enum_name} string: \" + s);") # Keep throw here for now, as it's not in the serialization path
         cpp_code.append("}")
         cpp_code.append("")
 
@@ -116,13 +116,30 @@ class MessageGenerator:
 
         # Serialization function
         cpp_code.append(f"inline void serialize(Aluda::Serialization::Serializer& s, const {struct_name}& msg) {{")
+        if not message_model.model_fields: # Handle EmptyModel specifically
+            cpp_code.append("    (void)s; // Suppress unused parameter warning")
+            cpp_code.append("    (void)msg; // Suppress unused parameter warning")
         for field_name, field_info in message_model.model_fields.items():
             py_type = field_info.annotation
             origin = get_origin(py_type)
             args = get_args(py_type)
 
             if origin is list:
-                cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s, const auto& item) {{ serialize(s, item); }});")
+                element_py_type = args[0]
+                if issubclass(element_py_type, BaseModel):
+                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ serialize(s_inner, item); }});")
+                elif issubclass(element_py_type, str):
+                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ s_inner.write_string(item); }});")
+                elif issubclass(element_py_type, bool):
+                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ s_inner.write_bool(item); }});")
+                elif issubclass(element_py_type, int):
+                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ s_inner.write_int32(item); }});")
+                elif issubclass(element_py_type, float):
+                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ s_inner.write_float(item); }});")
+                elif issubclass(element_py_type, Enum):
+                    cpp_code.append(f"    s.write_vector(msg.{field_name}, [](Aluda::Serialization::Serializer& s_inner, const auto& item) {{ s_inner.write_string(to_string(item)); }});")
+                else:
+                    raise TypeError(f"Unsupported list element type for serialization: {element_py_type}")
             elif issubclass(py_type, str):
                 cpp_code.append(f"    s.write_string(msg.{field_name});")
             elif issubclass(py_type, bool):
@@ -142,13 +159,30 @@ class MessageGenerator:
 
         # Deserialization function
         cpp_code.append(f"inline void deserialize(Aluda::Serialization::Deserializer& d, {struct_name}& msg) {{")
+        if not message_model.model_fields: # Handle EmptyModel specifically
+            cpp_code.append("    (void)d; // Suppress unused parameter warning")
+            cpp_code.append("    (void)msg; // Suppress unused parameter warning")
         for field_name, field_info in message_model.model_fields.items():
             py_type = field_info.annotation
             origin = get_origin(py_type)
             args = get_args(py_type)
 
             if origin is list:
-                cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d, auto& item) {{ deserialize(d, item); }});")
+                element_py_type = args[0]
+                if issubclass(element_py_type, BaseModel):
+                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ deserialize(d_inner, item); }});")
+                elif issubclass(element_py_type, str):
+                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ item = d_inner.read_string(); }});")
+                elif issubclass(element_py_type, bool):
+                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ item = d_inner.read_bool(); }});")
+                elif issubclass(element_py_type, int):
+                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ item = d_inner.read_int32(); }});")
+                elif issubclass(element_py_type, float):
+                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ item = d_inner.read_float(); }});")
+                elif issubclass(element_py_type, Enum):
+                    cpp_code.append(f"    d.read_vector(msg.{field_name}, [](Aluda::Serialization::Deserializer& d_inner, auto& item) {{ item = from_string(d_inner.read_string()); }});")
+                else:
+                    raise TypeError(f"Unsupported list element type for deserialization: {element_py_type}")
             elif issubclass(py_type, str):
                 cpp_code.append(f"    msg.{field_name} = d.read_string();")
             elif issubclass(py_type, bool):
@@ -184,6 +218,7 @@ class MessageGenerator:
         header_content.append("#include <string>")
         header_content.append("#include <vector>")
         header_content.append("#include <stdexcept>") # For from_string error
+        header_content.append("#include <iostream>") # For std::cerr in abort
         header_content.append("#include \"AludaSerialization.hpp\"")
         header_content.append("")
         header_content.append("namespace AludaMessages {")

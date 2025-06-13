@@ -7,6 +7,7 @@
 #include <cstring>   // For memcpy
 #include <type_traits> // For std::is_enum_v, std::underlying_type_t
 #include <functional> // For std::function in read/write_vector
+#include <cstdlib>   // For std::abort
 
 namespace Aluda { namespace Serialization {
 
@@ -97,7 +98,11 @@ public:
     // Helper to read raw bytes
     void read_bytes(void* data, size_t size) {
         if (current_pos + size > buffer.size()) {
-            throw std::runtime_error("Deserialization error: Not enough data in buffer.");
+            // In a no-exception environment, this would typically be an assert,
+            // a return code, or a fatal error handler.
+            // For MVP, we'll use std::abort() to stop execution on critical error.
+            std::cerr << "Deserialization error: Not enough data in buffer. Aborting." << std::endl;
+            std::abort();
         }
         std::memcpy(data, buffer.data() + current_pos, size);
         current_pos += size;
@@ -126,7 +131,8 @@ public:
         // Read string length first
         int32_t len = read_int32();
         if (len < 0 || current_pos + len > buffer.size()) {
-            throw std::runtime_error("Deserialization error: Invalid string length or not enough data.");
+            std::cerr << "Deserialization error: Invalid string length or not enough data. Aborting." << std::endl;
+            std::abort();
         }
         std::string value;
         value.assign(reinterpret_cast<const char*>(buffer.data() + current_pos), len);
@@ -146,7 +152,8 @@ public:
         // Read vector size first
         int32_t size = read_int32();
         if (size < 0) {
-            throw std::runtime_error("Deserialization error: Invalid vector size.");
+            std::cerr << "Deserialization error: Invalid vector size. Aborting." << std::endl;
+            std::abort();
         }
         vec.clear();
         vec.reserve(size); // Pre-allocate for efficiency
