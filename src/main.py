@@ -121,7 +121,11 @@ def main(
     print("Aluda code generation complete!")
 
 
-if __name__ == "__main__":
+def run_cli():
+    """
+    Parses command-line arguments and calls the main code generation function.
+    This function serves as the primary CLI entry point.
+    """
     parser = argparse.ArgumentParser(
         description="Aluda Model-Based Development Code Generator.",
         formatter_class=argparse.RawTextHelpFormatter # Preserves newlines in description
@@ -157,3 +161,7 @@ if __name__ == "__main__":
         output_base_dir=args.output_dir,
         project_name=args.project_name
     )
+
+
+if __name__ == "__main__":
+    run_cli()
