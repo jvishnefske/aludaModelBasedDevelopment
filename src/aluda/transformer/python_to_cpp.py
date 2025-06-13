@@ -1,6 +1,35 @@
 import ast
 from typing import List, Optional, Type, Any
 
+from typing import List, Optional, Type, Any
+import ast
+
+# Forward declarations for type hints
+class IncludeDirective(ast.AST):
+    pass
+
+class Declaration(ast.AST):
+    pass
+
+class Parameter(ast.AST):
+    pass
+
+class CompoundStmt(ast.AST):
+    pass
+
+class Identifier(ast.AST):
+    pass
+
+class Expr(ast.AST):
+    pass
+
+class Statement(ast.AST):
+    pass
+
+class Type(ast.AST):
+    pass
+
+
 class TranslationUnit(ast.AST):
     def __init__(self, includes: List[IncludeDirective], declarations: List[Declaration]):
         self.includes = includes
@@ -26,7 +55,7 @@ class Parameter(ast.AST):
         self.type = type
 
 class ClassDef(Declaration):
-    def __init__(self, name: str, base_classes: List[ClassDef], body: CompoundStmt):
+    def __init__(self, name: str, base_classes: List['ClassDef'], body: CompoundStmt):
         self.name = name
         self.base_classes = base_classes
         self.body = body
