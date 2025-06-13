@@ -38,7 +38,7 @@ Aluda emphasizes a "simulation-first" approach, allowing rigorous testing and va
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/yourorg/aluda.git # Replace with your actual repo
+git clone https://github.com/jvishnefske/aluda.git # Replace with your actual repo
 cd aluda
 ```
 
