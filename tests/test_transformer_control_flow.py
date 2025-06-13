@@ -19,6 +19,10 @@ from src.aluda.transformer.cpp_ast_pydantic import (
     ReturnStmt,
     BreakStmt,
     ContinueStmt,
+    ExprStmt,  # Added missing import
+    Declaration,  # Added missing import
+    UnaryOp,  # Added missing import
+    UnaryOpKind,  # Added missing import
 )
 from src.aluda.codegen.cpp_printer import CppPrinter
 
@@ -341,4 +345,3 @@ def process_list(items: list[int]):
     # print_stmt = for_stmt.body.body[2] # This was the old index
     # assert isinstance(print_stmt, ExprStmt)
     # assert isinstance(print_stmt.expr, BinaryOp) # std::cout << item << std::endl
-
