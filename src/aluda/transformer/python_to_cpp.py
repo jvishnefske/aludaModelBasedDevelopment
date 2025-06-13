@@ -181,10 +181,12 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name="std::make_tuple"), arguments=value_args)))
             elif return_type.name.startswith("AludaMessages::"):
                 # For custom Aluda messages, default construct
-                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=[])]))
+                empty_list_args = [] # Added temporary variable for clarity
+                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=empty_list_args)))
             else:
                 # For other custom types, attempt default construction
-                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=[])]))
+                empty_list_args = [] # Added temporary variable for clarity
+                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=empty_list_args)))
 
 
         body = CompoundStmt(body=body_stmts)
@@ -285,9 +287,11 @@ class PythonToCppTransformer(ast.NodeVisitor):
                             value_args.append(Literal(value="{}", literal_type="raw_expr"))
                 value = CallExpr(callee=Identifier(name="std::make_tuple"), arguments=value_args)
             elif self._current_function_return_type.name.startswith("AludaMessages::"):
-                value = CallExpr(callee=Identifier(name=self._current_function_return_type.name), arguments=[])
+                empty_list_args = [] # Added temporary variable for clarity
+                value = CallExpr(callee=Identifier(name=self._current_function_return_type.name), arguments=empty_list_args)
             else:
-                value = CallExpr(callee=Identifier(name=self._current_function_return_type.name), arguments=[])
+                empty_list_args = [] # Added temporary variable for clarity
+                value = CallExpr(callee=Identifier(name=self._current_function_return_type.name), arguments=empty_list_args)
 
         return ReturnStmt(value=value)
 
@@ -643,7 +647,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
                     op=BinaryOpKind.LOGICAL_AND, left=result, right=comparison
                 )
 
-            current_left = right # FIX: This line was `current_left = comparison` which was incorrect for chained comparisons.
+            current_left = right
 
         return result
 
