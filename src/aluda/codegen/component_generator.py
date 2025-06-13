@@ -201,7 +201,9 @@ class ComponentGenerator:
         # 6. Generate CMakeLists.txt for the component
         cmake_template = self.template_env.get_template("cmake_component.txt.j2")
         cmake_content = cmake_template.render(
-            component=component, project_name=project_name
+            component=component,
+            project_name=project_name,
+            transformed_python_logic=transformed_python_logic_asts,
         )
         with open(comp_output_dir / "CMakeLists.txt", "w") as f:
             f.write(cmake_content)
