@@ -205,6 +205,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
         elif isinstance(node.value, bool):
             return Literal(value="true" if node.value else "false", literal_type="bool")
         elif isinstance(node.value, str):
+            # Add string include if not already present
+            if not any(inc.filename == "string" for inc in self.includes):
+                self.includes.append(IncludeDirective(filename="string", is_system_include=True))
             return Literal(value=f'"{node.value}"', literal_type="str")
         elif isinstance(node.value, int):
             return Literal(value=str(node.value), literal_type="int")
@@ -223,6 +226,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
     def visit_Str(self, node: ast.Str) -> Literal:
         """Visit a Python string (for older Python versions)."""
+        if not any(inc.filename == "string" for inc in self.includes):
+            self.includes.append(IncludeDirective(filename="string", is_system_include=True))
         return Literal(value=f'"{node.s}"', literal_type="str")
 
     def visit_NameConstant(self, node: ast.NameConstant) -> Literal:
@@ -296,6 +301,11 @@ class PythonToCppTransformer(ast.NodeVisitor):
             cpp_arg = self.visit(arg)
             if cpp_arg:
                 arguments.append(cpp_arg)
+        # Add keyword argument values as constructor arguments
+        for kw in node.keywords:
+            cpp_kwarg = self.visit(kw.value)
+            if cpp_kwarg:
+                arguments.append(cpp_kwarg)
         
         if callee:
             return CallExpr(callee=callee, arguments=arguments)
