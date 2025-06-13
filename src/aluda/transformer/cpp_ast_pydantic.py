@@ -66,7 +66,7 @@ class BinaryOpKind(str, Enum):
     LESS_EQUAL = "<="
     GREATER_THAN = ">"
     GREATER_EQUAL = ">="
-    ASSIGNMENT = "="
+    ASSIGN = "=" # Renamed from ASSIGNMENT to match common C++ usage
     ADD_ASSIGN = "+="
     SUBTRACT_ASSIGN = "-="
     MULTIPLY_ASSIGN = "*="
@@ -90,8 +90,8 @@ class UnaryOpKind(str, Enum):
     BITWISE_NOT = "~"
     PRE_INCREMENT = "++"  # ++x
     PRE_DECREMENT = "--"  # --x
-    POST_INCREMENT = "++ (post)"  # x++
-    POST_DECREMENT = "-- (post)"  # x--
+    POST_INCREMENT = "++"  # x++ (operator is after operand)
+    POST_DECREMENT = "--"  # x-- (operator is after operand)
     ADDRESS_OF = "&"
     DEREFERENCE = "*"
 

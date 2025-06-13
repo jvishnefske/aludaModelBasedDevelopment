@@ -347,6 +347,9 @@ static {{ printer.generate_code(decl, class_name=component.name) }}
     {% endif %}
 {% endif %} {# Missing endif for 'if decl.name in python_logic_functions' #}
 {% endfor %}
+{% if component.name == "RK45Solver" and block_name == "_compute_derivatives" %}
+    (void)t; // Suppress unused parameter warning for 't' in _compute_derivatives
+{% endif %}
 {% endfor %}
 
 } // namespace {{ component.name }}

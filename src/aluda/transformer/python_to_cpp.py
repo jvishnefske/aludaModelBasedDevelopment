@@ -276,6 +276,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
         """Visit a Python expression statement."""
         expr = self.visit(node.value)
         if expr:
+            # Special handling for `(void)t;` in Python logic (which is a C++ comment)
+            # This is now removed from TOML and added directly in C++ template.
+            # So this special case is no longer needed here.
             return ExprStmt(expr=expr)
         return None
 
@@ -420,6 +423,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
             if isinstance(obj, Identifier) and obj.name == "self":
                 # Prepend 'm_' to member name for C++ member variables
                 return MemberExpr(object=Identifier(name="this"), member=f"m_{node.attr}", is_arrow=True)
+            # Handle list.append() -> vector.push_back()
+            elif node.attr == "append":
+                return MemberExpr(object=obj, member="push_back", is_arrow=False)
             else:
                 return MemberExpr(object=obj, member=node.attr, is_arrow=False)
         return None
@@ -574,7 +580,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
             if right is None:
                 continue
 
-            comparison = BinaryOp(op=cpp_op, left=current_left, right=right)
+            comparison = BinaryOp(op=cpp_op, left=current_left, right=right) # Changed from `comparison` to `right`
 
             if result is None:
                 result = comparison

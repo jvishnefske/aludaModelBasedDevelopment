@@ -25,6 +25,7 @@ from aluda.transformer.cpp_ast_pydantic import (
     Expr,
     Stmt,
     DeclStmt,
+    UnaryOpKind, # Import UnaryOpKind
 )
 from typing import Union, List, Optional
 
@@ -128,7 +129,13 @@ class CppPrinter:
         Optionally prefixes the function name with a class_name for member functions.
         """
         params = ", ".join(self._visit(p) for p in node.parameters)
+        
+        # Handle static member function definition: only one class qualification
+        # The template explicitly adds 'static' for declarations.
+        # For definitions, we only add the class_name qualification.
+        # The 'static' keyword should not be printed here again if it's a definition.
         func_name_full = f"{class_name}::{node.name}" if class_name else node.name
+
         func_sig = f"{self._visit(node.return_type)} {func_name_full}({params})"
         if node.is_const:
             func_sig += " const"
@@ -146,7 +153,7 @@ class CppPrinter:
         """
         params = ", ".join(self._visit(p) for p in node.parameters)
         func_name_full = f"{class_name}::{node.name}" if class_name else node.name
-        func_sig = f"{self._visit(node.return_type)} {func_name_full}({params})"
+        func_sig = f"{'static ' if node.is_static else ''}{self._visit(node.return_type)} {func_name_full}({params})"
         if node.is_const:
             func_sig += " const"
         return func_sig + ";"
@@ -253,12 +260,17 @@ class CppPrinter:
     def visit_UnaryOp(self, node: UnaryOp) -> str:
         operand_str = self._visit(node.operand)
         if node.is_postfix:
-            return f"{operand_str}{node.op.value}"
+            return f"{operand_str}{node.op.value}" # Correct postfix printing
         return f"{node.op.value}{operand_str}"
 
     def visit_MemberExpr(self, node: MemberExpr) -> str:
         obj_str = self._visit(node.object)
         op = "->" if node.is_arrow else "."
+        
+        # Special handling for array-like access (e.g., `items[i]`)
+        if node.member.startswith('[') and node.member.endswith(']'):
+            return f"{obj_str}{node.member}" # Prints as `obj[index]`
+        
         return f"{obj_str}{op}{node.member}"
 
     def visit_InitializerList(self, node: InitializerList) -> str:
