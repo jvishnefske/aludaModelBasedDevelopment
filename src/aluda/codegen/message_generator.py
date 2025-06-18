@@ -69,7 +69,7 @@ class MessageGenerator:
         cpp_code.append("")
 
         # to_string helper
-        cpp_code.append(f"inline const char* to_string({enum_name} value) {{")
+        cpp_code.append(f"std::string to_string({enum_name} value) {{")
         cpp_code.append("    switch (value) {")
         for member in enum_type:
             # For str Enums, member.value is the string. For int enums, it's the int.
@@ -167,7 +167,7 @@ class MessageGenerator:
 
                     serialize_body_stmts.append(
                         ExprStmt(
-                            CallExpr(
+                            expr=CallExpr(
                                 callee=MemberExpr(object=Identifier(name="s"), member=write_method),
                                 arguments=[
                                     MemberExpr(object=Identifier(name="msg"), member=field_name),
@@ -180,7 +180,7 @@ class MessageGenerator:
                     # Enums are serialized as strings
                     serialize_body_stmts.append(
                         ExprStmt(
-                            CallExpr(
+                            expr=CallExpr(
                                 callee=MemberExpr(object=Identifier(name="s"), member="write_string"),
                                 arguments=[CallExpr(callee=Identifier(name="to_string"), arguments=[MemberExpr(object=Identifier(name="msg"), member=field_name)])]
                             )
@@ -189,7 +189,7 @@ class MessageGenerator:
                 else:
                     serialize_body_stmts.append(
                         ExprStmt(
-                            CallExpr(
+                            expr=CallExpr(
                                 callee=MemberExpr(object=Identifier(name="s"), member=write_method),
                                 arguments=[MemberExpr(object=Identifier(name="msg"), member=field_name)]
                             )
@@ -244,7 +244,7 @@ class MessageGenerator:
 
                     deserialize_body_stmts.append(
                         ExprStmt(
-                            CallExpr(
+                            expr=CallExpr(
                                 callee=MemberExpr(object=Identifier(name="d"), member=read_method),
                                 arguments=[
                                     MemberExpr(object=Identifier(name="msg"), member=field_name),
@@ -257,7 +257,7 @@ class MessageGenerator:
                     # Enums are deserialized from strings
                     deserialize_body_stmts.append(
                         ExprStmt(
-                            BinaryOp(
+                            expr=BinaryOp(
                                 left=MemberExpr(object=Identifier(name="msg"), member=field_name),
                                 op=BinaryOpKind.ASSIGN,
                                 right=CallExpr(callee=Identifier(name="from_string"), arguments=[CallExpr(callee=MemberExpr(object=Identifier(name="d"), member="read_string"), arguments=[])])
@@ -267,7 +267,7 @@ class MessageGenerator:
                 else:
                     deserialize_body_stmts.append(
                         ExprStmt(
-                            BinaryOp(
+                            expr=BinaryOp(
                                 left=MemberExpr(object=Identifier(name="msg"), member=field_name),
                                 op=BinaryOpKind.ASSIGN,
                                 right=CallExpr(callee=MemberExpr(object=Identifier(name="d"), member=read_method), arguments=[])
