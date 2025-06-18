@@ -69,7 +69,8 @@ class MessageGenerator:
         cpp_code.append("")
 
         # to_string helper
-        cpp_code.append(f"std::string to_string({enum_name} value) {{")
+        # FIX: Add 'inline' keyword to prevent multiple definition errors if included in multiple TUs.
+        cpp_code.append(f"inline std::string to_string({enum_name} value) {{")
         cpp_code.append("    switch (value) {")
         for member in enum_type:
             # For str Enums, member.value is the string. For int enums, it's the int.
