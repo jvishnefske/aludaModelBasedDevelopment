@@ -1,5 +1,5 @@
 from tests.test_transformer import *
-from src.aluda.transformer.cpp_ast_pydantic import CallExpr, MemberExpr
+from aluda.transformer.cpp_ast_pydantic import CallExpr, MemberExpr
 
 
 def test_function_calls():

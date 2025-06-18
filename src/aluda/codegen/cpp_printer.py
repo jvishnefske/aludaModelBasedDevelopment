@@ -275,7 +275,9 @@ class CppPrinter:
         
         # Special handling for array-like access (e.g., `items.at(i)`)
         # The transformer now generates `member="at(index)"` for list access
-        if node.member.startswith('at(') and node.member.endswith(')'):
+        if node.is_array_access:
+            return f"{obj_str}[{node.index.name}]"
+        elif node.member.startswith('at(') and node.member.endswith(')'):
             return f"{obj_str}.{node.member}" # Prints as `obj.at(index)`
         elif node.member.startswith('[') and node.member.endswith(']'): # For direct array access
             return f"{obj_str}{node.member}"

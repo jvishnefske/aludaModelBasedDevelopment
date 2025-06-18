@@ -1,7 +1,7 @@
 import os
 import pytest
-from src.aluda.transformer.python_to_cpp import python_code_to_cpp_ast
-from src.aluda.transformer.cpp_ast_pydantic import (
+from aluda.transformer.python_to_cpp import python_code_to_cpp_ast
+from aluda.transformer.cpp_ast_pydantic import (
     TranslationUnit,
     FunctionDecl,
     DeclStmt,
@@ -24,7 +24,7 @@ from src.aluda.transformer.cpp_ast_pydantic import (
     UnaryOp,
     UnaryOpKind,
 )
-from src.aluda.codegen.cpp_printer import CppPrinter
+from aluda.codegen.cpp_printer import CppPrinter
 
 
 def create_transformer_and_visit(python_code: str) -> TranslationUnit:
