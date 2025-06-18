@@ -1,5 +1,5 @@
-from pydantic import BaseModel, Field
-from typing import List, Optional, Union
+from pydantic import BaseModel, Field, model_validator # Ensure model_validator is imported
+from typing import List, Optional, Union, Any # Ensure Optional and Any are imported
 from enum import Enum
 
 
@@ -144,11 +144,31 @@ class CallExpr(Expr):
 
 
 class MemberExpr(Expr):
-    """A member access expression like a.b or a->b."""
+    """A member access expression like a.b or a->b or a[index]."""
 
     object: Expr
-    member: str
-    is_arrow: bool = False  # True for -> access, False for . access
+    member: Optional[str] = None  # Optional: used for obj.member or obj->member
+    is_arrow: bool = False        # True for -> access, False for . access
+    is_array_access: bool = False # True for obj[index] access
+    index: Optional[Expr] = None  # Optional: used for obj[index]
+
+    @model_validator(mode="after")
+    def check_member_or_index_logic(self) -> "MemberExpr":
+        if self.is_array_access:
+            if self.index is None:
+                raise ValueError("index must be provided for array access (e.g., obj[index])")
+            if self.member is not None:
+                # Member field should not be used for array access.
+                # If it was somehow populated, it might be an error or old pattern.
+                # For now, we'll raise if it's set, to catch unexpected states.
+                # Alternatively, one could clear it: self.member = None
+                raise ValueError("member field must not be provided for array access")
+        else:  # Dot or arrow member access (obj.member or obj->member)
+            if self.member is None:
+                raise ValueError("member must be provided for attribute access (e.g., obj.member or obj->member)")
+            if self.index is not None:
+                raise ValueError("index field must not be provided for attribute access")
+        return self
 
 
 class InitializerList(Expr):
