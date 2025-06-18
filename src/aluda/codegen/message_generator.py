@@ -40,6 +40,8 @@ class MessageGenerator:
             if not args:
                 raise ValueError("List type must have a generic argument (e.g., List[int])")
             return f"std::vector<{self.python_type_to_cpp_type(args[0])}>"
+        elif issubclass(py_type, Enum): # Moved Enum check before str
+            return py_type.__name__ # Return the C++ enum class name
         elif issubclass(py_type, str):
             return "std::string"
         elif issubclass(py_type, bool):
@@ -48,8 +50,6 @@ class MessageGenerator:
             return "int32_t" # Assuming int32_t for general purpose embedded
         elif issubclass(py_type, float):
             return "float"
-        elif issubclass(py_type, Enum):
-            return py_type.__name__ # Return the C++ enum class name
         elif issubclass(py_type, BaseModel):
             return py_type.__name__
         else:
