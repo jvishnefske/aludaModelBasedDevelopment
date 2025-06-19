@@ -4,7 +4,11 @@ from jinja2 import Environment, FileSystemLoader
 
 from aluda.models.component import Component, StateMachineDef, TelemetryChannel, Command, Event, Channel, Argument
 from aluda.transformer import python_code_to_cpp_ast
-from aluda.transformer.cpp_ast_pydantic import FunctionDecl, TranslationUnit, CppType, Parameter, CompoundStmt, ExprStmt, UnaryOp, Identifier, UnaryOpKind, StructDecl, Declaration, BinaryOp, BinaryOpKind # Import specific AST types
+from aluda.transformer.cpp_ast_pydantic import (
+    FunctionDecl, TranslationUnit, CppType, Parameter, CompoundStmt, ExprStmt,
+    UnaryOp, Identifier, UnaryOpKind, StructDecl, Declaration, BinaryOp, BinaryOpKind, # Existing imports
+    CallExpr, MemberExpr, Literal # Added missing imports
+)
 from aluda.codegen.cpp_printer import CppPrinter
 
 
