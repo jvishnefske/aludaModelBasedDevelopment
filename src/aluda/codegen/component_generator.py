@@ -142,7 +142,7 @@ class ComponentGenerator:
                         def fix_for_loops_in_statements(statements: List[Any]):
                             for stmt_idx, stmt_item in enumerate(statements):
                                 if isinstance(stmt_item, ForStmt):
-                                    if stmt_item.init_stmt and isinstance(stmt_item.init_stmt, DeclStmt):
+                                    if hasattr(stmt_item, 'init_stmt') and stmt_item.init_stmt is not None and isinstance(stmt_item.init_stmt, DeclStmt):
                                         if stmt_item.init_stmt.declaration.type.name == "int32_t":
                                             # print(f"INFO: Modifying ForStmt loop variable type in {component.name}::{decl.name} from int32_t to std::size_t")
                                             stmt_item.init_stmt.declaration.type.name = "std::size_t"
