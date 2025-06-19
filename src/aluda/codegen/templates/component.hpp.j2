@@ -36,7 +36,7 @@ public:
     void init();
 
     // --- Internal State (for Telemetry and State Machine Context) ---
-    {% if component.state_machine_def %}
+    {% if component.state_machine %}
     // Context for the internal state machine.
     struct StateMachineContext {
         std::string current_state_name; // Should be initialized to initial_state
@@ -46,7 +46,7 @@ public:
         float current_sensor_temperature;
         float target_temperature;
         
-        StateMachineContext() : current_state_name("{{ component.state_machine_def.initial_state }}"),
+        StateMachineContext() : current_state_name("{{ component.state_machine.initial_state }}"),
                                 current_thermostat_mode(AludaMessages::ThermostatMode::OFF), // Default before command
                                 current_sensor_temperature(20.0f), // Default value
                                 target_temperature(22.0f) // Default value
@@ -61,7 +61,7 @@ public:
     AludaMessages::RK45Config m_rk45_config; // Store received config
     {% endif %}
 
-    {% for telemetry in component.telemetry_channels %}
+    {% for telemetry in component.telemetry %}
     // Telemetry channel: {{ telemetry.name }}
     // Assuming telemetry values are stored as member variables
     {% if telemetry.data_type == "float" %} {# Changed from type to data_type #}
@@ -113,13 +113,13 @@ public:
     {% endfor %}
 
     // --- Telemetry Update Methods ---
-    {% for telemetry in component.telemetry_channels %}
+    {% for telemetry in component.telemetry %}
     // Update Telemetry: {{ telemetry.name }}
     void updateTelemetry_{{ telemetry.name }}({% if telemetry.data_type == "float" %}float value{% elif telemetry.data_type == "int32_t" %}int32_t value{% elif telemetry.data_type == "bool" %}bool value{% elif telemetry.data_type == "string" or telemetry.data_type == "std::string" %}const std::string& value{% else %}const AludaMessages::{{ telemetry.data_type }}& value{% endif %}); {# Changed type to data_type #}
     {% endfor %}
 
     // --- State Machine Dispatcher (if applicable) ---
-    {% if component.state_machine_def %}
+    {% if component.state_machine %}
     void dispatchStateMachineEvent(const std::string& event_name);
 private:
     // Internal method to execute state transitions, auto-generated based on StateMachineDef

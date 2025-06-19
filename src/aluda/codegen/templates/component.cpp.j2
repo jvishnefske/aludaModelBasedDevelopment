@@ -9,10 +9,10 @@ namespace {{ component.name }} {
 
 {{ component.name }}::{{ component.name }}(const char* compName) :
     AludaComponentBase(compName)
-{% if component.state_machine_def %}
+{% if component.state_machine %}
     , m_sm_context()
 {% endif %}
-{% for telemetry in component.telemetry_channels %}
+{% for telemetry in component.telemetry %}
     , m_{{ telemetry.name }}() // Default-initialize telemetry members
 {% endfor %}
 {% if component.name == "RK45Solver" %}
@@ -28,7 +28,7 @@ namespace {{ component.name }} {
 
 void {{ component.name }}::init() {
     std::cout << "[INFO] {{ component.name }} component initialized." << std::endl;
-    {% if component.state_machine_def %}
+    {% if component.state_machine %}
     // Perform initial state entry action
     enterState(m_sm_context.current_state_name);
     {% endif %}
@@ -189,7 +189,7 @@ void {{ component.name }}::emit_{{ event.name }}({% for arg in event.arguments %
 {% endfor %}
 
 // --- Telemetry Update Methods ---
-{% for telemetry in component.telemetry_channels %}
+{% for telemetry in component.telemetry %}
 void {{ component.name }}::updateTelemetry_{{ telemetry.name }}({% if telemetry.data_type == "float" %}float value{% elif telemetry.data_type == "int32_t" %}int32_t value{% elif telemetry.data_type == "bool" %}bool value{% elif telemetry.data_type == "string" or telemetry.data_type == "std::string" %}const std::string& value{% else %}const AludaMessages::{{ telemetry.data_type }}& value{% endif %}) {
     // Only update if value changed for ON_CHANGE frequency (otherwise always update)
     // For MVP, we'll always update and print for simplicity.
@@ -218,11 +218,11 @@ void {{ component.name }}::updateTelemetry_{{ telemetry.name }}({% if telemetry.
 {% endfor %}
 
 // --- State Machine Implementation ---
-{% if component.state_machine_def %}
+{% if component.state_machine %}
 void {{ component.name }}::enterState(const std::string& state_name) {
     std::cout << "[{{ component.name }}] Entering state: " << state_name << std::endl;
     // Call entry actions based on state_name
-    {% for state in component.state_machine_def.states %}
+    {% for state in component.state_machine.states %}
     if (state_name == "{{ state.name }}") {
         {% if state.entry_action %}
         this->{{ state.entry_action }}();
@@ -254,7 +254,7 @@ void {{ component.name }}::exitState(const std::string& state_name) {
     std::cout << "[{{ component.name }}] Exiting state: " << state_name << std::endl;
     // Call exit actions based on state_name
     // Note: Exit actions can also be transition-specific. This handles state-level exit actions.
-    {% for state in component.state_machine_def.states %}
+    {% for state in component.state_machine.states %}
     if (state_name == "{{ state.name }}") {
         {% if state.exit_action %}
         this->{{ state.exit_action }}();
@@ -289,10 +289,10 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
     // This function implements the logic from the state_machine TOML definition.
     // It's a series of if-else checks, which a more advanced FSM generator might optimize to a table.
 
-{% for state in component.state_machine_def.states %}
+{% for state in component.state_machine.states %}
     if (current_state == "{{ state.name }}") {
         // Evaluate transitions from {{ state.name }} for event: {{ event_name }}
-        {% for transition in component.state_machine_def.transitions %}
+        {% for transition in component.state_machine.transitions %}
         {% if transition.from_state == state.name %}
         if (event_name == "{{ transition.event }}") {
             bool condition_met = true;
@@ -335,7 +335,7 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
     return current_state; // No matching transition found, or condition not met
 }
 
-{% endif %} {# if component.state_machine_def #}
+{% endif %} {# if component.state_machine #}
 
 // --- Python Logic Methods (Transpiled) ---
 {% for block_name, cpp_ast_for_block in transformed_python_logic.items() %}
