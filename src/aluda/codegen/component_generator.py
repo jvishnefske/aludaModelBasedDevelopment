@@ -141,27 +141,21 @@ class ComponentGenerator:
         # Generate dispatch event method
         dispatch_event_decl = self._generate_dispatch_event_method(component)
 
-        # Prepare python_logic function declarations for HPP
-        # NOTE: This assumes the Jinja2 template for the HPP will simply print these strings
-        # without adding any further class/namespace qualification.
-        # If the template adds `{{ component.name }}::` before these, it will cause
-        # "extra qualification" errors for static methods.
-        python_logic_hpp_decls = []
-        for func_name, func_decl in python_logic_fndecls.items():
-            # generate_function_declaration is called with class_name=None because
-            # it's generating the declaration *inside* the class definition in the HPP.
-            # The `static` keyword is handled by the FunctionDecl's `is_static` flag.
-            python_logic_hpp_decls.append(self.cpp_printer.generate_function_declaration(func_decl, class_name=None))
+        # The python_logic_hpp_decls list is no longer needed here as the template
+        # will use python_logic_fndecls and the printer directly.
+        # python_logic_hpp_decls = []
+        # for func_name, func_decl in python_logic_fndecls.items():
+        #     python_logic_hpp_decls.append(self.cpp_printer.generate_function_declaration(func_decl, class_name=None))
 
 
         # 2. Generate C++ Component Header (.hpp)
         hpp_content = self.component_hpp_template.render(
             component=component,
-            python_logic_function_decls=python_logic_hpp_decls, # Pass generated declaration strings
-            printer=self.cpp_printer, # Pass printer instance (though less needed now for decls)
-            sm_context_struct=sm_context_struct_str, # Pass SM context struct string
-            telemetry_method_decls=telemetry_method_decls, # Pass telemetry method declarations
-            dispatch_event_decl=dispatch_event_decl # Pass dispatch event declaration
+            python_logic_functions=python_logic_fndecls, # Pass the dictionary of FunctionDecl objects
+            printer=self.cpp_printer, 
+            sm_context_struct=sm_context_struct_str, 
+            telemetry_method_decls=telemetry_method_decls, 
+            dispatch_event_decl=dispatch_event_decl 
         )
         (component_dir / f"{component.name}.hpp").write_text(hpp_content)
         print(f"  Generated {component.name}.hpp")
@@ -188,7 +182,15 @@ class ComponentGenerator:
                 func_decl.body = CompoundStmt(body=new_body_stmts)
             
             # Generate the full definition string, including class qualification for member functions
-            python_logic_bodies_with_void_casts[block_name] = self.cpp_printer.generate_code(func_decl, class_name=component.name)
+            # Ensure func_decl is not None before generating code
+            if func_decl:
+                python_logic_bodies_with_void_casts[block_name] = self.cpp_printer.generate_code(func_decl, class_name=component.name)
+            else:
+                # Handle case where a python_logic block might not produce a FunctionDecl (e.g., if it's just comments or non-function code)
+                # This might not be an error, depending on expectations. For now, we can skip or log.
+                print(f"Warning: No FunctionDecl found in python_logic block '{block_name}' for component '{component.name}'. Skipping body generation for this block.")
+                python_logic_bodies_with_void_casts[block_name] = ""
+
 
         # Generate telemetry method definitions
         telemetry_method_defs = []
