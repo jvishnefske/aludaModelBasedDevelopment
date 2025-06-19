@@ -14,9 +14,8 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
 # Recommended C++ compiler flags for embedded systems
 add_compile_options(
-    -Wall
-#    -Wextra
-#    -Werror
+    -Werror=all
+    -Wextra
 #    -Werror=pedantic # Added pedantic warning as error
 #    -fno-exceptions # Disable exceptions for low-resource environments
 #    -fno-rtti       # Disable RTTI for low-resource environments
