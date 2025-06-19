@@ -300,7 +300,7 @@ class CppPrinter:
         # Heuristic for signed/unsigned comparison warnings
         # This is a workaround for the transformer not generating size_t for loop indices.
         # A proper fix requires modifying src/aluda/transformer/python_to_cpp.py
-        if node.op in [BinaryOpKind.LT, BinaryOpKind.LE, BinaryOpKind.GT, BinaryOpKind.GE]:
+        if node.op in [BinaryOpKind.LESS_THAN, BinaryOpKind.LESS_EQUAL, BinaryOpKind.GREATER_THAN, BinaryOpKind.GREATER_EQUAL]: # Corrected enum member names
             # Check if one side is a .size() call and the other is an int32_t
             is_left_size = isinstance(node.left, CallExpr) and isinstance(node.left.callee, MemberExpr) and node.left.callee.member == "size"
             is_right_size = isinstance(node.right, CallExpr) and isinstance(node.right.callee, MemberExpr) and node.right.callee.member == "size"
