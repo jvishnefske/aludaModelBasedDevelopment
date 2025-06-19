@@ -107,9 +107,9 @@ public:
 
     // --- Events ---
     {% for event in component.events %}
-    // Event: {{ event.name }} (Args: {{ event.arguments | map(attribute='name') | join(', ') }})
+    // Event: {{ event.name }} (Args: {{ event.args | map(attribute='name') | join(', ') }})
     // This would be a method to emit an event
-    void emit_{{ event.name }}({% for arg in event.arguments %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}); {# Changed arg.type to arg.arg_type #}
+    void emit_{{ event.name }}({% for arg in event.args %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}); {# Changed arg.type to arg.arg_type #}
     {% endfor %}
 
     // --- Telemetry Update Methods ---

@@ -10,8 +10,18 @@ def turn_on_heating_valve():
     pass
 
 
+def turn_off_heating_valve():
+    # print("ACTION: Turning off heating valve.")
+    pass
+
+
 def turn_on_cooling_valve():
     # print("ACTION: Turning on cooling valve.")
+    pass
+
+
+def turn_off_cooling_valve():
+    # print("ACTION: Turning off cooling valve.")
     pass
 
 

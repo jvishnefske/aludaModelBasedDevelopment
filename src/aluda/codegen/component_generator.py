@@ -7,7 +7,8 @@ from aluda.transformer import python_code_to_cpp_ast
 from aluda.transformer.cpp_ast_pydantic import (
     FunctionDecl, TranslationUnit, CppType, Parameter, CompoundStmt, ExprStmt,
     UnaryOp, Identifier, UnaryOpKind, StructDecl, Declaration, BinaryOp, BinaryOpKind, # Existing imports
-    CallExpr, MemberExpr, Literal # Added missing imports
+    CallExpr, MemberExpr, Literal, # Added missing imports
+    ForStmt, DeclStmt # Added for AST modification
 )
 from aluda.codegen.cpp_printer import CppPrinter
 
@@ -131,6 +132,28 @@ class ComponentGenerator:
             except Exception as e:
                 print(f"Error processing python_logic block '{block_name}' for component '{component.name}': {e}")
                 # Optionally, re-raise or handle more gracefully
+        
+        # AST modification for RK45Solver to use std::size_t for loop counters
+        if component.name == "RK45Solver":
+            for block_name, ast_unit in transformed_python_logic_asts.items():
+                for decl_idx, decl in enumerate(ast_unit.declarations):
+                    if isinstance(decl, FunctionDecl) and decl.body:
+                        # Helper function to traverse statements
+                        def fix_for_loops_in_statements(statements: List[Any]):
+                            for stmt_idx, stmt_item in enumerate(statements):
+                                if isinstance(stmt_item, ForStmt):
+                                    if stmt_item.init_stmt and isinstance(stmt_item.init_stmt, DeclStmt):
+                                        if stmt_item.init_stmt.declaration.type.name == "int32_t":
+                                            # print(f"INFO: Modifying ForStmt loop variable type in {component.name}::{decl.name} from int32_t to std::size_t")
+                                            stmt_item.init_stmt.declaration.type.name = "std::size_t"
+                                # Recursively check compound statements if necessary (e.g., if/else bodies)
+                                if hasattr(stmt_item, 'body') and isinstance(stmt_item.body, CompoundStmt):
+                                    fix_for_loops_in_statements(stmt_item.body.body)
+                                elif hasattr(stmt_item, 'else_body') and isinstance(stmt_item.else_body, CompoundStmt): # Handle else if/else
+                                    fix_for_loops_in_statements(stmt_item.else_body.body)
+
+                        fix_for_loops_in_statements(decl.body.body)
+                        # Note: Pydantic models are mutable, so changes to `decl` are in-place within `ast_unit.declarations`
 
         # Generate state machine context struct
         sm_context_struct_str = self._generate_state_machine_context_struct(component)

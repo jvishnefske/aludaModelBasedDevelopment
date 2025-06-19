@@ -10,17 +10,17 @@ namespace {{ component.name }} {
 {{ component.name }}::{{ component.name }}(const char* compName) :
     AludaComponentBase(compName)
 {% if component.state_machine %}
-    , m_sm_context()
+    , m_sm_context() // Initialize state machine context first if present
+{% endif %}
+{% if component.name == "RK45Solver" %}
+    , m_config_received(false) // Initialize RK45Solver specific members next
+    , m_rk45_config()
 {% endif %}
 {% for telemetry in component.telemetry %}
-    , m_{{ telemetry.name }}() // Default-initialize telemetry members
+    , m_{{ telemetry.name }}() // Then initialize telemetry members
 {% endfor %}
-{% if component.name == "RK45Solver" %}
-    , m_config_received(false) // Initialize m_config_received before m_send_integrated_state_time_out
-    , m_rk45_config() // Initialize m_rk45_config before m_send_integrated_state_time_out
-{% endif %}
 {% for channel in component.channels if channel.direction == "output" %}
-    , m_send_{{ channel.name }}(nullptr) // Initialize output function pointer
+    , m_send_{{ channel.name }}(nullptr) // Finally, initialize output function pointers
 {% endfor %}
 {}
 
@@ -169,9 +169,9 @@ void {{ component.name }}::{{ command.name }}({% for arg in command.args %}{% if
 
 // --- Event Emitters ---
 {% for event in component.events %}
-void {{ component.name }}::emit_{{ event.name }}({% for arg in event.arguments %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}) {
+void {{ component.name }}::emit_{{ event.name }}({% for arg in event.args %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}) {
     std::cout << "[EVT:{{ event.severity | default('INFO') }}] {{ component.name }}::{{ event.name }}: ";
-    {% for arg in event.arguments %}
+    {% for arg in event.args %}
     std::cout << "{{ arg.name }}=";
     {% if arg.arg_type in ["float", "int32_t", "bool"] %}
     std::cout << {{ arg.name }};
@@ -297,12 +297,24 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
         if (event_name == "{{ transition.event }}") {
             bool condition_met = true;
             {% if transition.condition %}
-            // Call the python_logic condition method
-            // These arguments must match the `is_xxx_required` Python function signatures.
+            {# Call the python_logic condition method, adjusting arguments based on its signature #}
+            {% set cond_func_decl = python_logic_functions[transition.condition] %}
             condition_met = this->{{ transition.condition }}(
+                {%- if cond_func_decl.parameters|length == 3 -%}
                 this->m_sm_context.current_sensor_temperature,
                 this->m_sm_context.target_temperature,
                 AludaMessages::to_string(this->m_sm_context.current_thermostat_mode)
+                {%- elif cond_func_decl.parameters|length == 2 -%}
+                this->m_sm_context.current_sensor_temperature,
+                this->m_sm_context.target_temperature
+                {%- elif cond_func_decl.parameters|length == 1 -%}
+                {# Assuming the one parameter is current_mode or similar, adjust if needed #}
+                AludaMessages::to_string(this->m_sm_context.current_thermostat_mode)
+                {%- elif cond_func_decl.parameters|length == 0 -%}
+                {# No arguments #}
+                {%- else -%}
+                /* ERROR: Condition function {{ transition.condition }} has unhandled number of parameters ({{ cond_func_decl.parameters|length }}) */
+                {%- endif -%}
             );
             {% endif %}
 
