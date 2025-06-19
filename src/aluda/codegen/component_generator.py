@@ -172,14 +172,27 @@ class ComponentGenerator:
 
 
         # 2. Generate C++ Component Header (.hpp)
-        hpp_content = self.component_hpp_template.render(
-            component=component,
-            python_logic_functions=python_logic_fndecls, # Pass the dictionary of FunctionDecl objects
-            printer=self.cpp_printer, 
-            sm_context_struct=sm_context_struct_str, 
-            telemetry_method_decls=telemetry_method_decls, 
-            dispatch_event_decl=dispatch_event_decl 
-        )
+        hpp_render_context = {
+            "component": component,
+            "python_logic_functions": python_logic_fndecls,
+            "printer": self.cpp_printer,
+            "sm_context_struct": sm_context_struct_str,
+            "telemetry_method_decls": telemetry_method_decls,
+            "dispatch_event_decl": dispatch_event_decl
+        }
+        # --- BEGIN ADDED DEBUG CODE ---
+        print(f"DEBUG: HPP render context keys for {component.name}: {list(hpp_render_context.keys())}")
+        if "python_logic_functions" not in hpp_render_context:
+            print(f"CRITICAL DEBUG: 'python_logic_functions' key is MISSING before HPP render for {component.name}!")
+        else:
+            print(f"DEBUG: 'python_logic_functions' in HPP context for {component.name} is type: {type(hpp_render_context['python_logic_functions'])}")
+            if isinstance(hpp_render_context['python_logic_functions'], dict):
+                print(f"DEBUG: 'python_logic_functions' keys in HPP context for {component.name}: {list(hpp_render_context['python_logic_functions'].keys())}")
+            else:
+                print(f"DEBUG: 'python_logic_functions' in HPP context for {component.name} is NOT a dict.")
+        # --- END ADDED DEBUG CODE ---
+
+        hpp_content = self.component_hpp_template.render(**hpp_render_context)
         (component_dir / f"{component.name}.hpp").write_text(hpp_content)
         print(f"  Generated {component.name}.hpp")
 
