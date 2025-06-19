@@ -134,7 +134,7 @@ public:
     // For MVP, we'll just declare them here. Implementation in .cpp
     {% for func_name, func_decl in python_logic_functions.items() %}
     // Original Python Block: {{ func_name }}
-    {{ printer.generate_function_declaration(func_decl, class_name=component.name) }}
+    {{ printer.generate_function_declaration(func_decl) }}
     {% endfor %}
 };
 
