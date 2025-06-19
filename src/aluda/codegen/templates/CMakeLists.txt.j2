@@ -12,15 +12,6 @@ option(ALUDA_ENABLE_UNIT_TESTING "Enable building unit tests" ON)
 # Note: ProjectHelpers.cmake is not provided, so it's not included here.
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
-# Recommended C++ compiler flags for embedded systems
-add_compile_options(
-    -Wall
-    -Wextra
-    -Wpedantic
-    -Werror       # Treat all enabled warnings (Wall, Wextra, Pedantic) as errors
-#    -fno-exceptions # Disable exceptions for low-resource environments
-#    -fno-rtti       # Disable RTTI for low-resource environments
-)
 
 # Link-Time Optimization (LTO) for release builds
 if (CMAKE_BUILD_TYPE MATCHES "Release")
@@ -48,8 +39,20 @@ target_include_directories({{ component.name }} PUBLIC
     $<INSTALL_INTERFACE:include>
 )
 target_link_libraries({{ component.name }} PRIVATE AludaMessages)
+# Recommended C++ compiler flags for embedded systems
+target_compile_options(
+    {{ component.name }}
+    PRIVATE
+    -Werror=all
+    -Werror=extra
+    -Werror=pedantic
+    -Werror       # Treat all enabled warnings (Wall, Wextra, Pedantic) as errors
+    -fno-exceptions # Disable exceptions for low-resource environments
+)
+if(NOT ALUDA_ENABLE_UNIT_TESTING)
+    target_compile_options({{ component.name }} PRIVATE -no-rtti)
+endif()
 {% endfor %}
-
 # Add the tests subdirectory if unit testing is enabled
 if(ALUDA_ENABLE_UNIT_TESTING)
     # Use FetchContent to get Google Test
