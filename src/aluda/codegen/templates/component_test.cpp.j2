@@ -12,9 +12,12 @@ public:
 
     // Mock the python_logic functions that are members
     {% for func_name, func_decl in python_logic_functions.items() %}
-    MOCK_METHOD({{ printer.generate_function_declaration(func_decl, class_name=component.name) | replace(";", "") }}, (
+    {% set ret_type_str = printer.generate_code(func_decl.return_type) %}
+    {# Note: MOCK_METHOD declares a non-static member function in the mock class.
+       If the base class has a static method of the same name, the mock's non-static method will be called for instance calls. #}
+    MOCK_METHOD({{ '(' if ',' in ret_type_str else '' }}{{ ret_type_str }}{{ ')' if ',' in ret_type_str else '' }}, {{ func_name }}, (
         {%- for param in func_decl.parameters -%}
-            const {{ printer.generate_code(param.type) }}& {{ param.name }}
+            {{ printer.generate_code(param.type) }}
             {%- if not loop.last -%}, {% endif -%}
         {%- endfor -%}
     ));
@@ -28,8 +31,11 @@ public:
     // Mock event emission functions if you want to verify them
     {% for event in component.events %}
     MOCK_METHOD(void, emit_{{ event.name }}, (
-        {%- for arg in event.arguments -%}
-            const {{ "AludaMessages::" if arg.type in ["ThermostatMode"] else "" }}{{ arg.type }}& {{ arg.name }}
+        {%- for arg in event.args -%}
+            {% set type_name = 'std::string' if arg.arg_type == 'string' else arg.arg_type %}
+            {% set qualified_type_name = "AludaMessages::" + type_name if type_name == "ThermostatMode" else type_name %}
+            {# Assuming event args are passed by const reference in the actual emit_ methods as per component.hpp.j2 #}
+            const {{ qualified_type_name }}&
             {%- if not loop.last -%}, {% endif -%}
         {%- endfor -%}
     ));
