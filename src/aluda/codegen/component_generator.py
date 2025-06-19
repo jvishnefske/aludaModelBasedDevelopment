@@ -42,8 +42,10 @@ class ComponentGenerator:
         ]
         
         # Add fields for state machine parameters if they exist
-        if component.state_machine_def and component.state_machine_def.parameters:
-            for param in component.state_machine_def.parameters:
+        # Use getattr to safely access state_machine_def, as it might not exist on all components
+        sm_def = getattr(component, 'state_machine_def', None)
+        if sm_def and sm_def.parameters:
+            for param in sm_def.parameters:
                 cpp_type_name = ""
                 if param.data_type == "float":
                     cpp_type_name = "float"

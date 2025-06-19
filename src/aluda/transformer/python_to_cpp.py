@@ -371,7 +371,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
                     )
                 )
             else:
-                # Determine variable type for declaration
+                # Determine variable type for declaration based on literal type
                 var_type = CppType(name="auto") # Default to auto
                 if isinstance(init_value, InitializerList) and init_value.context_type:
                     var_type = init_value.context_type
@@ -379,7 +379,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
                     # If it's a constructor call for an AludaMessage, use that type
                     var_type = CppType(name=init_value.callee.name)
                 elif isinstance(init_value, Literal):
-                    # Attempt to infer type from literal
+                    # Infer type from literal
                     if init_value.literal_type == "int":
                         var_type = CppType(name="int32_t")
                     elif init_value.literal_type == "float":
@@ -388,6 +388,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
                         var_type = CppType(name="std::string")
                     elif init_value.literal_type == "bool":
                         var_type = CppType(name="bool")
+                    elif init_value.literal_type == "nullptr_t":
+                        var_type = CppType(name="decltype(nullptr)") # Or specific pointer type if known
                 # For other cases, 'auto' is fine.
 
                 decl = Declaration(name=var_name, type=var_type, init=init_value)
