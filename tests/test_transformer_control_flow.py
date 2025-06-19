@@ -300,7 +300,7 @@ def process_list(items: list[int]):
     # Check loop initialization: int i = 0
     assert isinstance(for_stmt.init, Declaration)
     assert for_stmt.init.name == "aluda_idx_item" # Changed to expected generated name
-    assert str(for_stmt.init.type) == "int32_t"
+    assert str(for_stmt.init.type) == "std::size_t"
     assert for_stmt.init.init.value == "0"
 
     # Check loop condition: i < items.size()
