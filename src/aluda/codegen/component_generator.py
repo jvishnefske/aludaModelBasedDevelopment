@@ -67,7 +67,7 @@ class ComponentGenerator:
     def _generate_telemetry_methods(self, component: Component) -> List[FunctionDecl]:
         """Generates FunctionDecl objects for telemetry update methods."""
         telemetry_methods = []
-        for channel in component.telemetry_channels:
+        for channel in component.telemetry:
             # Convert Python type to C++ type for the telemetry value
             cpp_type_name = ""
             if channel.data_type == "float":
@@ -192,7 +192,7 @@ class ComponentGenerator:
 
         # Generate telemetry method definitions
         telemetry_method_defs = []
-        for channel in component.telemetry_channels:
+        for channel in component.telemetry:
             cpp_type_name = ""
             if channel.data_type == "float": cpp_type_name = "float"
             elif channel.data_type == "int": cpp_type_name = "int32_t"
