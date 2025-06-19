@@ -760,7 +760,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
                     return None
 
                 init_decl = Declaration(
-                    name=loop_var, type=CppType(name="int32_t"), init=start
+                    name=loop_var, type=CppType(name="std::size_t"), init=start
                 )
                 condition = BinaryOp(
                     op=BinaryOpKind.LESS_THAN, left=Identifier(name=loop_var), right=end
@@ -796,7 +796,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
             
             index_var = f"aluda_idx_{item_name}"
             
-            init_decl = Declaration(name=index_var, type=CppType(name="int32_t"), init=Literal(value="0", literal_type="int"))
+            init_decl = Declaration(name=index_var, type=CppType(name="std::size_t"), init=Literal(value="0", literal_type="int"))
             condition = BinaryOp(op=BinaryOpKind.LESS_THAN, left=Identifier(name=index_var), right=CallExpr(callee=MemberExpr(object=Identifier(name=list_name), member="size", is_arrow=False), arguments=[])) # Corrected to CallExpr for size()
             increment = UnaryOp(op=UnaryOpKind.POST_INCREMENT, operand=Identifier(name=index_var), is_postfix=True)
 
