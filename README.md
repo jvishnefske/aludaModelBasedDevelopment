@@ -4,6 +4,10 @@
 
 ---
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![Poetry](https://img.shields.io/badge/poetry-1.2+-blue.svg)](https://python-poetry.org/)
+
 ## 🚀 Introduction
 
 Aluda is an ambitious Model-Based Development (MBD) environment designed to streamline the creation of high-assurance robotics and control software. With Aluda, engineers define their system components and behavioral logic (including complex math models and state machines) in Python, leveraging Python's ease of use for rapid prototyping and simulation. Once Python models are verified, Aluda automates the translation of these models into highly optimized, testable C++ code suitable for embedded systems, with future plans for Rust.
@@ -109,14 +113,14 @@ By adopting this comprehensive approach, Aluda aims to be a cutting-edge MBD env
 *   `git` (for cloning and submodules)
 *   A C++ compiler (e.g., g++ or clang++) supporting C++17.
 
-### 1. Clone the Repository
+### 1. Clone the Repository ⬇️
 
 ```bash
 git clone https://github.com/jvishnefske/aluda.git # Replace with your actual repo
 cd aluda
 ```
 
-### 2. Initialize Google Test Submodule
+### 2. Initialize Google Test Submodule ⚙️
 
 Aluda's C++ test generation relies on Google Test, which is included as a git submodule.
 
@@ -124,14 +128,14 @@ Aluda's C++ test generation relies on Google Test, which is included as a git su
 git submodule update --init --recursive
 ```
 
-### 3. Install Python Dependencies with Poetry
+### 3. Install Python Dependencies with Poetry 🐍
 
 ```bash
 poetry install
 ```
 This command will create a virtual environment (if one doesn't exist) and install all project dependencies as specified in `pyproject.toml`.
 
-### 4. Activate the Poetry Shell (Optional but Recommended)
+### 4. Activate the Poetry Shell (Optional but Recommended) 🐚
 
 To work within the project's virtual environment, you can activate a Poetry shell:
 
@@ -144,7 +148,7 @@ If you don't activate the shell, you'll need to prefix Python commands with `poe
 
 Aluda provides a command-line interface (CLI) with subcommands for different operations.
 
-### 1. Generate C++ Code
+### 1. Generate C++ Code 🛠️
 
 Use the `generate` subcommand to create the C++ project from your system model:
 
@@ -165,7 +169,7 @@ This command will:
 
 The generated code will be located in the `generated_code/` directory at the project root (or your specified `--output-dir`).
 
-### 2. Run the API Server
+### 2. Run the API Server 🌐
 
 Use the `api-server` subcommand to start the FastAPI application:
 
@@ -180,7 +184,7 @@ poetry run python -m aluda api-server --host 0.0.0.0 --port 8000
 
 Once the server is running, you can access its documentation at `http://<host_address>:<port_number>/docs` (e.g., `http://127.0.0.1:8000/docs`).
 
-### 3. Build and Test the Generated C++ Project
+### 3. Build and Test the Generated C++ Project 🏗️🧪
 
 After generating the C++ code, navigate to the generated code directory and use CMake to build and run tests:
 
@@ -191,7 +195,7 @@ cmake --build build -j$(nproc) # Build using all available processor cores
 ctest --test-dir build --output-on-failure # Run generated C++ unit tests
 ```
 
-### 4. Run Aluda's Own Python Tests
+### 4. Run Aluda's Own Python Tests ✅
 
 To ensure Aluda's own functionality (parser, transformer, code generator) is working correctly:
 
