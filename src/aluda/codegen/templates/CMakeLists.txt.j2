@@ -64,7 +64,25 @@ if(ALUDA_ENABLE_UNIT_TESTING)
     FetchContent_GetProperties(googletest)
     if(NOT googletest_POPULATED)
         FetchContent_Populate(googletest)
+        # This add_subdirectory call makes gtest targets available
         add_subdirectory(${googletest_SOURCE_DIR} ${googletest_BINARY_DIR})
+    endif()
+
+    # Suppress -Werror for Google Test targets to avoid build issues with specific warnings
+    # like -Werror=maybe-uninitialized in gtest-death-test.cc with GCC 10+ and gtest 1.10.0.
+    # The if(TARGET ...) checks are good practice.
+    if(TARGET gtest)
+        target_compile_options(gtest PRIVATE "-Wno-error")
+    endif()
+    if(TARGET gtest_main)
+        target_compile_options(gtest_main PRIVATE "-Wno-error")
+    endif()
+    # Google Test 1.10.0 typically builds gmock targets as well.
+    if(TARGET gmock)
+        target_compile_options(gmock PRIVATE "-Wno-error")
+    endif()
+    if(TARGET gmock_main)
+        target_compile_options(gmock_main PRIVATE "-Wno-error")
     endif()
 
     add_subdirectory(tests)
