@@ -27,6 +27,7 @@ from aluda.transformer.cpp_ast_pydantic import (
     Stmt,
     DeclStmt,
     UnaryOpKind, # Import UnaryOpKind
+    BinaryOpKind, # Import BinaryOpKind
 )
 from typing import Union, List, Optional
 
@@ -131,8 +132,7 @@ class CppPrinter:
         """
         params = ", ".join(self._visit(p) for p in node.parameters)
         
-        # For definitions, only qualify with class_name, do NOT add 'static' keyword here.
-        # The 'static' keyword is only for declarations in the header.
+        # For definitions, qualify with class_name if provided.
         func_name_full = f"{class_name}::{node.name}" if class_name else node.name
 
         func_sig = f"{self._visit(node.return_type)} {func_name_full}({params})"
@@ -149,14 +149,22 @@ class CppPrinter:
         """
         Generates only the declaration of a FunctionDecl node.
         Optionally prefixes the function name with a class_name for member functions.
+        
+        FIX: Do not add class_name qualification for declarations *inside* a class.
+             The `class_name` parameter here indicates that the declaration is for a member
+             function, and thus the qualification is not needed in the header.
         """
         params = ", ".join(self._visit(p) for p in node.parameters)
-        func_name_full = f"{class_name}::{node.name}" if class_name else node.name
-        # Add 'static' keyword only if node.is_static is true
+        
+        # If class_name is provided, it means this is a member function declaration
+        # within the class scope, so no qualification is needed.
+        # Otherwise, it's a global function, so just use node.name.
+        # The `is_static` flag is handled by the `static_keyword`.
+        func_name_to_declare = node.name 
+
         static_keyword = "static " if node.is_static else ""
-        # Add 'inline' keyword only if node.is_inline is true
         inline_keyword = "inline " if node.is_inline else ""
-        func_sig = f"{static_keyword}{inline_keyword}{self._visit(node.return_type)} {func_name_full}({params})"
+        func_sig = f"{static_keyword}{inline_keyword}{self._visit(node.return_type)} {func_name_to_declare}({params})"
         if node.is_const:
             func_sig += " const"
         return func_sig + ";"
@@ -177,7 +185,9 @@ class CppPrinter:
         
         # Methods (if any, though for messages, they are global serialize/deserialize)
         for method in node.methods:
-            output.append(f"    {self.generate_function_declaration(method, class_name=node.name)}")
+            # When generating methods inside a struct/class, we use generate_function_declaration
+            # without passing class_name, as the qualification is not needed here.
+            output.append(f"    {self.generate_function_declaration(method)}")
 
         output.append("};")
         return "\n".join(output)
@@ -185,7 +195,18 @@ class CppPrinter:
     def visit_Declaration(self, node: Declaration) -> str:
         decl_str = f"{self._visit(node.type)} {node.name}"
         if node.init:
-            decl_str += f" = {self._visit(node.init)}"
+            # Special handling for empty initializer lists with 'auto'
+            # This is a heuristic to work around limitations in the Python-to-CPP AST transformer
+            # which might not provide a specific type for empty lists.
+            # The python_to_cpp.py now provides context_type for empty lists,
+            # so this specific 'auto' check might become less critical, but keeping it
+            # for robustness if 'auto' still appears with empty lists.
+            if isinstance(node.init, InitializerList) and not node.init.elements and node.type.name == "auto":
+                # If the type is 'auto' and init is an empty InitializerList,
+                # assume std::vector<float> as a default.
+                decl_str += f" = std::vector<float>{{}}"
+            else:
+                decl_str += f" = {self._visit(node.init)}"
         return decl_str
 
     def visit_Parameter(self, node: Parameter) -> str:
@@ -221,11 +242,27 @@ class CppPrinter:
         return if_str
 
     def visit_ForStmt(self, node: ForStmt) -> str:
-        init_str = self._visit(node.init) if node.init else ""
-        condition_str = self._visit(node.condition) if node.condition else ""
-        increment_str = self._visit(node.increment) if node.increment else ""
+        """
+        Visits a ForStmt node. Handles both traditional for loops and range-based for loops.
+        """
         body_str = self._visit(node.body)
-        return f"for ({init_str}; {condition_str}; {increment_str}) {body_str}"
+        
+        # Check if it's a range-based for loop (condition and increment are None)
+        if node.condition is None and node.increment is None and node.init:
+            # The 'init' for a range-based for loop is a Declaration representing the range variable
+            # e.g., Declaration(name="pair", type=CppType(name="const auto", is_reference=True), init=dict_obj)
+            range_var_decl = node.init
+            range_var_type = self._visit(range_var_decl.type) # e.g., "const auto&"
+            range_var_name = range_var_decl.name # e.g., "pair"
+            collection_expr = self._visit(range_var_decl.init) # e.g., "my_dict"
+            
+            return f"for ({range_var_type} {range_var_name} : {collection_expr}) {body_str}"
+        else:
+            # Traditional for loop
+            init_str = self._visit(node.init) if node.init else ""
+            condition_str = self._visit(node.condition) if node.condition else ""
+            increment_str = self._visit(node.increment) if node.increment else ""
+            return f"for ({init_str}; {condition_str}; {increment_str}) {body_str}"
 
     def visit_WhileStmt(self, node: WhileStmt) -> str:
         cond_str = self._visit(node.condition)
@@ -259,6 +296,23 @@ class CppPrinter:
     def visit_BinaryOp(self, node: BinaryOp) -> str:
         left_str = self._visit(node.left)
         right_str = self._visit(node.right)
+        
+        # Heuristic for signed/unsigned comparison warnings
+        # This is a workaround for the transformer not generating size_t for loop indices.
+        # A proper fix requires modifying src/aluda/transformer/python_to_cpp.py
+        if node.op in [BinaryOpKind.LT, BinaryOpKind.LE, BinaryOpKind.GT, BinaryOpKind.GE]:
+            # Check if one side is a .size() call and the other is an int32_t
+            is_left_size = isinstance(node.left, CallExpr) and isinstance(node.left.callee, MemberExpr) and node.left.callee.member == "size"
+            is_right_size = isinstance(node.right, CallExpr) and isinstance(node.right.callee, MemberExpr) and node.right.callee.member == "size"
+            
+            # This check is simplified and might not cover all cases, but targets the common loop pattern.
+            # It assumes the int32_t is on the left.
+            # We'll cast the size() result to int32_t for comparison.
+            if is_right_size and "int32_t" in left_str: # Crude check for int32_t
+                right_str = f"static_cast<int32_t>({right_str})"
+            elif is_left_size and "int32_t" in right_str: # Crude check for int32_t
+                left_str = f"static_cast<int32_t>({left_str})"
+
         return f"({left_str} {node.op.value} {right_str})"
 
     def visit_UnaryOp(self, node: UnaryOp) -> str:
@@ -276,7 +330,7 @@ class CppPrinter:
         # Special handling for array-like access (e.g., `items.at(i)`)
         # The transformer now generates `member="at(index)"` for list access
         if node.is_array_access:
-            return f"{obj_str}[{node.index.name}]"
+            return f"{obj_str}[{self._visit(node.index)}]" # Use _visit for index expression
         elif node.member.startswith('at(') and node.member.endswith(')'):
             return f"{obj_str}.{node.member}" # Prints as `obj.at(index)`
         elif node.member.startswith('[') and node.member.endswith(']'): # For direct array access
@@ -286,11 +340,14 @@ class CppPrinter:
 
     def visit_InitializerList(self, node: InitializerList) -> str:
         elements_str = ", ".join(self._visit(elem) for elem in node.elements)
+        # If context_type is provided, it means the type is explicitly known (e.g., std::vector<int>{...})
         if node.context_type:
             return f"{str(node.context_type)}{{{elements_str}}}"
+        # If no context_type, just print the brace-enclosed list.
+        # The calling context (e.g., visit_Declaration) might add the type.
         return f"{{{elements_str}}}"
 
-    def generate_code(self, node: Union[TranslationUnit, FunctionDecl, CompoundStmt, Stmt, Expr], class_name: Optional[str] = None) -> str:
+    def generate_code(self, node: Union[TranslationUnit, FunctionDecl, CompoundStmt, Stmt, Expr, StructDecl], class_name: Optional[str] = None) -> str:
         """
         Generates C++ code for a given AST node.
         Resets the internal buffer for each call to allow generating code snippets.

@@ -332,9 +332,8 @@ class PythonToCppTransformer(ast.NodeVisitor):
         elif len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             var_name = node.targets[0].id
             init_value = self.visit(node.value)
-            if init_value is None:
-                print(f"Warning: Initializer for '{var_name}' is None. Generating default.")
-                init_value = Literal(value="{}", literal_type="raw_expr")
+            # Removed the `if init_value is None` block here, as visit_List will handle empty lists
+            # and other visitors should return valid AST nodes or None if truly unhandled.
 
             if (
                 isinstance(node.value, ast.BinOp)
@@ -372,11 +371,25 @@ class PythonToCppTransformer(ast.NodeVisitor):
                     )
                 )
             else:
+                # Determine variable type for declaration
+                var_type = CppType(name="auto") # Default to auto
                 if isinstance(init_value, InitializerList) and init_value.context_type:
                     var_type = init_value.context_type
-                else:
-                    var_type = CppType(name="auto")
-                
+                elif isinstance(init_value, CallExpr) and isinstance(init_value.callee, Identifier) and init_value.callee.name.startswith("AludaMessages::"):
+                    # If it's a constructor call for an AludaMessage, use that type
+                    var_type = CppType(name=init_value.callee.name)
+                elif isinstance(init_value, Literal):
+                    # Attempt to infer type from literal
+                    if init_value.literal_type == "int":
+                        var_type = CppType(name="int32_t")
+                    elif init_value.literal_type == "float":
+                        var_type = CppType(name="float")
+                    elif init_value.literal_type == "str":
+                        var_type = CppType(name="std::string")
+                    elif init_value.literal_type == "bool":
+                        var_type = CppType(name="bool")
+                # For other cases, 'auto' is fine.
+
                 decl = Declaration(name=var_name, type=var_type, init=init_value)
                 self._current_scope_vars.add(var_name)
                 return DeclStmt(decl=decl)
@@ -775,6 +788,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
             and isinstance(node.target, ast.Name)
             and node.iter.id in self._current_scope_vars
         ):
+            # This is for `for item in list_name:`
             list_name = node.iter.id
             item_name = node.target.id
             
@@ -806,6 +820,76 @@ class PythonToCppTransformer(ast.NodeVisitor):
             body = CompoundStmt(body=loop_body_stmts)
 
             return ForStmt(init=init_decl, condition=condition, increment=increment, body=body)
+        
+        # NEW: Handle for loop over dictionary items (e.g., for key, value in my_dict.items():)
+        elif (
+            isinstance(node.iter, ast.Call)
+            and isinstance(node.iter.func, ast.Attribute)
+            and node.iter.func.attr == "items"
+        ):
+            dict_obj = self.visit(node.iter.func.value) # Visit the dictionary object (e.g., CUSTOM_STATIC_SM_TRANSITIONS)
+            
+            if not isinstance(node.target, ast.Tuple) or len(node.target.elts) != 2:
+                print(f"Warning: Unsupported dictionary iteration target. Expected (key, value) tuple. Skipping.")
+                return None
+            
+            key_var_name = node.target.elts[0].id
+            value_var_name = node.target.elts[1].id
+
+            # C++ range-based for loop for map iteration
+            # for (const auto& pair : dict_obj) {
+            #   auto key = pair.first;
+            #   auto value = pair.second;
+            #   ... body ...
+            # }
+            
+            loop_body_stmts = []
+            
+            # Add key and value declarations inside the loop body
+            # These variables are local to the loop iteration
+            key_decl = Declaration(
+                name=key_var_name,
+                type=CppType(name="auto"), # Let C++ deduce type
+                init=MemberExpr(object=Identifier(name="pair"), member="first", is_arrow=False)
+            )
+            value_decl = Declaration(
+                name=value_var_name,
+                type=CppType(name="auto"), # Let C++ deduce type
+                init=MemberExpr(object=Identifier(name="pair"), member="second", is_arrow=False)
+            )
+            loop_body_stmts.append(DeclStmt(decl=key_decl))
+            loop_body_stmts.append(DeclStmt(decl=value_decl))
+
+            self._current_scope_vars.add(key_var_name)
+            self._current_scope_vars.add(value_var_name)
+
+            for stmt in node.body:
+                cpp_stmt = self.visit(stmt)
+                if isinstance(cpp_stmt, list):
+                    loop_body_stmts.extend(cpp_stmt)
+                elif cpp_stmt:
+                    loop_body_stmts.append(cpp_stmt)
+            
+            self._current_scope_vars.remove(key_var_name)
+            self._current_scope_vars.remove(value_var_name)
+
+            body = CompoundStmt(body=loop_body_stmts)
+
+            # Create a dummy Declaration for the range-based for loop's iteration variable
+            # The CppPrinter will handle the "for (const auto& pair : dict_obj)" syntax
+            # by looking at the 'init' field of the ForStmt.
+            range_decl = Declaration(
+                name="pair", # The name of the range-based loop variable
+                type=CppType(name="const auto", is_reference=True), # const auto&
+                init=dict_obj # The collection being iterated
+            )
+
+            return ForStmt(
+                init=range_decl, # Use the range_decl for range-based for loop
+                condition=None, # Not used for range-based for
+                increment=None, # Not used for range-based for
+                body=body
+            )
 
         return None
 
@@ -855,7 +939,9 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 elif elements[0].literal_type == "bool":
                     first_elem_type = CppType(name="bool")
             elif isinstance(elements[0], Identifier):
-                pass # Cannot infer type from identifier without more context
+                # If the first element is an identifier, we can't easily infer its type here.
+                # It will default to 'auto' or be inferred from assignment context.
+                pass 
             elif isinstance(elements[0], CallExpr) and isinstance(elements[0].callee, Identifier) and elements[0].callee.name.startswith("AludaMessages::"):
                 first_elem_type = CppType(name=elements[0].callee.name)
             elif isinstance(elements[0], MemberExpr) and elements[0].is_array_access:
@@ -864,8 +950,10 @@ class PythonToCppTransformer(ast.NodeVisitor):
 
             if first_elem_type:
                 context_type = CppType(name="std::vector", template_args=[first_elem_type])
-        elif node.ctx == ast.Load():
-            pass # Empty list, type will be auto or inferred from assignment
+        else: # If the list is empty
+            # Heuristic: For empty lists, assume std::vector<float> as a common default
+            # This helps with cases like `auto result = [];` becoming `std::vector<float> result = {};`
+            context_type = CppType(name="std::vector", template_args=[CppType(name="float")])
 
         return InitializerList(elements=elements, context_type=context_type)
 
@@ -876,9 +964,32 @@ class PythonToCppTransformer(ast.NodeVisitor):
             key_expr = self.visit(key)
             value_expr = self.visit(value)
             if key_expr and value_expr:
+                # For std::map, elements are std::pair or std::tuple
+                # Represent as InitializerList of two elements for std::pair construction
                 elements.append(InitializerList(elements=[key_expr, value_expr]))
 
-        return InitializerList(elements=elements)
+        # For dictionaries, assume std::map<std::string, std::string> as a common default
+        # This is a heuristic and might need refinement based on actual usage.
+        key_type = CppType(name="std::string")
+        value_type = CppType(name="std::string")
+        if elements:
+            # Try to infer types from the first element if available
+            if isinstance(elements[0], InitializerList) and len(elements[0].elements) == 2:
+                first_key = elements[0].elements[0]
+                first_value = elements[0].elements[1]
+                if isinstance(first_key, Literal):
+                    if first_key.literal_type == "int": key_type = CppType(name="int32_t")
+                    elif first_key.literal_type == "float": key_type = CppType(name="float")
+                    elif first_key.literal_type == "str": key_type = CppType(name="std::string")
+                if isinstance(first_value, Literal):
+                    if first_value.literal_type == "int": value_type = CppType(name="int32_t")
+                    elif first_value.literal_type == "float": value_type = CppType(name="float")
+                    elif first_value.literal_type == "str": value_type = CppType(name="std::string")
+                # Add more type inference logic if needed for other literal types or identifiers
+
+        context_type = CppType(name="std::map", template_args=[key_type, value_type])
+
+        return InitializerList(elements=elements, context_type=context_type)
 
 
 def python_code_to_cpp_ast(python_code: str) -> TranslationUnit:
