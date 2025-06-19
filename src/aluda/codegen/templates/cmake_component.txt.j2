@@ -6,15 +6,19 @@ cmake_minimum_required(VERSION 3.19)
 # Assume a variable points to the root Aluda folder for shared libraries
 # AludaRuntime is typically a parent library, so it's linked later in the main CMake
 # and its includes are passed to targets.
-set(ALUDA_MESSAGES_DIR "${CMAKE_SOURCE_DIR}/AludaMessages") # Path to generated messages
+# ALUDA_MESSAGES_DIR is now relative to the component's directory
+set(ALUDA_MESSAGES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../AludaMessages")
 
 
 # Define source files for the component
 set(COMP_SRCS
     {{ component.name }}.cpp
+{# Removed: Python logic blocks are now part of component.cpp #}
+{#
 {% for block_name, ast_info in transformed_python_logic.items() %}
     CppGenerated/{{ component.name }}/{{ block_name }}.cpp
 {% endfor %}
+#}
 )
 
 # Add component as a static library
@@ -24,7 +28,8 @@ add_library({{ component.name }} STATIC ${COMP_SRCS})
 target_include_directories({{ component.name }} PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}> # Where .hpp is located
     $<INSTALL_INTERFACE:include> # If installed system-wide (future)
-    ${CMAKE_CURRENT_SOURCE_DIR}/CppGenerated/{{ component.name }} # For generated C++ python_logic headers
+    {# Removed: CppGenerated directory no longer needed for includes #}
+    {# ${CMAKE_CURRENT_SOURCE_DIR}/CppGenerated/{{ component.name }} # For generated C++ python_logic headers #}
     ${ALUDA_MESSAGES_DIR} # For generated AludaMessages headers
 )
 
@@ -54,7 +59,7 @@ if(BUILD_TESTING) # Standard CMake variable for building tests
     )
 
     # Add specific C++ standard for Test (if different)
-    target_compile_features({{ component.name }}Test PRIVATE cxx_std_17) # For structured bindings, etc.
+    target_compile_features({{ component.name }}Test PRIVATE cxx_std_20) # Changed from cxx_std_17 to cxx_std_20
 
     # Discover tests for CTest
     include(GoogleTest)

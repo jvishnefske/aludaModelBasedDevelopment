@@ -1,29 +1,19 @@
-#ifndef {{ component.name | upper }}_HPP
-#define {{ component.name | upper }}_HPP
+{# src/aluda/codegen/templates/component.hpp.j2 #}
 
-{% if component.namespace %}
-namespace {{ component.namespace }} {
-{% endif %}
+#pragma once
 
-// Standard Library Includes (adjust based on component's needs and Aluda types)
-#include <cstdint> // For fixed-width integers (int32_t etc.)
-#include <string>    // For std::string
-#include <vector>    // For std::vector
-#include <functional> // For std::function (channel callbacks)
-#include <tuple>      // For std::tuple (for RK45 solver return type)
+#include <string>
+#include <vector>
+#include <memory> // For std::unique_ptr if needed
+#include <functional> // For std::function for channels
+#include <iostream> // For std::cout in MVP logging
+#include <map> // For state machine context and transitions
+#include <tuple> // For std::tuple in RK45 solver return type
 
-// Aluda Message and Serialization Includes
-#include <AludaMessages/AludaSerialization.hpp> // Base serialization utilities
-{% for msg in all_message_types %}
-#include <AludaMessages/{{ msg }}.hpp>
-{% endfor %}
+#include "AludaMessages.hpp" // For generated messages
+#include "AludaSerialization.hpp" // For serialization utilities
 
-// Include generated C++ for python_logic blocks (forward declaration if functions are internal)
-// For simplicity, these are assumed to be static functions or free functions for now
-// and will be defined in their respective .cpp and included.
-{% for block_name in component.python_logic.keys() %}
-#include <CppGenerated/{{ component.name }}/{{ block_name }}.hpp>
-{% endfor %}
+namespace {{ component.name }} {
 
 // Component Base Class (a simple stub for now, for common interface/name)
 class AludaComponentBase {
@@ -45,57 +35,8 @@ public:
     // --- Initialization ---
     void init();
 
-    // --- Internal State (for Telemetry) ---
-{% for tlm in component.telemetry %}
-    // {{ tlm.description | default('No description.') }}
-    {{ "AludaMessages::" if tlm.data_type in all_message_types and tlm.data_type not in ["bool", "int", "float", "double", "string", "std::string"] else "" }}{{ tlm.data_type }} m_{{ tlm.name }};
-{% endfor %}
-
-    // --- Commands ---
-    // Example: void handle_setMode_cmd(const AludaMessages::ThermostatControlCmd& cmd);
-{% for cmd in component.commands %}
-    // {{ cmd.description | default('No description.') }}
-    void {{ cmd.name }}_cmdHandler(
-        {%- for arg in cmd.args -%}
-            const {{ "AludaMessages::" if arg.arg_type in all_message_types and arg.arg_type not in ["bool", "int", "float", "double", "string", "std::string"] else "" }}{{ arg.arg_type }}& {{ arg.name }}
-            {%- if not loop.last -%}, {% endif -%}
-        {%- endfor -%}
-    );
-{% endfor %}
-
-    // --- Events (emitters) ---
-    // Example: void emit_StateChanged(const std::string& oldState, const std::string& newState);
-{% for event in component.events %}
-    // {{ event.description | default('No description.') }}
-    void emit_{{ event.name }}(
-        {%- for arg in event.args -%}
-            const {{ "AludaMessages::" if arg.arg_type in all_message_types and arg.arg_type not in ["bool", "int", "float", "double", "string", "std::string"] else "" }}{{ arg.arg_type }}& {{ arg.name }}
-            {%- if not loop.last -%}, {% endif -%}
-        {%- endfor -%}
-    );
-{% endfor %}
-
-    // --- Channels ---
-    // Input channels (handled by virtual methods or std::function set via Topology)
-{% for channel in component.channels if channel.direction == "input" %}
-    // Input Channel: {{ channel.name }} ({{ channel.message_type }}): {{ channel.description | default('No description.') }}
-    // This method is called when a new message arrives on this channel.
-    virtual void {{ channel.name }}_recv(const AludaMessages::{{ channel.message_type }}& msg);
-{% endfor %}
-
-    // Output channels (using std::function for flexible connection)
-{% for channel in component.channels if channel.direction == "output" %}
-    // Output Channel: {{ channel.name }} ({{ channel.message_type }}): {{ channel.description | default('No description.') }}
-    using {{ channel.name | title }}SendFn = std::function<void(const AludaMessages::{{ channel.message_type }}&)>;
-    void connect_{{ channel.name }}({{ channel.name | title }}SendFn fn); // Set the function to call on connection
-    void {{ channel.name }}_send(const AludaMessages::{{ channel.message_type }}& msg); // Internal send method
-private:
-    {{ channel.name | title }}SendFn m_{{ channel.name }}SendFn; // Holds the connected function
-public:
-{% endfor %}
-
-    // --- State Machine ---
-{% if component.state_machine %}
+    // --- Internal State (for Telemetry and State Machine Context) ---
+    {% if component.state_machine %}
     // Context for the internal state machine.
     struct StateMachineContext {
         std::string current_state_name; // Should be initialized to initial_state
@@ -112,59 +53,89 @@ public:
         {}
     };
     StateMachineContext m_sm_context;
-
-    // --- State Machine Dispatcher ---
-    // Dispatches external events (e.g., from sensor input channel, commands) to the SM.
-    void dispatchStateMachineEvent(const std::string& event_name);
-
-private:
-   // Internal method to execute state transitions, auto-generated based on StateMachineDef
-   std::string executeStateMachineTransition(const std::string& current_state, const std::string& event_name);
-
-public:
-   // --- python_logic functions (now C++ methods/functions) ---
-   // These are declared here, and their implementation is generated into the .cpp file.
-   // They operate on context provided through parameters, reflecting Python's function-based nature.
-{% for block_name, func_decl in python_logic_functions.items() if func_decl.body is not none %}
-    {% if func_decl.name == block_name %} // Assuming block_name is the function name
-    // Original Python Block: {{ block_name }}
-    {{ func_decl.return_type }} {{ func_decl.name }}(
-        {%- for param in func_decl.parameters -%}
-            const {{ param.type }}& {{ param.name }}
-            {%- if not loop.last -%}, {% endif -%}
-        {%- endfor -%}
-    );
-        {% else %} // For helper functions that are part of the same block
-    // Helper function from Python Block: {{ block_name }}
-    {{ func_decl.return_type }} {{ func_decl.name }}(
-        {%- for param in func_decl.parameters -%}
-            const {{ param.type }}& {{ param.name }}
-            {%- if not loop.last -%}, {% endif -%}
-        {%- endfor -%}
-    );
     {% endif %}
-{% endfor %}
 
-
-{% endif %} // if component.state_machine
-
-private:
-    // --- Internal Helpers for Telemetry Updates ---
-    // These abstract the actual telemetry output mechanism.
-{% for tlm in component.telemetry %}
-    void updateTelemetry_{{ tlm.name }}(const {{ "AludaMessages::" if tlm.data_type in all_message_types and tlm.data_type not in ["bool", "int", "float", "double", "string", "std::string"] else "" }}{{ tlm.data_type }}& value);
-{% endfor %}
-
-    // For RK45Solver, add a simple flag to ensure configuration is received before processing state_time_in
+    {# Reordered for -Wreorder fix: m_config_received and m_rk45_config before m_send_... #}
     {% if component.name == "RK45Solver" %}
     bool m_config_received;
     AludaMessages::RK45Config m_rk45_config; // Store received config
     {% endif %}
 
+    {% for telemetry in component.telemetry %}
+    // Telemetry channel: {{ telemetry.name }}
+    // Assuming telemetry values are stored as member variables
+    {% if telemetry.data_type == "float" %} {# Changed from type to data_type #}
+    float m_{{ telemetry.name }};
+    {% elif telemetry.data_type == "int32_t" %} {# Changed from type to data_type #}
+    int32_t m_{{ telemetry.name }};
+    {% elif telemetry.data_type == "bool" %} {# Changed from type to data_type #}
+    bool m_{{ telemetry.name }};
+    {% elif telemetry.data_type == "string" or telemetry.data_type == "std::string" %} {# Changed from type to data_type #}
+    std::string m_{{ telemetry.name }};
+    {% else %}
+    // Assuming it's a custom message type from AludaMessages
+    AludaMessages::{{ telemetry.data_type }} m_{{ telemetry.name }}; {# Changed from type to data_type #}
+    {% endif %}
+    {% endfor %}
+
+    // --- Channels (Input/Output) ---
+    // Input channels (typically callbacks or virtual functions)
+    // Output channels (typically std::function or direct calls)
+    {% for channel in component.channels %}
+        {% if channel.direction == "input" %}
+    // Input Channel: {{ channel.name }} (Type: {{ channel.message_type }})
+    // This would typically be a method that processes incoming messages
+    void handle_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg);
+        {% elif channel.direction == "output" %}
+    // Output Channel: {{ channel.name }} (Type: {{ channel.message_type }})
+    // This would be a function pointer or std::function to send messages
+    using {{ channel.name | title }}SendFn = std::function<void(const AludaMessages::{{ channel.message_type }}&)>;
+    void connect_{{ channel.name }}({{ channel.name | title }}SendFn fn); // Set the function to call on connection
+    void send_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg); // Internal send method
+private:
+    {{ channel.name | title }}SendFn m_send_{{ channel.name }}; // Holds the connected function
+public:
+        {% endif %}
+    {% endfor %}
+
+    // --- Commands ---
+    {% for command in component.commands %}
+    // Command: {{ command.name }} (Args: {{ command.args | map(attribute='name') | join(', ') }})
+    // This would be a public method to handle incoming commands
+    void {{ command.name }}({% for arg in command.args %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.arg_type in ["ThermostatMode", "ThermostatControlCmd"] else "" }}{{ arg.arg_type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}); {# Changed arg.type to arg.arg_type #}
+    {% endfor %}
+
+    // --- Events ---
+    {% for event in component.events %}
+    // Event: {{ event.name }} (Args: {{ event.args | map(attribute='name') | join(', ') }})
+    // This would be a method to emit an event
+    void emit_{{ event.name }}({% for arg in event.args %}{% set type_name = 'std::string' if arg.arg_type == 'string' else arg.arg_type %}{% set qualified_type_name = "AludaMessages::" + type_name if type_name == "ThermostatMode" else type_name %}{% if arg.pass_by == "value" %}{{ qualified_type_name }} {{ arg.name }}{% else %}const {{ qualified_type_name }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %});
+    {% endfor %}
+
+    // --- Telemetry Update Methods ---
+    {% for telemetry in component.telemetry %}
+    // Update Telemetry: {{ telemetry.name }}
+    void updateTelemetry_{{ telemetry.name }}({% if telemetry.data_type == "float" %}float value{% elif telemetry.data_type == "int32_t" %}int32_t value{% elif telemetry.data_type == "bool" %}bool value{% elif telemetry.data_type == "string" or telemetry.data_type == "std::string" %}const std::string& value{% else %}const AludaMessages::{{ telemetry.data_type }}& value{% endif %}); {# Changed type to data_type #}
+    {% endfor %}
+
+    // --- State Machine Dispatcher (if applicable) ---
+    {% if component.state_machine %}
+    void dispatchStateMachineEvent(const std::string& event_name);
+private:
+    // Internal method to execute state transitions, auto-generated based on StateMachineDef
+    std::string executeStateMachineTransition(const std::string& current_state, const std::string& event_name);
+    void enterState(const std::string& state_name);
+    void exitState(const std::string& state_name);
+public:
+    {% endif %}
+
+    // --- Python Logic Methods (Transpiled) ---
+    // These methods are generated from python_logic blocks
+    // For MVP, we'll just declare them here. Implementation in .cpp
+    {% for func_name, func_decl in python_logic_functions.items() %}
+    // Original Python Block: {{ func_name }}
+    {{ printer.generate_function_declaration(func_decl) }}
+    {% endfor %}
 };
 
-{% if component.namespace %}
-} // namespace {{ component.namespace }}
-{% endif %}
-
-#endif // {{ component.name | upper }}_HPP
+} // namespace {{ component.name }}

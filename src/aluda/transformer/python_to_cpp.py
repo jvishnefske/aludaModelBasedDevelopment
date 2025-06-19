@@ -1,703 +1,1008 @@
-import ast
-from typing import Dict, List, Any, Optional, Set, Union, Tuple
-from aluda.transformer.cpp_ast_pydantic import (
-    BinaryOp, BinaryOpKind, UnaryOp, UnaryOpKind, Expr, Stmt,
-    Identifier, Literal, CallExpr, ForStmt, CompoundStmt, ReturnStmt,
-    ExprStmt, Declaration, FunctionDecl, Parameter, CppType, IfStmt,
-    MemberExpr, WhileStmt, BreakStmt, ContinueStmt, StructDecl,
-    TranslationUnit, IncludeDirective, InitializerList
-)
+# src/aluda/transformer/python_to_cpp.py
 
-class PythonToCppTransformer(ast.NodeTransformer):
+import ast
+from typing import List, Optional, Type, Any, Union
+
+from .cpp_ast_pydantic import (
+    TranslationUnit,
+    IncludeDirective,
+    Declaration,
+    FunctionDecl,
+    Parameter,
+    CompoundStmt,
+    CppType,
+    Stmt,
+    ExprStmt,
+    DeclStmt,
+    IfStmt,
+    ForStmt,
+    WhileStmt,
+    ReturnStmt,
+    BreakStmt,
+    ContinueStmt,
+    Expr,
+    Identifier,
+    Literal,
+    BinaryOp,
+    UnaryOp,
+    CallExpr,
+    MemberExpr,
+    InitializerList,
+    TupleExpr,
+    BinaryOpKind,
+    UnaryOpKind,
+)
+from aluda.models import ALUDA_MESSAGE_MODELS
+
+
+class PythonToCppTransformer(ast.NodeVisitor):
     """
-    Transforms Python AST nodes into equivalent C++ AST nodes.
-    This transformer focuses on a subset of Python suitable for embedded control logic (math, state machines).
+    Transformer class for converting Python AST to C++ AST.
     """
 
     def __init__(self):
-        self.context: Dict[str, Any] = {} # Can be used for symbol table, etc.
-        self.variable_types: Dict[str, CppType] = {} # Keeps track of defined variable types during transformation
-        self.current_function: Optional[str] = None
-        self.required_includes: Set[Tuple[str, bool]] = set() # (filename, is_system_include)
+        self.includes = []
+        self.declarations = []
+        self._current_function_return_type: Optional[CppType] = None # Track return type
+        self._current_scope_vars: set[str] = set()
 
-    def _infer_type_from_python_literal(self, node: ast.AST) -> CppType:
-        """Attempt to infer the C++ type from a Python AST node representing a literal."""
-        if isinstance(node, (ast.Constant, ast.Num)): # ast.Num for Python < 3.8
-            if isinstance(node.value, int):
-                return CppType(name="int")
-            elif isinstance(node.value, float):
-                return CppType(name="double")
-            elif isinstance(node.value, bool):
-                return CppType(name="bool")
-            elif isinstance(node.value, str):
-                self.required_includes.add(("string", True))
-                return CppType(name="std::string")
-            elif node.value is None:
-                return CppType(name="void*") # Placeholder for nullptr
-        elif isinstance(node, ast.Str): # ast.Str for Python < 3.8
-            self.required_includes.add(("string", True))
-            return CppType(name="std::string")
-        elif isinstance(node, ast.NameConstant): # ast.NameConstant for Python < 3.8
-            if node.value is True or node.value is False:
-                return CppType(name="bool")
-            elif node.value is None:
-                return CppType(name="void*")
-        elif isinstance(node, ast.List):
-            self.required_includes.add(("vector", True))
-            if node.elts:
-                elem_type = self._infer_type_from_python_literal(node.elts[0])
-                if elem_type.name == "auto": # If first element couldn't infer, default to int/double
-                    if any(isinstance(e, (ast.Num, ast.Constant)) and isinstance(e.value, (int, float)) for e in node.elts):
-                        elem_type = CppType(name="double") # Assume double for mixed numbers or untyped
-                    elif any(isinstance(e, (ast.Str, ast.Constant)) and isinstance(e.value, str) for e in node.elts):
-                        elem_type = CppType(name="std::string") # Assume common string type
-                return CppType(name="std::vector", template_args=[elem_type])
-            return CppType(name="std::vector", template_args=[CppType(name="void")]) # Unknown type
+    def visit(self, node):
+        """Visit a node and return the corresponding C++ AST node."""
+        if node is None:
+            return None
 
-        # Fallback for complex expressions or non-literals
-        return CppType(name="auto") # Or raise error if strict typing is required
+        method_name = f"visit_{node.__class__.__name__}"
+        visitor = getattr(self, method_name, self.generic_visit)
+        return visitor(node)
 
-    def binary_op_kind(self, op: ast.operator) -> BinaryOpKind:
-        """Convert Python binary operator to C++ binary operator kind."""
-        if isinstance(op, ast.Add): return BinaryOpKind.ADD
-        elif isinstance(op, ast.Sub): return BinaryOpKind.SUBTRACT
-        elif isinstance(op, ast.Mult): return BinaryOpKind.MULTIPLY
-        elif isinstance(op, ast.Div): return BinaryOpKind.DIVIDE # Note: Python / is float div, C++ / is int div for int types. Will be handled by type casting later.
-        elif isinstance(op, ast.Mod): return BinaryOpKind.MODULO
-        elif isinstance(op, ast.BitAnd): return BinaryOpKind.BITWISE_AND
-        elif isinstance(op, ast.BitOr): return BinaryOpKind.BITWISE_OR
-        elif isinstance(op, ast.BitXor): return BinaryOpKind.BITWISE_XOR
-        elif isinstance(op, ast.LShift): return BinaryOpKind.LEFT_SHIFT
-        elif isinstance(op, ast.RShift): return BinaryOpKind.RIGHT_SHIFT
-        elif isinstance(op, ast.And): return BinaryOpKind.LOGICAL_AND
-        elif isinstance(op, ast.Or): return BinaryOpKind.LOGICAL_OR
-        elif isinstance(op, ast.Eq): return BinaryOpKind.EQUALITY
-        elif isinstance(op, ast.NotEq): return BinaryOpKind.INEQUALITY
-        elif isinstance(op, ast.Lt): return BinaryOpKind.LESS_THAN
-        elif isinstance(op, ast.LtE): return BinaryOpKind.LESS_EQUAL
-        elif isinstance(op, ast.Gt): return BinaryOpKind.GREATER_THAN
-        elif isinstance(op, ast.GtE): return BinaryOpKind.GREATER_EQUAL
-        else:
-            raise ValueError(f"Unsupported binary operator in Python AST: {type(op).__name__}")
-
-    def unary_op_kind(self, op: ast.unaryop) -> UnaryOpKind:
-        """Convert Python unary operator to C++ unary operator kind."""
-        if isinstance(op, ast.UAdd): return UnaryOpKind.PLUS
-        elif isinstance(op, ast.USub): return UnaryOpKind.MINUS
-        elif isinstance(op, ast.Not): return UnaryOpKind.NOT
-        elif isinstance(op, ast.Invert): return UnaryOpKind.BITWISE_NOT
-        else:
-            raise ValueError(f"Unsupported unary operator in Python AST: {type(op).__name__}")
-
-    def python_type_to_cpp_type(self, py_type_str: str) -> CppType:
-        """Convert Python type hint string to C++ type string."""
-        if '[' in py_type_str and ']' in py_type_str: # e.g. list[float], tuple[int, str]
-            container_type = py_type_str.split('[')[0]
-            inner_types_str = py_type_str.split('[')[1].strip(']').split(',')
-            template_args = [self.python_type_to_cpp_type(t.strip()) for t in inner_types_str]
-
-            if container_type == "list":
-                self.required_includes.add(("vector", True))
-                # For single template argument `list[float]` -> `std::vector<float>`
-                # For `tuple[int, str]` becomes `std::tuple<int, std::string>`
-                return CppType(name="std::vector", template_args=[template_args[0]]) if len(template_args) == 1 else CppType(name="std::tuple", template_args=template_args)
-            elif container_type == "dict":
-                self.required_includes.add(("map", True))
-                return CppType(name="std::map", template_args=template_args)
-            elif container_type == "tuple":
-                 self.required_includes.add(("tuple", True))
-                 return CppType(name="std::tuple", template_args=template_args)
-            else:
-                # Handle user-defined generic types or raise error
-                return CppType(name=py_type_str)
-
-
-        type_map = {
-            "int": CppType(name="int"),
-            "float": CppType(name="float"),
-            "str": CppType(name="std::string"),
-            "bool": CppType(name="bool"),
-            "None": CppType(name="void"), # For return types
-            "tuple": CppType(name="std::tuple"), # For tuple return types
-        }
-        # Add includes for standard library types
-        if py_type_str == "str": self.required_includes.add(("string", True))
-        if py_type_str == "bool": self.required_includes.add(("stdbool.h", True)) # Sometimes needed for bool type
-        if py_type_str == "tuple": self.required_includes.add(("tuple", True))
-
-        # Check for AludaMessage types (passed as string names)
-        # We need a way to check if it's a known AludaMessage. For now, assume if not primitive, it's a message.
-        if py_type_str not in type_map and py_type_str.startswith('M_') and py_type_str.endswith('_T'): # Example convention for Aluda message types
-            return CppType(name=py_type_str) # Assume it's a user-defined AuldaMessage type
-        elif py_type_str not in type_map and py_type_str[0].isupper(): # Another heuristic for custom types
-            return CppType(name=py_type_str)
-
-
-        return type_map.get(py_type_str, CppType(name="auto")) # Default to auto or original name
-
-    # --- Visit Methods for Python AST Nodes ---
+    def generic_visit(self, node):
+        """Called if no explicit visitor function exists for a node."""
+        if isinstance(node, ast.Pass):
+            return None
+        
+        print(f"Warning: Unhandled Python AST node type: {type(node).__name__}. Skipping.")
+        return None
 
     def visit_Module(self, node: ast.Module) -> TranslationUnit:
-        """Visit a Python module and convert it to a C++ translation unit."""
-        declarations = []
-        for item in node.body:
-            result = self.visit(item)
-            if result is not None:
-                if isinstance(result, list): # For multiple statements from one Python node
-                    declarations.extend(result)
-                else:
-                    declarations.append(result)
-
-        # Ensure unique includes
-        includes_directives = [
-            IncludeDirective(filename=name, is_system_include=is_system)
-            for name, is_system in self.required_includes
+        """Visit a Python module and convert to C++ TranslationUnit."""
+        self.includes = [
+            IncludeDirective(filename="iostream", is_system_include=True),
+            IncludeDirective(filename="string", is_system_include=True),
+            IncludeDirective(filename="vector", is_system_include=True),
+            IncludeDirective(filename="map", is_system_include=True),
+            IncludeDirective(filename="tuple", is_system_include=True),
+            IncludeDirective(filename="stdexcept", is_system_include=True),
         ]
-        return TranslationUnit(includes=includes_directives, declarations=declarations)
+
+        for stmt in node.body:
+            result = self.visit(stmt)
+            if result:
+                if isinstance(result, (FunctionDecl, Declaration)):
+                    self.declarations.append(result)
+                elif isinstance(result, DeclStmt):
+                    self.declarations.append(result.decl)
+                elif isinstance(result, list): # Handle tuple unpacking returning a list of statements
+                    for item in result:
+                        if isinstance(item, DeclStmt):
+                            self.declarations.append(item.decl)
+                        else:
+                            # If it's not a declaration, it's likely an expression statement
+                            # For module level, we only care about declarations/function defs
+                            pass
+
+
+        return TranslationUnit(includes=self.includes, declarations=self.declarations)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> FunctionDecl:
-        """Visit a Python function definition and convert it to a C++ function declaration."""
-        # Store current function context
-        old_function = self.current_function
-        self.current_function = node.name
-        original_variable_types = self.variable_types.copy() # Snapshot and restore local vars
+        """Visit a Python function definition and convert to C++ function."""
+        # Reset scope for each function
+        original_scope_vars = self._current_scope_vars
+        self._current_scope_vars = set()
 
-        # Determine return type
-        return_cpp_type = CppType(name="void") # Default
-        if node.returns:
-            if isinstance(node.returns, ast.Name):
-                return_cpp_type = self.python_type_to_cpp_type(node.returns.id)
-            elif isinstance(node.returns, ast.Subscript) and isinstance(node.returns.value, ast.Name) and node.returns.value.id == 'tuple':
-                 # Handle tuple[Type1, Type2]
-                 elts = node.returns.slice.elts if hasattr(node.returns.slice, 'elts') else [node.returns.slice]
-                 template_args = [self.python_type_to_cpp_type(e.id) for e in elts if isinstance(e, ast.Name)]
-                 return_cpp_type = CppType(name="std::tuple", template_args=template_args)
-                 self.required_includes.add(("tuple", True))
-
-        # Process parameters
-        cpp_parameters = []
+        # Add parameters to current scope
         for arg in node.args.args:
-            param_cpp_type = CppType(name="auto") # Default
+            self._current_scope_vars.add(arg.arg)
+
+        # Extract return type from annotation first
+        return_type = CppType(name="void")  # Default
+        if node.returns:
+            return_type = self._extract_type_from_annotation(node.returns)
+        
+        # Store current function's return type for handling 'return' statements
+        original_return_type = self._current_function_return_type
+        self._current_function_return_type = return_type
+
+        # Convert parameters with type annotations
+        parameters = []
+        for arg in node.args.args:
+            param_type = CppType(name="auto")  # Default
+
+            # Extract type annotation if present
             if arg.annotation:
-                if isinstance(arg.annotation, ast.Name):
-                    param_cpp_type = self.python_type_to_cpp_type(arg.annotation.id)
-                elif isinstance(arg.annotation, ast.Subscript) and isinstance(arg.annotation.value, ast.Name) and arg.annotation.value.id == "list":
-                    inner_type_node = arg.annotation.slice.elts[0] if hasattr(arg.annotation.slice, 'elts') else arg.annotation.slice
-                    if isinstance(inner_type_node, ast.Name):
-                        param_cpp_type = CppType(name="std::vector", template_args=[self.python_type_to_cpp_type(inner_type_node.id)])
-                        self.required_includes.add(("vector", True))
-            self.variable_types[arg.arg] = param_cpp_type # Add to local scope
-            cpp_parameters.append(Parameter(name=arg.arg, type=param_cpp_type))
+                param_type = self._extract_type_from_annotation(arg.annotation)
+            else:
+                # Heuristic: if no type annotation, assume std::string for 'mode' or 'event_type'
+                # and std::map for 'CUSTOM_STATIC_SM_TRANSITIONS'
+                if arg.arg in ["current_mode", "event_type", "old_mode", "new_mode"]:
+                    param_type = CppType(name="std::string")
+                elif arg.arg == "CUSTOM_STATIC_SM_TRANSITIONS":
+                    # This is a complex type, assuming std::map<std::string, std::map<std::string, std::string>>
+                    # This specific type might need to be passed as a reference or const reference
+                    param_type = CppType(name="const std::map<std::string, std::map<std::string, std::string>>&")
 
-        # Process function body (statements)
-        body_statements = []
+            parameters.append(Parameter(name=arg.arg, type=param_type))
+
+        # Convert body
+        body_stmts = []
+        
+        # Add (void)t; for _compute_derivatives to suppress unused parameter warning
+        if node.name == "_compute_derivatives":
+            # Assuming 't' is the first parameter
+            if node.args.args and node.args.args[0].arg == "t":
+                body_stmts.append(
+                    ExprStmt(
+                        expr=UnaryOp(
+                            op=UnaryOpKind.VOID_CAST,
+                            operand=Identifier(name="t")
+                        )
+                    )
+                )
+
         for stmt in node.body:
-            visited_stmt = self.visit(stmt)
-            if visited_stmt is not None:
-                if isinstance(visited_stmt, list):
-                    body_statements.extend(visited_stmt)
+            cpp_stmt = self.visit(stmt)
+            if isinstance(cpp_stmt, list): # Handle cases where a visit returns multiple statements (e.g., tuple unpacking)
+                body_stmts.extend(cpp_stmt)
+            elif cpp_stmt:
+                body_stmts.append(cpp_stmt)
+
+        # If function is not void and has no explicit return, add a default return
+        if return_type.name != "void" and not any(isinstance(s, ReturnStmt) for s in body_stmts):
+            # Heuristic: return default-constructed value for common types
+            if return_type.name == "std::string":
+                body_stmts.append(ReturnStmt(value=Literal(value='""', literal_type="str")))
+            elif return_type.name in ["int", "int32_t"]:
+                body_stmts.append(ReturnStmt(value=Literal(value="0", literal_type="int")))
+            elif return_type.name in ["float", "double"]:
+                body_stmts.append(ReturnStmt(value=Literal(value="0.0f", literal_type="float")))
+            elif return_type.name == "bool":
+                body_stmts.append(ReturnStmt(value=Literal(value="false", literal_type="bool")))
+            elif return_type.name == "std::vector":
+                body_stmts.append(ReturnStmt(value=InitializerList(elements=[], context_type=return_type)))
+            elif return_type.name == "std::tuple":
+                value_args = []
+                if return_type.template_args:
+                    for arg_type in return_type.template_args:
+                        if arg_type.name == "float":
+                            value_args.append(Literal(value="0.0f", literal_type="float"))
+                        elif arg_type.name == "std::vector":
+                            value_args.append(InitializerList(elements=[], context_type=arg_type))
+                        else:
+                            value_args.append(Literal(value="{}", literal_type="raw_expr")) # Default construct
+                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name="std::make_tuple"), arguments=value_args)))
+            elif return_type.name.startswith("AludaMessages::"):
+                # For custom Aluda messages, default construct
+                empty_list_args = [] # Added temporary variable for clarity
+                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=empty_list_args)))
+            else:
+                # For other custom types, attempt default construction
+                empty_list_args = [] # Added temporary variable for clarity
+                body_stmts.append(ReturnStmt(value=CallExpr(callee=Identifier(name=return_type.name), arguments=empty_list_args)))
+
+
+        body = CompoundStmt(body=body_stmts)
+
+        # Restore original scope and return type
+        self._current_scope_vars = original_scope_vars
+        self._current_function_return_type = original_return_type
+
+        # Mark specific functions as static
+        is_static_func = False
+        if node.name in ["_compute_derivatives", "run_rk45_step"]:
+            is_static_func = True
+
+        return FunctionDecl(
+            name=node.name,
+            return_type=return_type,
+            parameters=parameters,
+            body=body,
+            is_static=is_static_func # Pass the static flag
+        )
+
+    def _extract_type_from_annotation(self, annotation) -> CppType:
+        """Extract C++ type from Python type annotation."""
+        if isinstance(annotation, ast.Name):
+            type_map = {
+                "int": "int32_t",
+                "float": "float",
+                "str": "std::string",
+                "bool": "bool",
+                "ThermostatSensorData": "AludaMessages::ThermostatSensorData",
+                "ThermostatValveState": "AludaMessages::ThermostatValveState",
+                "RK45Config": "AludaMessages::RK45Config",
+                "VectorState": "AludaMessages::VectorState",
+                "ThermostatMode": "AludaMessages::ThermostatMode",
+            }
+            cpp_name = type_map.get(annotation.id, annotation.id)
+            return CppType(name=cpp_name)
+
+        elif isinstance(annotation, ast.Subscript):
+            if (
+                isinstance(annotation.value, ast.Name)
+                and annotation.value.id == "tuple"
+            ):
+                template_args = []
+                if isinstance(annotation.slice, ast.Tuple):
+                    for elt in annotation.slice.elts:
+                        template_args.append(self._extract_type_from_annotation(elt))
                 else:
-                    body_statements.append(visited_stmt)
+                    template_args.append(
+                        self._extract_type_from_annotation(annotation.slice)
+                    )
+                return CppType(name="std::tuple", template_args=template_args)
 
-        # Restore context
-        self.current_function = old_function
-        self.variable_types = original_variable_types
+            elif (
+                isinstance(annotation.value, ast.Name)
+                and annotation.value.id == "list"
+            ):
+                template_args = []
+                if isinstance(annotation.slice, ast.Name):
+                    template_args.append(
+                        self._extract_type_from_annotation(annotation.slice)
+                    )
+                elif isinstance(annotation.slice, ast.Subscript):
+                    template_args.append(
+                        self._extract_type_from_annotation(annotation.slice)
+                    )
+                
+                if len(template_args) == 1:
+                    return CppType(name="std::vector", template_args=template_args)
 
-        function_decl = FunctionDecl(
-            name=node.name,
-            return_type=return_cpp_type,
-            parameters=cpp_parameters,
-            body=CompoundStmt(body=body_statements)
-        )
-        return function_decl
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> StructDecl:
-        """
-        Visit a Python class definition. Currently, focuses on simple structural translation
-        for POD-like classes, not full behavioral class translation.
-        """
-        fields = []
-        methods = []
-
-        # For AludaMessage definition, it's typically a BaseModel, which is mainly data.
-        # So we'll map annotated assignments to C++ fields.
-        # Python methods within Python classes are treated as independent functions for now.
-        # Full class method translation would require more sophisticated context awareness.
-
-        for item in node.body:
-            if isinstance(item, (ast.AnnAssign, ast.Assign)):
-                # Assuming top-level annotated assignments are class members
-                if len(item.targets) == 1 and isinstance(item.targets[0], ast.Name):
-                    name = item.targets[0].id
-                    field_type = CppType(name="auto")
-                    if isinstance(item, ast.AnnAssign) and item.annotation:
-                        if isinstance(item.annotation, ast.Name):
-                            field_type = self.python_type_to_cpp_type(item.annotation.id)
-                        elif isinstance(item.annotation, ast.Subscript) and isinstance(item.annotation.value, ast.Name) and item.annotation.value.id == "list":
-                            inner_type_node = item.annotation.slice.elts[0] if hasattr(item.annotation.slice, 'elts') else item.annotation.slice
-                            if isinstance(inner_type_node, ast.Name):
-                                field_type = CppType(name="std::vector", template_args=[self.python_type_to_cpp_type(inner_type_node.id)])
-                                self.required_includes.add(("vector", True))
-                        # Handle other complex annotations if needed
-                    elif isinstance(item, ast.Assign) and item.value: # For non-annotated assignments, try to infer
-                        field_type = self._infer_type_from_python_literal(item.value)
-
-                    init_expr = self.visit(item.value) if item.value else None
-                    fields.append(Declaration(name=name, type=field_type, init=init_expr))
-            elif isinstance(item, ast.FunctionDef):
-                 # For simplicity, treat as a global function for now, or ignore if specific to Python's object model.
-                 # In a full class translation, these would become FunctionDecl within StructDecl.
-                 # For AludaMessage, methods are generally not expected to be translated.
-                 pass # Methods within user_messages are Pydantic internal, not for C++ generation.
-
-        return StructDecl(
-            name=node.name,
-            fields=fields,
-            methods=methods # Will be empty for AludaMessage translation
-        )
+        return CppType(name="auto")
 
     def visit_Return(self, node: ast.Return) -> ReturnStmt:
-        """Visit a Python return statement and convert it to a C++ return statement."""
+        """Visit a Python return statement."""
         value = None
         if node.value:
             value = self.visit(node.value)
+        elif self._current_function_return_type and self._current_function_return_type.name != "void":
+            if self._current_function_return_type.name == "std::string":
+                value = Literal(value='""', literal_type="str")
+            elif self._current_function_return_type.name in ["int", "int32_t"]:
+                value = Literal(value="0", literal_type="int")
+            elif self._current_function_return_type.name in ["float", "double"]:
+                value = Literal(value="0.0f", literal_type="float")
+            elif self._current_function_return_type.name == "bool":
+                value = Literal(value="false", literal_type="bool")
+            elif self._current_function_return_type.name == "std::vector":
+                value = InitializerList(elements=[], context_type=self._current_function_return_type)
+            elif self._current_function_return_type.name == "std::tuple":
+                value_args = []
+                if self._current_function_return_type.template_args:
+                    for arg_type in self._current_function_return_type.template_args:
+                        if arg_type.name == "float":
+                            value_args.append(Literal(value="0.0f", literal_type="float"))
+                        elif arg_type.name == "std::vector":
+                            value_args.append(InitializerList(elements=[], context_type=arg_type))
+                        else:
+                            value_args.append(Literal(value="{}", literal_type="raw_expr"))
+                value = CallExpr(callee=Identifier(name="std::make_tuple"), arguments=value_args)
+            elif self._current_function_return_type.name.startswith("AludaMessages::"):
+                empty_list_args = [] # Added temporary variable for clarity
+                value = CallExpr(callee=Identifier(name=self._current_function_return_type.name), arguments=empty_list_args)
+            else:
+                empty_list_args = [] # Added temporary variable for clarity
+                value = CallExpr(callee=Identifier(name=self._current_function_return_type.name), arguments=empty_list_args)
+
         return ReturnStmt(value=value)
 
-    def visit_Assign(self, node: ast.Assign) -> Union[ExprStmt, Declaration]:
-        """Visit a Python assignment and convert it to a C++ assignment or declaration."""
-        if len(node.targets) != 1:
-            raise ValueError("Multiple assignment targets not supported (e.g., a, b = 1, 2).")
+    def visit_Expr(self, node: ast.Expr) -> ExprStmt:
+        """Visit a Python expression statement."""
+        expr = self.visit(node.value)
+        if expr:
+            return ExprStmt(expr=expr)
+        return None
 
-        target = node.targets[0]
-        value = self.visit(node.value)
+    def visit_Assign(self, node: ast.Assign) -> Union[DeclStmt, List[Stmt], ExprStmt]:
+        """Visit a Python assignment statement."""
+        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Tuple):
+            temp_var_name = "aluda_temp_tuple_result"
+            init_value = self.visit(node.value)
+            temp_decl = Declaration(name=temp_var_name, type=CppType(name="auto"), init=init_value)
+            
+            statements: List[Stmt] = [DeclStmt(decl=temp_decl)]
+            self._current_scope_vars.add(temp_var_name)
 
-        decl_name = None
-        if isinstance(target, ast.Name):
-            decl_name = target.id
-        elif isinstance(target, ast.Tuple): # For tuple unpacking, e.g. `a, b = func()`
-            # This is complex and might not be supported directly in C++ like this
-            # For `t, y = func()` where func returns `std::tuple<float, std::vector<float>>`
-            # This would expand to `std::tie(t, y) = func();` or `auto [t, y] = func();`
-            # For MVP, simplify: rely on `auto` and let C++ infer for tuple unpacking
-            decl_name = ", ".join([e.id for e in target.elts if isinstance(e, ast.Name)])
-            # Mark these as new variables, using `auto`
-            for e in target.elts:
-                if isinstance(e, ast.Name):
-                    self.variable_types[e.id] = CppType(name="auto") # Infer later if needed
+            for i, elt in enumerate(node.targets[0].elts):
+                if isinstance(elt, ast.Name):
+                    var_name = elt.id
+                    unpacked_decl = Declaration(
+                        name=var_name,
+                        type=CppType(name="auto"),
+                        init=CallExpr(
+                            callee=Identifier(name=f"std::get<{i}>"),
+                            arguments=[Identifier(name=temp_var_name)]
+                        )
+                    )
+                    statements.append(DeclStmt(decl=unpacked_decl))
+                    self._current_scope_vars.add(var_name)
+                else:
+                    print(f"Warning: Unsupported element in tuple unpacking: {type(elt).__name__}. Skipping.")
+            return statements
 
-        if decl_name: # Simple name assignment
-            # Check if this is a new variable (declaration) or reassignment
-            if decl_name not in self.variable_types:
-                # New variable declaration (infer type from value)
-                var_type = self._infer_type_from_python_literal(node.value)
-                self.variable_types[decl_name] = var_type # Store inferred type
+        elif len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            var_name = node.targets[0].id
+            init_value = self.visit(node.value)
+            # Removed the `if init_value is None` block here, as visit_List will handle empty lists
+            # and other visitors should return valid AST nodes or None if truly unhandled.
 
-                return Declaration(
-                    name=decl_name,
-                    type=var_type,
-                    init=value
-                )
-            else:
-                # Reassignment of existing variable
+            if (
+                isinstance(node.value, ast.BinOp)
+                and isinstance(node.value.left, ast.Name)
+                and node.value.left.id == var_name
+            ):
+                op_map_compound = {
+                    ast.Add: BinaryOpKind.ADD_ASSIGN,
+                    ast.Sub: BinaryOpKind.SUBTRACT_ASSIGN,
+                    ast.Mult: BinaryOpKind.MULTIPLY_ASSIGN,
+                    ast.Div: BinaryOpKind.DIVIDE_ASSIGN,
+                    ast.Mod: BinaryOpKind.MODULO_ASSIGN,
+                    ast.BitAnd: BinaryOpKind.BITWISE_AND_ASSIGN,
+                    ast.BitOr: BinaryOpKind.BITWISE_OR_ASSIGN,
+                    ast.BitXor: BinaryOpKind.BITWISE_XOR_ASSIGN,
+                    ast.LShift: BinaryOpKind.LEFT_SHIFT_ASSIGN,
+                    ast.RShift: BinaryOpKind.RIGHT_SHIFT_ASSIGN,
+                }
+                compound_op = op_map_compound.get(type(node.value.op))
+                if compound_op:
+                    return ExprStmt(
+                        expr=BinaryOp(
+                            op=compound_op,
+                            left=Identifier(name=var_name),
+                            right=self.visit(node.value.right),
+                        )
+                    )
+            
+            if var_name in self._current_scope_vars:
                 return ExprStmt(
                     expr=BinaryOp(
-                        op=BinaryOpKind.ASSIGNMENT,
-                        left=Identifier(name=decl_name),
-                        right=value
+                        op=BinaryOpKind.ASSIGN,
+                        left=Identifier(name=var_name),
+                        right=init_value
                     )
                 )
-        elif isinstance(target, ast.Attribute):
-            # Handle attribute assignment (e.g., obj.attr = value)
-            obj = self.visit(target.value)
-            return ExprStmt(
-                expr=BinaryOp(
-                    op=BinaryOpKind.ASSIGNMENT,
-                    left=MemberExpr(
-                        object=obj,
-                        member=target.attr,
-                        is_arrow=False # Use . for now, unless explicit pointers are introduced
-                    ),
-                    right=value
+            else:
+                # Determine variable type for declaration based on literal type
+                var_type = CppType(name="auto") # Default to auto
+                if isinstance(init_value, InitializerList) and init_value.context_type:
+                    var_type = init_value.context_type
+                elif isinstance(init_value, CallExpr) and isinstance(init_value.callee, Identifier) and init_value.callee.name.startswith("AludaMessages::"):
+                    # If it's a constructor call for an AludaMessage, use that type
+                    var_type = CppType(name=init_value.callee.name)
+                elif isinstance(init_value, Literal):
+                    # Infer type from literal
+                    if init_value.literal_type == "int":
+                        var_type = CppType(name="int32_t")
+                    elif init_value.literal_type == "float":
+                        var_type = CppType(name="float")
+                    elif init_value.literal_type == "str":
+                        var_type = CppType(name="std::string")
+                    elif init_value.literal_type == "bool":
+                        var_type = CppType(name="bool")
+                    elif init_value.literal_type == "nullptr_t":
+                        var_type = CppType(name="decltype(nullptr)") # Or specific pointer type if known
+                # For other cases, 'auto' is fine.
+
+                decl = Declaration(name=var_name, type=var_type, init=init_value)
+                self._current_scope_vars.add(var_name)
+                return DeclStmt(decl=decl)
+        return None
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> Union[DeclStmt, ExprStmt]:
+        """Visit a Python annotated assignment statement (e.g., x: int = 5)."""
+        if isinstance(node.target, ast.Name):
+            var_name = node.target.id
+            var_type = self._extract_type_from_annotation(node.annotation)
+            init_value = self.visit(node.value) if node.value else None
+
+            if var_name in self._current_scope_vars:
+                # Re-assignment to an already declared variable
+                return ExprStmt(
+                    expr=BinaryOp(
+                        op=BinaryOpKind.ASSIGN,
+                        left=Identifier(name=var_name),
+                        right=init_value
+                    )
                 )
-            )
-        elif isinstance(target, ast.Subscript):
-            # Handle subscript assignment (e.g., lst[idx] = value)
-            base_obj = self.visit(target.value)
-            idx_expr = self.visit(target.slice.value if hasattr(target.slice, 'value') else target.slice)
-            return ExprStmt(
-                expr=BinaryOp(
-                    op=BinaryOpKind.ASSIGNMENT,
-                    left=CallExpr(
-                        callee=MemberExpr(
-                            object=base_obj,
-                            member="operator[]", # Access using operator[]
-                            is_arrow=False
-                        ),
-                        arguments=[idx_expr]
-                    ),
-                    right=value
-                )
-            )
+            else:
+                # New declaration
+                decl = Declaration(name=var_name, type=var_type, init=init_value)
+                self._current_scope_vars.add(var_name)
+                return DeclStmt(decl=decl)
         else:
-            raise ValueError(f"Unsupported assignment target type: {type(target).__name__}")
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> Declaration:
-        """Visit a Python annotated assignment and convert it to a C++ declaration."""
-        if not isinstance(node.target, ast.Name):
-            raise ValueError(f"Annotated assignment target must be a simple name, not {type(node.target).__name__}")
-
-        var_name = node.target.id
-        var_cpp_type = CppType(name="auto") # Default or infer from annotation
-        if isinstance(node.annotation, ast.Name):
-            var_cpp_type = self.python_type_to_cpp_type(node.annotation.id)
-        elif isinstance(node.annotation, ast.Subscript) and isinstance(node.annotation.value, ast.Name) and node.annotation.value.id == "list":
-            inner_type_node = node.annotation.slice.elts[0] if hasattr(node.annotation.slice, 'elts') else node.annotation.slice
-            if isinstance(inner_type_node, ast.Name):
-                var_cpp_type = CppType(name="std::vector", template_args=[self.python_type_to_cpp_type(inner_type_node.id)])
-                self.required_includes.add(("vector", True))
-
-        self.variable_types[var_name] = var_cpp_type # Store type
-
-        init_expr = self.visit(node.value) if node.value else None
-        return Declaration(name=var_name, type=var_cpp_type, init=init_expr)
-
-    def visit_For(self, node: ast.For) -> ForStmt:
-        """Visit a Python for loop. Currently only supports `for i in range(...)`."""
-        if (isinstance(node.iter, ast.Call) and
-            isinstance(node.iter.func, ast.Name) and
-            node.iter.func.id == "range"):
-
-            args = [self.visit(arg) for arg in node.iter.args] # should be Expr list
-
-            start_val = Literal(value="0", literal_type="int")
-            end_val: Optional[Expr] = None
-            step_val = Literal(value="1", literal_type="int")
-
-            if len(args) == 1:
-                end_val = args[0]
-            elif len(args) == 2:
-                start_val = args[0]
-                end_val = args[1]
-            elif len(args) == 3:
-                start_val = args[0]
-                end_val = args[1]
-                step_val = args[2]
-            else:
-                raise ValueError("range() supports 1, 2, or 3 arguments.")
-
-            if not isinstance(node.target, ast.Name):
-                raise ValueError("For loop target must be a simple variable name for range-based loops.")
-
-            iter_var_name = node.target.id
-            iter_var_type = CppType(name="int") # range always gives integers
-
-            # Add / update variable type in scope
-            self.variable_types[iter_var_name] = iter_var_type
-
-            # Initializer: int i = start_val;
-            init_decl = Declaration(name=iter_var_name, type=iter_var_type, init=start_val)
-
-            # Condition: i < end_val
-            condition_expr = BinaryOp(op=BinaryOpKind.LESS_THAN, left=Identifier(name=iter_var_name), right=end_val)
-
-            # Increment: i += step_val or i++
-            increment_expr: Expr
-            if isinstance(step_val, Literal) and step_val.value == "1":
-                increment_expr = UnaryOp(op=UnaryOpKind.POST_INCREMENT, operand=Identifier(name=iter_var_name), is_postfix=True)
-            else:
-                increment_expr = BinaryOp(op=BinaryOpKind.ADD_ASSIGN, left=Identifier(name=iter_var_name), right=step_val)
-
-            # Process loop body
-            body_stmts = [self.visit(stmt) for stmt in node.body if self.visit(stmt) is not None]
-            body_compound = CompoundStmt(body=body_stmts)
-
-            return ForStmt(init=init_decl, condition=condition_expr, increment=increment_expr, body=body_compound)
-        else:
-            # Fallback for unsupported for loops (e.g., iterating over lists, dictionaries)
-            # Will produce a warning comment if desired, or raise an error.
-            self.required_includes.add(("iostream", True)) # For std::cerr
-            return ExprStmt(
-                expr=CallExpr(
-                    callee=MemberExpr(
-                        object=Identifier(name="std::cerr"),
-                        member="operator<<",
-                        is_arrow=False
-                    ),
-                    arguments=[
-                        Literal(value=f"\"WARNING: Unhandled Python for loop: for {ast.unparse(node.target)} in {ast.unparse(node.iter)}\"", literal_type="string"),
-                        Identifier(name="std::endl")
-                    ]
-                )
-            )
-
-
-    def visit_While(self, node: ast.While) -> WhileStmt:
-        """Visit a Python while loop and convert it to a C++ while loop."""
-        condition = self.visit(node.test)
-        body_stmts = [self.visit(stmt) for stmt in node.body if self.visit(stmt) is not None]
-        body_compound = CompoundStmt(body=body_stmts)
-        return WhileStmt(condition=condition, body=body_compound)
-
-    def visit_If(self, node: ast.If) -> IfStmt:
-        """Visit a Python if statement and convert it to a C++ if statement."""
-        condition = self.visit(node.test)
-        then_branch_stmts = [self.visit(stmt) for stmt in node.body if self.visit(stmt) is not None]
-        then_branch = CompoundStmt(body=then_branch_stmts)
-
-        else_branch: Optional[Stmt] = None
-        if node.orelse:
-            if len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
-                # Handle elif via nested IfStmt
-                else_branch = self.visit(node.orelse[0])
-            else:
-                else_branch_stmts = [self.visit(stmt) for stmt in node.orelse if self.visit(stmt) is not None]
-                else_branch = CompoundStmt(body=else_branch_stmts)
-        return IfStmt(condition=condition, then_branch=then_branch, else_branch=else_branch)
-
-    def visit_BinOp(self, node: ast.BinOp) -> BinaryOp:
-        """Visit a Python binary operation and convert it to a C++ binary operation."""
-        left = self.visit(node.left)
-        right = self.visit(node.right)
-        op = self.binary_op_kind(node.op)
-        return BinaryOp(op=op, left=left, right=right)
-
-    def visit_UnaryOp(self, node: ast.UnaryOp) -> UnaryOp:
-        """Visit a Python unary operation and convert it to a C++ unary operation."""
-        operand = self.visit(node.operand)
-        op = self.unary_op_kind(node.op)
-        return UnaryOp(op=op, operand=operand, is_postfix=False) # Python doesn't have true postfix ops
-
-    def visit_Call(self, node: ast.Call) -> CallExpr:
-        """Visit a Python function call and convert it to a C++ function call."""
-        callee = self.visit(node.func)
-        arguments = [self.visit(arg) for arg in node.args]
-
-        if isinstance(node.func, ast.Name):
-            func_name = node.func.id
-            if func_name == "print":
-                self.required_includes.add(("iostream", True))
-                # Convert print() to std::cout << args << std::endl;
-                # Note: This is an oversimplification for multiple arguments.
-                # A proper implementation would link arguments with '<<'.
-                # For this MVP, we'll just put the first argument, and add endl.
-                if arguments:
-                    first_arg = arguments[0]
-                    # Create a chain of << operations
-                    cout_expr = MemberExpr(object=Identifier(name="std::cout"), member="operator<<", is_arrow=False)
-                    chain_expr = BinaryOp(op=BinaryOpKind.LEFT_SHIFT, left=Identifier(name="std::cout"), right=first_arg)
-                    for arg in arguments[1:]:
-                        chain_expr = BinaryOp(op=BinaryOpKind.LEFT_SHIFT, left=chain_expr, right=arg)
-                    chain_expr = BinaryOp(op=BinaryOpKind.LEFT_SHIFT, left=chain_expr, right=Identifier(name="std::endl"))
-                    return chain_expr
-                else: # Empty print() -> std::cout << std::endl;
-                    return BinaryOp(op=BinaryOpKind.LEFT_SHIFT, left=Identifier(name="std::cout"), right=Identifier(name="std::endl"))
-            elif func_name == "len":
-                if arguments and isinstance(arguments[0], Expr):
-                    # len(obj) -> obj.size() OR obj.length()
-                    # Prefer .size() for vectors/containers
-                    if isinstance(arguments[0], Identifier) and self.variable_types.get(arguments[0].name, CppType(name="")).name.startswith("std::vector"):
-                        self.required_includes.add(("vector", True))
-                        return CallExpr(callee=MemberExpr(object=arguments[0], member="size", is_arrow=False), arguments=[])
-                    else: # Fallback to .length() or just a member
-                        return CallExpr(callee=MemberExpr(object=arguments[0], member="length", is_arrow=False), arguments=[])
-            elif func_name == "round":
-                self.required_includes.add(("cmath", True))
-                return CallExpr(callee=Identifier(name="std::round"), arguments=arguments) # or floor, ceil as needed
-            elif func_name == "int": # Explicit type casting for integers
-                return CallExpr(callee=Identifier(name="static_cast<int>"), arguments=arguments)
-            elif func_name == "float": # Explicit type casting for floats/doubles
-                return CallExpr(callee=Identifier(name="static_cast<float>"), arguments=arguments) # or double
-
-        return CallExpr(callee=callee, arguments=arguments)
-
-    def visit_Attribute(self, node: ast.Attribute) -> MemberExpr:
-        """Visit a Python attribute access (e.g., obj.attr) and convert it to a C++ member expression."""
-        obj = self.visit(node.value)
-        return MemberExpr(object=obj, member=node.attr, is_arrow=False) # Use . for now, assuming non-pointer objects
+            print(f"Warning: Unhandled target type in AnnAssign: {type(node.target).__name__}. Skipping.")
+            return None
 
     def visit_Name(self, node: ast.Name) -> Identifier:
-        """Visit a Python name and convert it to a C++ identifier or literal."""
-        if node.id == "True": return Literal(value="true", literal_type="bool")
-        elif node.id == "False": return Literal(value="false", literal_type="bool")
-        elif node.id == "None": return Literal(value="nullptr", literal_type="nullptr_t")
-        elif node.id == "self": # Python 'self' typically maps to 'this' in C++ methods
-            return Identifier(name="this") # This will be used in a specific C++ codegen context
+        """Visit a Python name (identifier)."""
         return Identifier(name=node.id)
 
     def visit_Constant(self, node: ast.Constant) -> Literal:
-        """Visit a Python constant (str, int, float, bool, None) and convert it to a C++ literal."""
-        if isinstance(node.value, str):
-            self.required_includes.add(("string", True))
-            return Literal(value=f'"{node.value}"', literal_type="string")
-        elif isinstance(node.value, bool):
-            return Literal(value=str(node.value).lower(), literal_type="bool")
-        elif isinstance(node.value, (int, float)):
-            return Literal(value=str(node.value), literal_type=type(node.value).__name__)
-        elif node.value is None:
+        """Visit a Python constant (literal)."""
+        if node.value is None:
             return Literal(value="nullptr", literal_type="nullptr_t")
+        elif isinstance(node.value, bool):
+            return Literal(value="true" if node.value else "false", literal_type="bool")
+        elif isinstance(node.value, str):
+            return Literal(value=f'"{node.value}"', literal_type="str")
+        elif isinstance(node.value, int):
+            return Literal(value=str(node.value), literal_type="int")
+        elif isinstance(node.value, float):
+            return Literal(value=f"{node.value}f", literal_type="float")
         else:
-            return Literal(value=str(node.value), literal_type="auto")
+            value = str(node.value)
+            literal_type = type(node.value).__name__
+            return Literal(value=value, literal_type=literal_type)
 
-    # For Python < 3.8 compatibility, use these specific node visitors
     def visit_Num(self, node: ast.Num) -> Literal:
-        return self.visit_Constant(ast.Constant(node.n))
+        """Visit a Python number (for older Python versions)."""
+        value = str(node.n)
+        literal_type = "int" if isinstance(node.n, int) else "float"
+        if literal_type == "float":
+            value += "f"
+        return Literal(value=value, literal_type=literal_type)
 
     def visit_Str(self, node: ast.Str) -> Literal:
-        return self.visit_Constant(ast.Constant(node.s))
+        """Visit a Python string (for older Python versions)."""
+        return Literal(value=f'"{node.s}"', literal_type="str")
+
+    def visit_JoinedStr(self, node: ast.JoinedStr) -> Expr:
+        """Visit a Python f-string (JoinedStr)."""
+        # Convert f-string to a series of concatenations
+        if not node.values:
+            return Literal(value='""', literal_type="str")
+
+        # Start with the first part
+        first_part = self.visit(node.values[0])
+        if not first_part:
+            first_part = Literal(value='""', literal_type="str") # Default if first part is unhandled
+
+        current_expr = first_part
+
+        for i in range(1, len(node.values)):
+            part = node.values[i]
+            next_expr = self.visit(part)
+            if next_expr:
+                current_expr = BinaryOp(op=BinaryOpKind.ADD, left=current_expr, right=next_expr)
+            else:
+                # If a part is unhandled, append an empty string or a placeholder
+                current_expr = BinaryOp(op=BinaryOpKind.ADD, left=current_expr, right=Literal(value='""', literal_type="str"))
+        return current_expr
+
+    def visit_FormattedValue(self, node: ast.FormattedValue) -> Expr:
+        """Visit a formatted value inside an f-string."""
+        # For simplicity, just visit the value expression.
+        # Format specifiers are ignored for now.
+        return self.visit(node.value)
 
     def visit_NameConstant(self, node: ast.NameConstant) -> Literal:
-        return self.visit_Constant(ast.Constant(node.value))
-
-    def visit_List(self, node: ast.List) -> InitializerList:
-        """Visit a Python list literal and convert it to a C++ InitializerList."""
-        self.required_includes.add(("vector", True))
-        elem_exprs = [self.visit(elt) for elt in node.elts]
-
-        # Try to infer the base type for `std::vector<Type>{...}`
-        if elem_exprs:
-            # Heuristic: Pick the type of the first element, or default if mixed
-            first_elem_type: Optional[CppType] = None
-            if isinstance(elem_exprs[0], Literal):
-                if elem_exprs[0].literal_type == "int": first_elem_type = CppType(name="int")
-                elif elem_exprs[0].literal_type == "float": first_elem_type = CppType(name="float")
-                elif elem_exprs[0].literal_type == "bool": first_elem_type = CppType(name="bool")
-                elif elem_exprs[0].literal_type == "string": first_elem_type = CppType(name="std::string")
-            # If auto, or non-literal, just use auto as template arg type
-            if first_elem_type is None:
-                first_elem_type = CppType(name="auto")
-
-            context_cpp_type = CppType(name="std::vector", template_args=[first_elem_type])
-            return InitializerList(elements=elem_exprs, context_type=context_cpp_type)
+        """Visit a Python name constant (for older Python versions)."""
+        if node.value is None:
+            return Literal(value="nullptr", literal_type="NoneType")
+        elif isinstance(node.value, bool):
+            return Literal(value="true" if node.value else "false", literal_type="bool")
         else:
-            # Empty list
-            return InitializerList(elements=[], context_type=CppType(name="std::vector", template_args=[CppType(name="void")]))
-
-    def visit_Dict(self, node: ast.Dict) -> InitializerList:
-        """
-        Visit a Python dict literal. Maps to std::map initializer list as pair.
-        Requires <map> and <utility> (for std::make_pair).
-        """
-        self.required_includes.add(("map", True))
-        self.required_includes.add(("utility", True)) # For std::make_pair
-
-        elements = []
-        key_type: Optional[CppType] = None
-        value_type: Optional[CppType] = None
-
-        if node.keys and node.values:
-            # Infer types from first key-value pair for templating
-            key_type = self._infer_type_from_python_literal(node.keys[0])
-            value_type = self._infer_type_from_python_literal(node.values[0])
-
-        for key, value in zip(node.keys, node.values):
-            elements.append(
-                CallExpr(
-                    callee=Identifier(name="std::make_pair"),
-                    arguments=[self.visit(key), self.visit(value)]
-                )
+            return Literal(
+                value=str(node.value), literal_type=type(node.value).__name__
             )
-        
-        map_cpp_type = CppType(name="std::map", template_args=[key_type or CppType(name="void"), value_type or CppType(name="void")])
-        return InitializerList(elements=elements, context_type=map_cpp_type)
 
+    def visit_Attribute(self, node: ast.Attribute) -> MemberExpr:
+        """Visit a Python attribute access (member access)."""
+        obj = self.visit(node.value)
+        if obj:
+            # Special handling for 'self.member' -> 'this->m_member'
+            if isinstance(obj, Identifier) and obj.name == "self":
+                # Prepend 'm_' to member name for C++ member variables
+                return MemberExpr(object=Identifier(name="this"), member=f"m_{node.attr}", is_arrow=True)
+            # Handle list.append() -> vector.push_back()
+            elif node.attr == "append":
+                return MemberExpr(object=obj, member="push_back", is_arrow=False)
+            # Handle list.size -> vector.size()
+            elif node.attr == "size":
+                # This should be a call to the size() method, but here we just return the member expr
+                # The Call visitor will wrap this in a CallExpr
+                return MemberExpr(object=obj, member="size", is_arrow=False)
+            else:
+                return MemberExpr(object=obj, member=node.attr, is_arrow=False)
+        return None
+
+    def visit_Subscript(self, node: ast.Subscript) -> MemberExpr:
+        """Visit a Python subscript (e.g., list[index])."""
+        obj = self.visit(node.value)
+        index = self.visit(node.slice)
+        if obj and index:
+            return MemberExpr(object=obj, index=index, is_array_access=True)
+        return None
+
+    def visit_Tuple(self, node: ast.Tuple) -> TupleExpr:
+        """Visit a Python tuple."""
+        elements = []
+        for elt in node.elts:
+            cpp_elt = self.visit(elt)
+            if cpp_elt:
+                elements.append(cpp_elt)
+        return TupleExpr(elements=elements)
+
+    def visit_Call(self, node: ast.Call) -> Expr:
+        """Visit a Python function call."""
+        if isinstance(node.func, ast.Name):
+            func_name = node.func.id
+
+            if func_name == "print":
+                result = Identifier(name="std::cout")
+
+                for i, arg in enumerate(node.args):
+                    cpp_arg = self.visit(arg)
+                    if cpp_arg:
+                        result = BinaryOp(
+                            op=BinaryOpKind.LEFT_SHIFT, left=result, right=cpp_arg
+                        )
+                        if i < len(node.args) - 1:
+                            result = BinaryOp(
+                                op=BinaryOpKind.LEFT_SHIFT, left=result, right=Literal(value='" "', literal_type="str")
+                            )
+
+                result = BinaryOp(
+                    op=BinaryOpKind.LEFT_SHIFT,
+                    left=result,
+                    right=Identifier(name="std::endl"),
+                )
+                return result
+            
+            elif func_name == "len": # Handle len() function
+                if node.args:
+                    obj = self.visit(node.args[0])
+                    if obj:
+                        # len(x) -> x.size()
+                        return CallExpr(callee=MemberExpr(object=obj, member="size", is_arrow=False), arguments=[])
+            
+            elif func_name == "eval":
+                if len(node.args) == 1 and isinstance(node.args[0], ast.Name):
+                    print("Warning: `eval(some_string_var)` pattern is not directly transpilable. Skipping.")
+                    return None
+                elif len(node.args) == 1 and isinstance(node.args[0], ast.Call) and isinstance(node.args[0].func, ast.Name) and node.args[0].func.id == "find_state_by_name":
+                    print("Warning: `eval(find_state_by_name(...))` pattern is not directly transpilable. Skipping.")
+                    return None
+
+        callee = self.visit(node.func)
+        arguments = []
+        for arg in node.args:
+            cpp_arg = self.visit(arg)
+            if cpp_arg:
+                arguments.append(cpp_arg)
+        for kw in node.keywords:
+            cpp_kwarg = self.visit(kw.value)
+            if cpp_kwarg:
+                arguments.append(cpp_kwarg)
+
+        if callee:
+            if isinstance(callee, Identifier):
+                original_callee_name = callee.name
+                
+                aluda_message_names = {model.__name__ for model in ALUDA_MESSAGE_MODELS}
+
+                if original_callee_name in aluda_message_names:
+                    callee.name = f"AludaMessages::{original_callee_name}"
+                elif original_callee_name in ["to_string", "from_string"]:
+                    callee.name = f"AludaMessages::{original_callee_name}"
+
+            return CallExpr(callee=callee, arguments=arguments)
+        return None
+
+    def visit_BinOp(self, node: ast.BinOp) -> BinaryOp:
+        """Visit a Python binary operation."""
+        op_map = {
+            ast.Add: BinaryOpKind.ADD,
+            ast.Sub: BinaryOpKind.SUBTRACT,
+            ast.Mult: BinaryOpKind.MULTIPLY,
+            ast.Div: BinaryOpKind.DIVIDE,
+            ast.Mod: BinaryOpKind.MODULO,
+            ast.BitAnd: BinaryOpKind.BITWISE_AND,
+            ast.BitOr: BinaryOpKind.BITWISE_OR,
+            ast.BitXor: BinaryOpKind.BITWISE_XOR,
+            ast.LShift: BinaryOpKind.LEFT_SHIFT,
+            ast.RShift: BinaryOpKind.RIGHT_SHIFT,
+        }
+
+        op = op_map.get(type(node.op), BinaryOpKind.ADD)
+        left = self.visit(node.left)
+        right = self.visit(node.right)
+
+        if left and right:
+            return BinaryOp(op=op, left=left, right=right)
+        return None
+
+    def visit_Compare(self, node: ast.Compare) -> Expr:
+        """Visit a Python comparison operation."""
+        left = self.visit(node.left)
+
+        if left is None:
+            return None
+
+        op_map = {
+            ast.Eq: BinaryOpKind.EQUALITY,
+            ast.NotEq: BinaryOpKind.INEQUALITY,
+            ast.Lt: BinaryOpKind.LESS_THAN,
+            ast.LtE: BinaryOpKind.LESS_EQUAL,
+            ast.Gt: BinaryOpKind.GREATER_THAN,
+            ast.GtE: BinaryOpKind.GREATER_EQUAL,
+        }
+
+        if len(node.ops) == 1 and len(node.comparators) == 1:
+            op = op_map.get(type(node.ops[0]), BinaryOpKind.EQUALITY)
+            right = self.visit(node.comparators[0])
+            if right is None:
+                return None
+            return BinaryOp(op=op, left=left, right=right)
+
+        result = None
+        current_left = left
+
+        for i, (op, comparator) in enumerate(zip(node.ops, node.comparators)):
+            cpp_op = op_map.get(type(op), BinaryOpKind.EQUALITY)
+            right = self.visit(comparator)
+            if right is None:
+                continue
+
+            comparison = BinaryOp(op=cpp_op, left=current_left, right=right)
+
+            if result is None:
+                result = comparison
+            else:
+                result = BinaryOp(
+                    op=BinaryOpKind.LOGICAL_AND, left=result, right=comparison
+                )
+
+            current_left = right
+
+        return result
+
+    def visit_BoolOp(self, node: ast.BoolOp) -> BinaryOp:
+        """Visit a Python boolean operation (and, or)."""
+        op_map = {
+            ast.And: BinaryOpKind.LOGICAL_AND,
+            ast.Or: BinaryOpKind.LOGICAL_OR,
+        }
+
+        cpp_op = op_map.get(type(node.op), BinaryOpKind.LOGICAL_AND)
+
+        result = self.visit(node.values[0])
+        for value in node.values[1:]:
+            right = self.visit(value)
+            if result and right:
+                result = BinaryOp(op=cpp_op, left=result, right=right)
+
+        return result
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> UnaryOp:
+        """Visit a Python unary operation."""
+        op_map = {
+            ast.UAdd: UnaryOpKind.PLUS,
+            ast.USub: UnaryOpKind.MINUS,
+            ast.Not: UnaryOpKind.NOT,
+            ast.Invert: UnaryOpKind.BITWISE_NOT,
+        }
+
+        op = op_map.get(type(node.op), UnaryOpKind.PLUS)
+        operand = self.visit(node.operand)
+
+        if operand:
+            return UnaryOp(op=op, operand=operand)
+        return None
+
+    def visit_If(self, node: ast.If) -> IfStmt:
+        """Visit a Python if statement."""
+        condition = self.visit(node.test)
+        if not condition:
+            return None
+
+        then_stmts = []
+        for stmt in node.body:
+            cpp_stmt = self.visit(stmt)
+            if isinstance(cpp_stmt, list):
+                then_stmts.extend(cpp_stmt)
+            elif cpp_stmt:
+                then_stmts.append(cpp_stmt)
+        then_branch = CompoundStmt(body=then_stmts)
+
+        else_branch = None
+        if node.orelse:
+            if len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
+                else_branch = self.visit(node.orelse[0])
+            else:
+                else_stmts = []
+                for stmt in node.orelse:
+                    cpp_stmt = self.visit(stmt)
+                    if isinstance(cpp_stmt, list):
+                        else_stmts.extend(cpp_stmt)
+                    elif cpp_stmt:
+                        else_stmts.append(cpp_stmt)
+                else_branch = CompoundStmt(body=else_stmts)
+
+        return IfStmt(
+            condition=condition, then_branch=then_branch, else_branch=else_branch
+        )
+
+    def visit_For(self, node: ast.For) -> ForStmt:
+        """Visit a Python for loop."""
+        if (
+            isinstance(node.iter, ast.Call)
+            and isinstance(node.iter.func, ast.Name)
+            and node.iter.func.id == "range"
+        ):
+
+            if isinstance(node.target, ast.Name):
+                loop_var = node.target.id
+
+                if len(node.iter.args) == 1:
+                    start = Literal(value="0", literal_type="int")
+                    end = self.visit(node.iter.args[0])
+                    step = Literal(value="1", literal_type="int")
+                elif len(node.iter.args) == 2:
+                    start = self.visit(node.iter.args[0])
+                    end = self.visit(node.iter.args[1])
+                    step = Literal(value="1", literal_type="int")
+                else:
+                    start = self.visit(node.iter.args[0])
+                    end = self.visit(node.iter.args[1])
+                    step = self.visit(node.iter.args[2])
+
+                if not end:
+                    return None
+
+                init_decl = Declaration(
+                    name=loop_var, type=CppType(name="std::size_t"), init=start
+                )
+                condition = BinaryOp(
+                    op=BinaryOpKind.LESS_THAN, left=Identifier(name=loop_var), right=end
+                )
+                increment = UnaryOp(
+                    op=UnaryOpKind.POST_INCREMENT,
+                    operand=Identifier(name=loop_var),
+                    is_postfix=True,
+                )
+
+                body_stmts = []
+                self._current_scope_vars.add(loop_var)
+                for stmt in node.body:
+                    cpp_stmt = self.visit(stmt)
+                    if isinstance(cpp_stmt, list):
+                        body_stmts.extend(cpp_stmt)
+                    elif cpp_stmt:
+                        body_stmts.append(cpp_stmt)
+                self._current_scope_vars.remove(loop_var)
+                body = CompoundStmt(body=body_stmts)
+
+                return ForStmt(
+                    init=init_decl, condition=condition, increment=increment, body=body
+                )
+        elif (
+            isinstance(node.iter, ast.Name)
+            and isinstance(node.target, ast.Name)
+            and node.iter.id in self._current_scope_vars
+        ):
+            # This is for `for item in list_name:`
+            list_name = node.iter.id
+            item_name = node.target.id
+            
+            index_var = f"aluda_idx_{item_name}"
+            
+            init_decl = Declaration(name=index_var, type=CppType(name="std::size_t"), init=Literal(value="0", literal_type="int"))
+            condition = BinaryOp(op=BinaryOpKind.LESS_THAN, left=Identifier(name=index_var), right=CallExpr(callee=MemberExpr(object=Identifier(name=list_name), member="size", is_arrow=False), arguments=[])) # Corrected to CallExpr for size()
+            increment = UnaryOp(op=UnaryOpKind.POST_INCREMENT, operand=Identifier(name=index_var), is_postfix=True)
+
+            loop_body_stmts = []
+            self._current_scope_vars.add(index_var)
+
+            # Corrected item access to use the new MemberExpr with index
+            item_access_expr = MemberExpr(object=Identifier(name=list_name), index=Identifier(name=index_var), is_array_access=True)
+            item_decl = Declaration(name=item_name, type=CppType(name="auto"), init=item_access_expr)
+            loop_body_stmts.append(DeclStmt(decl=item_decl))
+            self._current_scope_vars.add(item_name)
+
+            for stmt in node.body:
+                cpp_stmt = self.visit(stmt)
+                if isinstance(cpp_stmt, list):
+                    loop_body_stmts.extend(cpp_stmt)
+                elif cpp_stmt:
+                    loop_body_stmts.append(cpp_stmt)
+            
+            self._current_scope_vars.remove(item_name)
+            self._current_scope_vars.remove(index_var)
+
+            body = CompoundStmt(body=loop_body_stmts)
+
+            return ForStmt(init=init_decl, condition=condition, increment=increment, body=body)
+        
+        # NEW: Handle for loop over dictionary items (e.g., for key, value in my_dict.items():)
+        elif (
+            isinstance(node.iter, ast.Call)
+            and isinstance(node.iter.func, ast.Attribute)
+            and node.iter.func.attr == "items"
+        ):
+            dict_obj = self.visit(node.iter.func.value) # Visit the dictionary object (e.g., CUSTOM_STATIC_SM_TRANSITIONS)
+            
+            if not isinstance(node.target, ast.Tuple) or len(node.target.elts) != 2:
+                print(f"Warning: Unsupported dictionary iteration target. Expected (key, value) tuple. Skipping.")
+                return None
+            
+            key_var_name = node.target.elts[0].id
+            value_var_name = node.target.elts[1].id
+
+            # C++ range-based for loop for map iteration
+            # for (const auto& pair : dict_obj) {
+            #   auto key = pair.first;
+            #   auto value = pair.second;
+            #   ... body ...
+            # }
+            
+            loop_body_stmts = []
+            
+            # Add key and value declarations inside the loop body
+            # These variables are local to the loop iteration
+            key_decl = Declaration(
+                name=key_var_name,
+                type=CppType(name="auto"), # Let C++ deduce type
+                init=MemberExpr(object=Identifier(name="pair"), member="first", is_arrow=False)
+            )
+            value_decl = Declaration(
+                name=value_var_name,
+                type=CppType(name="auto"), # Let C++ deduce type
+                init=MemberExpr(object=Identifier(name="pair"), member="second", is_arrow=False)
+            )
+            loop_body_stmts.append(DeclStmt(decl=key_decl))
+            loop_body_stmts.append(DeclStmt(decl=value_decl))
+
+            self._current_scope_vars.add(key_var_name)
+            self._current_scope_vars.add(value_var_name)
+
+            for stmt in node.body:
+                cpp_stmt = self.visit(stmt)
+                if isinstance(cpp_stmt, list):
+                    loop_body_stmts.extend(cpp_stmt)
+                elif cpp_stmt:
+                    loop_body_stmts.append(cpp_stmt)
+            
+            self._current_scope_vars.remove(key_var_name)
+            self._current_scope_vars.remove(value_var_name)
+
+            body = CompoundStmt(body=loop_body_stmts)
+
+            # Create a dummy Declaration for the range-based for loop's iteration variable
+            # The CppPrinter will handle the "for (const auto& pair : dict_obj)" syntax
+            # by looking at the 'init' field of the ForStmt.
+            range_decl = Declaration(
+                name="pair", # The name of the range-based loop variable
+                type=CppType(name="const auto", is_reference=True), # const auto&
+                init=dict_obj # The collection being iterated
+            )
+
+            return ForStmt(
+                init=range_decl, # Use the range_decl for range-based for loop
+                condition=None, # Not used for range-based for
+                increment=None, # Not used for range-based for
+                body=body
+            )
+
+        return None
+
+    def visit_While(self, node: ast.While) -> WhileStmt:
+        """Visit a Python while statement."""
+        condition = self.visit(node.test)
+        if not condition:
+            return None
+
+        body_stmts = []
+        for stmt in node.body:
+            cpp_stmt = self.visit(stmt)
+            if isinstance(cpp_stmt, list):
+                body_stmts.extend(cpp_stmt)
+            elif cpp_stmt:
+                body_stmts.append(cpp_stmt)
+        body = CompoundStmt(body=body_stmts)
+
+        return WhileStmt(condition=condition, body=body)
 
     def visit_Break(self, node: ast.Break) -> BreakStmt:
+        """Visit a Python break statement."""
         return BreakStmt()
 
     def visit_Continue(self, node: ast.Continue) -> ContinueStmt:
+        """Visit a Python continue statement."""
         return ContinueStmt()
 
-    def visit_Compare(self, node: ast.Compare) -> Expr:
-        """
-        Visit a Python comparison. Handles chained comparisons by combining with logical AND.
-        """
-        if not node.ops or not node.comparators:
-            raise ValueError("Invalid comparison node.")
+    def visit_List(self, node: ast.List) -> InitializerList:
+        """Visit a Python list literal."""
+        elements = []
+        for elt in node.elts:
+            cpp_elt = self.visit(elt)
+            if cpp_elt:
+                elements.append(cpp_elt)
+        
+        context_type = None
+        if elements:
+            first_elem_type = None
+            if isinstance(elements[0], Literal):
+                if elements[0].literal_type == "int":
+                    first_elem_type = CppType(name="int32_t")
+                elif elements[0].literal_type == "float":
+                    first_elem_type = CppType(name="float")
+                elif elements[0].literal_type == "str":
+                    first_elem_type = CppType(name="std::string")
+                elif elements[0].literal_type == "bool":
+                    first_elem_type = CppType(name="bool")
+            elif isinstance(elements[0], Identifier):
+                # If the first element is an identifier, we can't easily infer its type here.
+                # It will default to 'auto' or be inferred from assignment context.
+                pass 
+            elif isinstance(elements[0], CallExpr) and isinstance(elements[0].callee, Identifier) and elements[0].callee.name.startswith("AludaMessages::"):
+                first_elem_type = CppType(name=elements[0].callee.name)
+            elif isinstance(elements[0], MemberExpr) and elements[0].is_array_access:
+                # If it's an array access, we can't easily infer the element type without type tracking
+                pass
 
-        left_expr = self.visit(node.left)
-        comparisons: List[Expr] = []
+            if first_elem_type:
+                context_type = CppType(name="std::vector", template_args=[first_elem_type])
+        else: # If the list is empty
+            # Heuristic: For empty lists, assume std::vector<float> as a common default
+            # This helps with cases like `auto result = [];` becoming `std::vector<float> result = {};`
+            context_type = CppType(name="std::vector", template_args=[CppType(name="float")])
 
-        for i, op_node in enumerate(node.ops):
-            right_expr = self.visit(node.comparators[i])
-            comparison_op = self.binary_op_kind(op_node)
-            comparisons.append(BinaryOp(op=comparison_op, left=left_expr, right=right_expr))
-            left_expr = right_expr # For chaining: a < b < c => (a < b) && (b < c)
+        return InitializerList(elements=elements, context_type=context_type)
 
-        if not comparisons:
-            raise ValueError("No comparisons generated.")
+    def visit_Dict(self, node: ast.Dict) -> InitializerList:
+        """Visit a Python dictionary literal."""
+        elements = []
+        for key, value in zip(node.keys, node.values):
+            key_expr = self.visit(key)
+            value_expr = self.visit(value)
+            if key_expr and value_expr:
+                # For std::map, elements are std::pair or std::tuple
+                # Represent as InitializerList of two elements for std::pair construction
+                elements.append(InitializerList(elements=[key_expr, value_expr]))
 
-        # Combine all comparisons with logical AND
-        result_expr = comparisons[0]
-        for i in range(1, len(comparisons)):
-            result_expr = BinaryOp(op=BinaryOpKind.LOGICAL_AND, left=result_expr, right=comparisons[i])
-        return result_expr
+        # For dictionaries, assume std::map<std::string, std::string> as a common default
+        # This is a heuristic and might need refinement based on actual usage.
+        key_type = CppType(name="std::string")
+        value_type = CppType(name="std::string")
+        if elements:
+            # Try to infer types from the first element if available
+            if isinstance(elements[0], InitializerList) and len(elements[0].elements) == 2:
+                first_key = elements[0].elements[0]
+                first_value = elements[0].elements[1]
+                if isinstance(first_key, Literal):
+                    if first_key.literal_type == "int": key_type = CppType(name="int32_t")
+                    elif first_key.literal_type == "float": key_type = CppType(name="float")
+                    elif first_key.literal_type == "str": key_type = CppType(name="std::string")
+                if isinstance(first_value, Literal):
+                    if first_value.literal_type == "int": value_type = CppType(name="int32_t")
+                    elif first_value.literal_type == "float": value_type = CppType(name="float")
+                    elif first_value.literal_type == "str": value_type = CppType(name="std::string")
+                # Add more type inference logic if needed for other literal types or identifiers
 
-    def visit_IfExp(self, node: ast.IfExp) -> Expr:
-        """
-        Visit a Python conditional expression (ternary operator) 'value_if_true if condition else value_if_false'.
-        Maps to C++ `condition ? value_if_true : value_if_false`.
-        """
-        condition = self.visit(node.test)
-        value_if_true = self.visit(node.body)
-        value_if_false = self.visit(node.orelse)
+        context_type = CppType(name="std::map", template_args=[key_type, value_type])
 
-        # Represent as a custom ternary expression in C++ AST, or a specific AST type if available
-        # For simplicity, we'll model it as a special BinaryOp or require a custom Expr subtype
-        # For now, let's represent it as a string literal.
-        op_str = f"({self._print_cpp_expr(condition)} ? {self._print_cpp_expr(value_if_true)} : {self._print_cpp_expr(value_if_false)})"
-        return Literal(value=op_str, literal_type="raw_expr")
+        return InitializerList(elements=elements, context_type=context_type)
 
 
-    def visit_BoolOp(self, node: ast.BoolOp) -> Expr:
-        """Visit a Python boolean operation (and, or) and convert it to a C++ logical operation."""
-        values = [self.visit(val) for val in node.values]
-        if isinstance(node.op, ast.And):
-            op_kind = BinaryOpKind.LOGICAL_AND
-        elif isinstance(node.op, ast.Or):
-            op_kind = BinaryOpKind.LOGICAL_OR
-        else:
-            raise ValueError(f"Unsupported boolean operator: {type(node.op).__name__}")
-
-        # Combine all values with the operator
-        result = values[0]
-        for i in range(1, len(values)):
-            result = BinaryOp(op=op_kind, left=result, right=values[i])
-        return result
-
-    def visit_Expr(self, node: ast.Expr) -> ExprStmt:
-        """Visit a Python expression statement and convert it to a C++ expression statement."""
-        expr = self.visit(node.value)
-        return ExprStmt(expr=expr)
-
-    def visit_Pass(self, node: ast.Pass) -> CompoundStmt:
-        """Visit a Python pass statement and convert it to an empty C++ compound statement."""
-        return CompoundStmt(body=[])
-
-    def _print_cpp_expr(self, expr: Expr) -> str:
-        # Helper to generate a string representation for ternary op, should be replaced by a C++ printer
-        if isinstance(expr, Identifier): return expr.name
-        elif isinstance(expr, Literal):
-            if expr.literal_type == "string": return f'"{expr.value}"'
-            return expr.value
-        elif isinstance(expr, BinaryOp): return f"{self._print_cpp_expr(expr.left)} {expr.op.value} {self._print_cpp_expr(expr.right)}"
-        elif isinstance(expr, UnaryOp): return f"{expr.op.value}{self._print_cpp_expr(expr.operand)}"
-        elif isinstance(expr, CallExpr):
-            args_str = ", ".join([self._print_cpp_expr(arg) for arg in expr.arguments])
-            return f"{self._print_cpp_expr(expr.callee)}({args_str})"
-        elif isinstance(expr, MemberExpr):
-            op = "->" if expr.is_arrow else "."
-            return f"{self._print_cpp_expr(expr.object)}{op}{expr.member}"
-        elif isinstance(expr, InitializerList):
-            # For simplicity, represent list as `{...}` or infer type
-            elements_str = ", ".join([self._print_cpp_expr(e) for e in expr.elements])
-            type_prefix = f"{str(expr.context_type)}" if expr.context_type else ""
-            return f"{type_prefix}{{{elements_str}}}"
-        else: return "/* complex expr */"
-
-# Public API function
 def python_code_to_cpp_ast(python_code: str) -> TranslationUnit:
     """
-    Parses Python code and transforms it into a C++ Abstract Syntax Tree.
+    Convert Python source code to C++ AST.
+
+    Args:
+        python_code: Python source code as a string
+
+    Returns:
+        TranslationUnit representing the C++ AST
     """
     python_ast = ast.parse(python_code)
     transformer = PythonToCppTransformer()

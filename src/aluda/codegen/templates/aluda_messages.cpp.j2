@@ -1,0 +1,13 @@
+#include "AludaMessages.hpp"
+
+namespace AludaMessages {
+
+{% for serialization_impl in serialization_implementations %}
+{{ serialization_impl }}
+{% endfor %}
+
+{% for deserialization_impl in deserialization_implementations %}
+{{ deserialization_impl }}
+{% endfor %}
+
+} // namespace AludaMessages

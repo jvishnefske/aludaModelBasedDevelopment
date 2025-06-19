@@ -1,67 +1,142 @@
+{# src/aluda/codegen/templates/component.cpp.j2 #}
+
 #include "{{ component.name }}.hpp"
-#include <iostream> // For std::cout/cerr (for telemetry, events, debugging)
-#include <stdexcept> // For exceptions
-#include <utility> // For std::tie in C++11+ (tuple unpacking like behavior)
+#include <iostream> // For MVP logging
+#include <stdexcept> // For std::runtime_error
+#include <tuple> // For std::get
 
-{% if component.namespace %}
-namespace {{ component.namespace }} {
-{% endif %}
+namespace {{ component.name }} {
 
-// --- Constructor & Destructor ---
 {{ component.name }}::{{ component.name }}(const char* compName) :
     AludaComponentBase(compName)
-{% for tlm in component.telemetry %}
-    , m_{{ tlm.name }}() // Initialize telemetry members to default values
-{% endfor %}
-{% for channel in component.channels if channel.direction == "output" %}
-    , m_{{ channel.name }}SendFn(nullptr) // Initialize output function pointer
-{% endfor %}
+{% if component.state_machine %}
+    , m_sm_context() // Initialize state machine context first if present
+{% endif %}
 {% if component.name == "RK45Solver" %}
-    , m_config_received(false)
+    , m_config_received(false) // Initialize RK45Solver specific members next
     , m_rk45_config()
 {% endif %}
+{% for telemetry in component.telemetry %}
+    , m_{{ telemetry.name }}() // Then initialize telemetry members
+{% endfor %}
+{% for channel in component.channels if channel.direction == "output" %}
+    , m_send_{{ channel.name }}(nullptr) // Finally, initialize output function pointers
+{% endfor %}
 {}
 
 {{ component.name }}::~{{ component.name }}() {}
 
-// --- Initialization ---
 void {{ component.name }}::init() {
-    // Perform any component-specific initialization here
-    // AludaComponentBase::init(); // Call base class init if needed
-    
-    // Initialize telemetry values (e.g., to zero or safe defaults)
-    // For string types, ensures they are not null pointers
-{% for tlm in component.telemetry %}
-    // m_{{ tlm.name }} = {}; // (default-initializes based on type, already done by constructor)
-{% endfor %}
     std::cout << "[INFO] {{ component.name }} component initialized." << std::endl;
+    {% if component.state_machine %}
+    // Perform initial state entry action
+    enterState(m_sm_context.current_state_name);
+    {% endif %}
 }
 
-// --- Commands Implementation ---
-{% for cmd in component.commands %}
-void {{ component.name }}::{{ cmd.name }}_cmdHandler(
-    {%- for arg in cmd.args -%}
-        const {{ "AludaMessages::" if arg.arg_type in all_message_types and arg.arg_type not in ["bool", "int", "float", "double", "string", "std::string"] else "" }}{{ arg.arg_type }}& {{ arg.name }}
-        {%- if not loop.last -%}, {% endif -%}
-    {%- endfor -%}
-) {
-    // Command: {{ cmd.name }} received.
-    std::cout << "[CMD] {{ component.name }} received command: {{ cmd.name }}";
-    {% if cmd.args %}
+// --- Channel Handlers ---
+{% for channel in component.channels %}
+    {% if channel.direction == "input" %}
+void {{ component.name }}::handle_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg) {
+    std::cout << "[CH-IN] {{ component.name }}::handle_{{ channel.name }} received data." << std::endl;
+
+    // Example logic for Thermostat's sensorInput
+    {% if component.name == "Thermostat" and channel.name == "sensorInput" %}
+    this->m_sm_context.current_sensor_temperature = msg.temperature_celsius; // Update SM context
+
+    // Based on temperature, dispatch event to State Machine
+    if (this->m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::HEAT) {
+        if (this->is_heat_required(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature, AludaMessages::to_string(this->m_sm_context.current_thermostat_mode))) {
+            this->dispatchStateMachineEvent("TEMP_TOO_LOW_AND_HEAT_MODE");
+        } else if (this->is_heat_no_longer_required(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature)) {
+             this->dispatchStateMachineEvent("TEMP_JUST_RIGHT");
+        }
+    } else if (this->m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::COOL) {
+        if (this->is_cool_required(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature, AludaMessages::to_string(this->m_sm_context.current_thermostat_mode))) {
+            this->dispatchStateMachineEvent("TEMP_TOO_HIGH_AND_COOL_MODE");
+        } else if (this->is_cool_no_longer_required(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature)) {
+             this->dispatchStateMachineEvent("TEMP_JUST_RIGHT");
+        }
+    }
+    // Also include safety checks always
+    if (this->is_temp_dangerously_high(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature)) {
+        this->dispatchStateMachineEvent("TEMP_TOO_HIGH");
+    }
+    if (this->is_temp_dangerously_low(this->m_sm_context.current_sensor_temperature, this->m_sm_context.target_temperature)) {
+        this->dispatchStateMachineEvent("TEMP_TOO_LOW");
+    }
+
+    // Update telemetry
+    this->updateTelemetry_CurrentTemperature(this->m_sm_context.current_sensor_temperature);
+    this->updateTelemetry_TargetTemperature(this->m_sm_context.target_temperature);
+    this->updateTelemetry_CurrentThermostatMode(AludaMessages::to_string(this->m_sm_context.current_thermostat_mode));
+    this->updateTelemetry_CurrentThermostatState(this->m_sm_context.current_state_name);
+    {% endif %}
+
+    // Example logic for RK45Solver
+    {% if component.name == "RK45Solver" and channel.name == "state_time_in" %}
+    if (!this->m_config_received) {
+        std::cerr << "[ERROR] {{ component.name }}: Config not received before state_time_in. Skipping step." << std::endl;
+        return;
+    }
+    float current_time = msg.values[0];
+    std::vector<float> current_state_values(msg.values.begin() + 1, msg.values.end());
+
+    // Call static member function
+    auto rk_result = {{ component.name }}::run_rk45_step(current_time, current_state_values, this->m_rk45_config.step_size);
+    float new_time = std::get<0>(rk_result);
+    std::vector<float> new_state_values = std::get<1>(rk_result);
+
+    AludaMessages::VectorState integrated_state_out;
+    integrated_state_out.values.push_back(new_time);
+    for (float val : new_state_values) {
+        integrated_state_out.values.push_back(val);
+    }
+    
+    this->send_integrated_state_time_out(integrated_state_out);
+    
+    this->updateTelemetry_LastComputedStepSize(this->m_rk45_config.step_size);
+    this->updateTelemetry_IntegrationTime(new_time);
+    {% endif %}
+
+    {% if component.name == "RK45Solver" and channel.name == "config_in" %}
+    this->m_rk45_config = msg;
+    this->m_config_received = true;
+    std::cout << "[INFO] {{ component.name }}: Config received: step_size=" << msg.step_size << ", tolerance=" << msg.tolerance << std::endl;
+    {% endif %}
+}
+    {% elif channel.direction == "output" %}
+void {{ component.name }}::connect_{{ channel.name }}({{ channel.name | title }}SendFn fn) {
+    this->m_send_{{ channel.name }} = fn;
+    std::cout << "[INFO] {{ component.name }} output channel '{{ channel.name }}' connected." << std::endl;
+}
+
+void {{ component.name }}::send_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg) {
+    if (this->m_send_{{ channel.name }}) {
+        this->m_send_{{ channel.name }}(msg);
+    } else {
+        std::cerr << "[ERROR] {{ component.name }}::send_{{ channel.name }}: Output channel not connected. Message dropped!" << std::endl;
+    }
+}
+    {% endif %}
+{% endfor %}
+
+// --- Command Handlers ---
+{% for command in component.commands %}
+void {{ component.name }}::{{ command.name }}({% for arg in command.args %}{% if arg.pass_by == "value" %}{{ "AludaMessages::" if arg.arg_type in ["ThermostatMode"] else "" }}{{ arg.arg_type }} {{ arg.name }}{% else %}const {{ "AludaMessages::" if arg.arg_type in ["ThermostatMode", "ThermostatControlCmd"] else "" }}{{ arg.arg_type }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}) {
+    std::cout << "[CMD] {{ component.name }} received command: {{ command.name }}";
+    {% if command.args %}
     std::cout << " with args: ";
-    {% for arg in cmd.args %}
+    {% for arg in command.args %}
     std::cout << "{{ arg.name }}=";
-    // TODO: Add actual printing for complex types or use a to_string helper
-    {% if arg.arg_type in all_message_types and arg.arg_type not in ["bool", "int", "float", "double", "string", "std::string"] %}
-        {% if arg.arg_type.endswith("Mode") %} // Special case for Enum (ThermostatMode)
-    std::cout << AludaMessages::to_string({{ arg.name }}.mode); // Assuming 'mode' field for ThermostatControlCmd
-        {% else %}
-    std::cout << " (AludaMsg)"; // Simple print for complex types
-        {% endif %}
-    {% elif arg.arg_type == "float" or arg.arg_type == "double" or arg.arg_type == "int" or arg.arg_type == "bool" %}
+    {% if arg.arg_type in ["float", "int32_t", "bool"] %}
     std::cout << {{ arg.name }};
     {% elif arg.arg_type == "string" or arg.arg_type == "std::string" %}
     std::cout << {{ arg.name }};
+    {% elif arg.arg_type == "ThermostatMode" %}
+    std::cout << AludaMessages::to_string({{ arg.name }});
+    {% elif arg.arg_type == "ThermostatControlCmd" %}
+    std::cout << "mode=" << AludaMessages::to_string({{ arg.name }}.mode) << ", target_temp=" << {{ arg.name }}.target_temperature_celsius;
     {% else %}
     std::cout << " (unhandled type)";
     {% endif %}
@@ -71,169 +146,67 @@ void {{ component.name }}::{{ cmd.name }}_cmdHandler(
     std::cout << std::endl;
 
     // Example Command Logic based on Thermostat
-    {% if cmd.name == "setMode" %}
+    {% if component.name == "Thermostat" %}
+        {% if command.name == "setMode" %}
     // Update internal thermostat mode and target temperature context
-    m_sm_context.current_thermostat_mode = {{ cmd.args[0].name }}.mode;
-    m_sm_context.target_temperature = {{ cmd.args[0].name }}.target_temperature_celsius;
+    this->m_sm_context.current_thermostat_mode = {{ command.args[0].name }}.mode;
+    this->m_sm_context.target_temperature = {{ command.args[0].name }}.target_temperature_celsius;
     
     // Dispatch event to state machine based on the new mode
     std::string event_to_dispatch;
-    if (m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::HEAT) {
+    if (this->m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::HEAT) {
         event_to_dispatch = "MODE_CHANGED_TO_HEAT";
-    } else if (m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::COOL) {
+    } else if (this->m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::COOL) {
         event_to_dispatch = "MODE_CHANGED_TO_COOL";
     } else { // OFF
         event_to_dispatch = "MODE_CHANGED_TO_OFF";
     }
-    dispatchStateMachineEvent(event_to_dispatch); // Trigger SM transition
+    this->dispatchStateMachineEvent(event_to_dispatch); // Trigger SM transition
+        {% endif %}
     {% endif %}
 }
 {% endfor %}
 
-// --- Events Implementation ---
+// --- Event Emitters ---
 {% for event in component.events %}
-void {{ component.name }}::emit_{{ event.name }}(
-    {%- for arg in event.args -%}
-        const {{ "AludaMessages::" if arg.arg_type in all_message_types and arg.arg_type not in ["bool", "int", "float", "double", "string", "std::string"] else "" }}{{ arg.arg_type }}& {{ arg.name }}
-        {%- if not loop.last -%}, {% endif -%}
-    {%- endfor -%}
-) {
-    // Event: {{ event.name }} with format string "{{ event.format_string }}"
-    // This is a simplified print for demonstration; a real event logger would handle this.
-    std::cout << "[EVT:{{ event.severity }}] {{ component.name }}::{{ event.name }}: ";
-    // TODO: Implement actual formatting based on format_string and args.
-    // For now, just print arguments raw
+void {{ component.name }}::emit_{{ event.name }}({% for arg in event.args %}{% set type_name = 'std::string' if arg.arg_type == 'string' else arg.arg_type %}{% set qualified_type_name = "AludaMessages::" + type_name if type_name == "ThermostatMode" else type_name %}{% if arg.pass_by == "value" %}{{ qualified_type_name }} {{ arg.name }}{% else %}const {{ qualified_type_name }}& {{ arg.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}) {
+    std::cout << "[EVT:{{ event.severity | default('INFO') }}] {{ component.name }}::{{ event.name }}: ";
     {% for arg in event.args %}
-    // Assuming a simple way to print different types, needs to_string helpers for custom types
-    {% if arg.arg_type in all_message_types and arg.arg_type not in ["bool", "int", "float", "double", "string", "std::string"] %}
-        {% if arg.arg_type.endswith("Mode") %}
-    std::cout << AludaMessages::to_string({{ arg.name }});
-        {% else %}
-    std::cout << " (AludaMsg) "; // For custom messages, print a tag
-        {% endif %}
-    {% else %}
+    std::cout << "{{ arg.name }}=";
+    {% if arg.arg_type in ["float", "int32_t", "bool"] %}
     std::cout << {{ arg.name }};
+    {% elif arg.arg_type == "string" or arg.arg_type == "std::string" %}
+    std::cout << {{ arg.name }};
+    {% elif arg.arg_type == "ThermostatMode" %}
+    std::cout << AludaMessages::to_string({{ arg.name }});
+    {% else %}
+    std::cout << " (unhandled type)";
     {% endif %}
-    {% if not loop.last %} << " "; {% endif %}
+    {% if not loop.last %}std::cout << ", "; {% endif %}
     {% endfor %}
     std::cout << std::endl;
 }
 {% endfor %}
 
-// --- Channel Implementations ---
-// Input Channels
-{% for channel in component.channels if channel.direction == "input" %}
-void {{ component.name }}::{{ channel.name }}_recv(const AludaMessages::{{ channel.message_type }}& msg) {
-    // Input Channel: {{ channel.name }} received message of type {{ channel.message_type }}
-    std::cout << "[CH-IN] {{ component.name }}::{{ channel.name }} received data." << std::endl;
-
-    // Example logic for Thermostat's sensorInput
-    {% if component.name == "Thermostat" and channel.name == "sensorInput" %}
-    m_sm_context.current_sensor_temperature = msg.temperature_celsius; // Update SM context
-
-    // Based on temperature, dispatch event to State Machine
-    // Conditions check if heat/cool is required AT THAT INSTANT
-    // The SM will then transition if the state allows (e.g. not already heating)
-    if (m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::HEAT) {
-        if (this->is_heat_required(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature, AludaMessages::to_string(m_sm_context.current_thermostat_mode))) {
-            dispatchStateMachineEvent("TEMP_TOO_LOW_AND_HEAT_MODE"); // SM handles actual warming up
-        } else if (this->is_heat_no_longer_required(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature)) {
-             dispatchStateMachineEvent("TEMP_JUST_RIGHT"); // Turn off heater
-        }
-    } else if (m_sm_context.current_thermostat_mode == AludaMessages::ThermostatMode::COOL) {
-        if (this->is_cool_required(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature, AludaMessages::to_string(m_sm_context.current_thermostat_mode))) {
-            dispatchStateMachineEvent("TEMP_TOO_HIGH_AND_COOL_MODE"); // SM handles actual cooling down
-        } else if (this->is_cool_no_longer_required(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature)) {
-             dispatchStateMachineEvent("TEMP_JUST_RIGHT"); // Turn off cooler
-        }
-    }
-    // Also include safety checks always
-    if (this->is_temp_dangerously_high(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature)) {
-        dispatchStateMachineEvent("TEMP_TOO_HIGH"); // Safety shutdown
-    }
-    if (this->is_temp_dangerously_low(m_sm_context.current_sensor_temperature, m_sm_context.target_temperature)) {
-        dispatchStateMachineEvent("TEMP_TOO_LOW"); // Safety shutdown
-    }
-
-    // Update telemetry: current temperature, current mode, target temperature, current state
-    updateTelemetry_CurrentTemperature(m_sm_context.current_sensor_temperature);
-    updateTelemetry_TargetTemperature(m_sm_context.target_temperature);
-    updateTelemetry_CurrentThermostatMode(AludaMessages::to_string(m_sm_context.current_thermostat_mode));
-    updateTelemetry_CurrentThermostatState(m_sm_context.current_state_name);
-    {% endif %}
-
-    // Example logic for RK45Solver
-    {% if component.name == "RK45Solver" and channel.name == "state_time_in" %}
-    // RK45 processing
-    if (!m_config_received) {
-        std::cerr << "[ERROR] RK45Solver: Config not received before state_time_in. Skipping step." << std::endl;
-        return;
-    }
-    float current_time = msg.values[0]; // Assuming first element is time
-    std::vector<float> current_state_values(msg.values.begin() + 1, msg.values.end()); // Rest are state variables
-
-    // Call the generated RK45 step function
-    float new_time;
-    std::vector<float> new_state_values;
-    
-    // For C++17 structured bindings (requires specific compiler flags)
-    // std::tie(new_time, new_state_values) = this->run_rk45_step(current_time, current_state_values, m_rk45_config.step_size);
-    auto rk_result = this->run_rk45_step(current_time, current_state_values, m_rk45_config.step_size);
-    new_time = std::get<0>(rk_result);
-    new_state_values = std::get<1>(rk_result);
-
-    AludaMessages::VectorState integrated_state_out;
-    integrated_state_out.values.push_back(new_time); // Add new time
-    for (float val : new_state_values) { // Add new state values
-        integrated_state_out.values.push_back(val);
-    }
-    
-    // Send the result via output channel
-    integrated_state_time_out_send(integrated_state_out);
-    
-    // Update telemetry
-    updateTelemetry_LastComputedStepSize(m_rk45_config.step_size); // Assuming fixed, or actual adapted step
-    updateTelemetry_IntegrationTime(new_time);
-    {% endif %}
-
-    {% if component.name == "RK45Solver" and channel.name == "config_in" %}
-    m_rk45_config = msg;
-    m_config_received = true;
-    std::cout << "[INFO] RK45Solver: Config received: step_size=" << msg.step_size << ", tolerance=" << msg.tolerance << std::endl;
-    {% endif %}
-
-}
-{% endfor %}
-
-// Output Channels
-{% for channel in component.channels if channel.direction == "output" %}
-void {{ component.name }}::connect_{{ channel.name }}({{ channel.name | title }}SendFn fn) {
-    m_{{ channel.name }}SendFn = fn;
-    std::cout << "[INFO] {{ component.name }} output channel '{{ channel.name }}' connected." << std::endl;
-}
-
-void {{ component.name }}::{{ channel.name }}_send(const AludaMessages::{{ channel.message_type }}& msg) {
-    if (m_{{ channel.name }}SendFn) {
-        m_{{ channel.name }}SendFn(msg);
-    } else {
-        std::cerr << "[ERROR] {{ component.name }}::{{ channel.name }}: Output channel not connected. Message dropped!" << std::endl;
-    }
-}
-{% endfor %}
-
-// --- Telemetry Helpers ---
-{% for tlm in component.telemetry %}
-void {{ component.name }}::updateTelemetry_{{ tlm.name }}(const {{ "AludaMessages::" if tlm.data_type in all_message_types and tlm.data_type not in ["bool", "int", "float", "double", "string", "std::string"] else "" }}{{ tlm.data_type }}& value) {
+// --- Telemetry Update Methods ---
+{% for telemetry in component.telemetry %}
+void {{ component.name }}::updateTelemetry_{{ telemetry.name }}({% if telemetry.data_type == "float" %}float value{% elif telemetry.data_type == "int32_t" %}int32_t value{% elif telemetry.data_type == "bool" %}bool value{% elif telemetry.data_type == "string" or telemetry.data_type == "std::string" %}const std::string& value{% else %}const AludaMessages::{{ telemetry.data_type }}& value{% endif %}) {
     // Only update if value changed for ON_CHANGE frequency (otherwise always update)
-    if (m_{{ tlm.name }} != value) {
-        m_{{ tlm.name }} = value;
-        std::cout << "[TLM] {{ component.name }}: {{ tlm.name }}=";
-        // Generic print for telemetry
-        {% if tlm.data_type == "float" or tlm.data_type == "double" or tlm.data_type == "int" or tlm.data_type == "bool" %}
+    // For MVP, we'll always update and print for simplicity.
+    {% if telemetry.data_type == "float" or telemetry.data_type == "int32_t" or telemetry.data_type == "bool" or telemetry.data_type == "string" or telemetry.data_type == "std::string" %}
+    if (this->m_{{ telemetry.name }} != value) {
+    {% else %}
+    // For complex types, a deep comparison might be needed, or always update.
+    // For MVP, we'll always update and print.
+    { // Always update for complex types
+    {% endif %}
+        this->m_{{ telemetry.name }} = value;
+        std::cout << "[TLM] {{ component.name }}: {{ telemetry.name }}=";
+        {% if telemetry.data_type == "float" or telemetry.data_type == "int32_t" or telemetry.data_type == "bool" %}
         std::cout << value;
-        {% elif tlm.data_type == "string" or tlm.data_type == "std::string" %}
+        {% elif telemetry.data_type == "string" or telemetry.data_type == "std::string" %}
         std::cout << value;
-        {% elif tlm.data_type == "AludaMessages::ThermostatMode" %}
+        {% elif telemetry.data_type == "ThermostatMode" %}
         std::cout << AludaMessages::to_string(value);
         {% else %}
         std::cout << " (complex telemetry type)";
@@ -246,71 +219,75 @@ void {{ component.name }}::updateTelemetry_{{ tlm.name }}(const {{ "AludaMessage
 
 // --- State Machine Implementation ---
 {% if component.state_machine %}
+void {{ component.name }}::enterState(const std::string& state_name) {
+    std::cout << "[{{ component.name }}] Entering state: " << state_name << std::endl;
+    // Call entry actions based on state_name
+    {% for state in component.state_machine.states %}
+    if (state_name == "{{ state.name }}") {
+        {% if state.entry_action %}
+        this->{{ state.entry_action }}();
+        {% endif %}
+        // Dispatch valve state immediately after state change to update hardware
+        // For Thermostat:
+        {% if component.name == "Thermostat" %}
+        AludaMessages::ThermostatValveState valve_state;
+        if (state_name == "Heating") {
+            valve_state.heating_valve_open = true;
+            valve_state.cooling_valve_open = false;
+        } else if (state_name == "Cooling") {
+            valve_state.heating_valve_open = false;
+            valve_state.cooling_valve_open = true;
+        } else { // Off
+            valve_state.heating_valve_open = false;
+            valve_state.cooling_valve_open = false;
+        }
+        this->send_valveOutput(valve_state);
+        this->emit_ValveStatus(valve_state.heating_valve_open ? "OPEN" : "CLOSED",
+                         valve_state.cooling_valve_open ? "OPEN" : "CLOSED");
+        {% endif %}
+        return;
+    }
+    {% endfor %}
+}
+
+void {{ component.name }}::exitState(const std::string& state_name) {
+    std::cout << "[{{ component.name }}] Exiting state: " << state_name << std::endl;
+    // Call exit actions based on state_name
+    // Note: Exit actions can also be transition-specific. This handles state-level exit actions.
+    {% for state in component.state_machine.states %}
+    if (state_name == "{{ state.name }}") {
+        {% if state.exit_action %}
+        this->{{ state.exit_action }}();
+        {% endif %}
+        return;
+    }
+    {% endfor %}
+}
+
 void {{ component.name }}::dispatchStateMachineEvent(const std::string& event_name) {
-    std::string old_state_name = m_sm_context.current_state_name;
-    std::string new_state_name = executeStateMachineTransition(old_state_name, event_name);
+    std::string old_state_name = this->m_sm_context.current_state_name;
+    std::string new_state_name = this->executeStateMachineTransition(old_state_name, event_name);
 
     if (new_state_name != old_state_name) {
-        // Exit action of old state (if any)
-        {% for state in component.state_machine.states %}
-        if (old_state_name == "{{ state.name }}" && new_state_name != "{{ state.name }}") { // Only if different state
-            {% for transition in component.state_machine.transitions %}
-            {% if transition.from_state == state.name %} // Find a matching transition for current event
-            if (event_name == "{{ transition.event }}") { // And condition?
-                {% if transition.exit_action %}
-                this->{{ transition.exit_action }}(); // Call transition-specific exit action
-                {% elif state.exit_action %}
-                this->{{ state.exit_action }}(); // Else, call state's default exit action
-                {% endif %}
-                return; // Assume only one path taken.
-            }
-            {% endif %}
-            {% endfor %}
-            {% if state.exit_action %} // If no specific transition exit action
-                this->{{ state.exit_action }}();
-            {% endif %}
-        }
-        {% endfor %}
+        // Execute exit action of old state (if any)
+        this->exitState(old_state_name);
 
-        m_sm_context.current_state_name = new_state_name;
-        // Emit StateChanged event
-        emit_StateChanged(old_state_name, new_state_name);
-        // Update telemetry
-        updateTelemetry_CurrentThermostatState(new_state_name);
-
-        // Entry action of new state
-        {% for state in component.state_machine.states %}
-        if (new_state_name == "{{ state.name }}") {
-            {% if state.entry_action %}
-            this->{{ state.entry_action }}();
-            {% endif %}
-            // Dispatch valve state immediately after state change to update hardware
-            // For Thermostat:
-            AludaMessages::ThermostatValveState valve_state;
-            if (new_state_name == "Heating") {
-                valve_state.heating_valve_open = true;
-                valve_state.cooling_valve_open = false;
-            } else if (new_state_name == "Cooling") {
-                valve_state.heating_valve_open = false;
-                valve_state.cooling_valve_open = true;
-            } else { // Off
-                valve_state.heating_valve_open = false;
-                valve_state.cooling_valve_open = false;
-            }
-            valveOutput_send(valve_state);
-            emit_ValveStatus(valve_state.heating_valve_open ? "OPEN" : "CLOSED",
-                             valve_state.cooling_valve_open ? "OPEN" : "CLOSED");
-            
-            return; // Only one new state.
-        }
-        {% endfor %}
+        this->m_sm_context.current_state_name = new_state_name;
+        // Emit StateChanged event (if defined)
+        // For Thermostat, this is 'StateChanged'
+        this->emit_StateChanged(old_state_name, new_state_name);
+        
+        // Update telemetry for current state
+        this->updateTelemetry_CurrentThermostatState(new_state_name);
+        
+        // Execute entry action of new state
+        this->enterState(new_state_name);
     }
 }
 
 std::string {{ component.name }}::executeStateMachineTransition(const std::string& current_state, const std::string& event_name) {
     // This function implements the logic from the state_machine TOML definition.
     // It's a series of if-else checks, which a more advanced FSM generator might optimize to a table.
-    // However, for testability and clarity of generated C++, this is explicit.
 
 {% for state in component.state_machine.states %}
     if (current_state == "{{ state.name }}") {
@@ -320,12 +297,24 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
         if (event_name == "{{ transition.event }}") {
             bool condition_met = true;
             {% if transition.condition %}
-            // Call the python_logic condition method
-            // These arguments must match the `is_xxx_required` Python function signatures.
+            {# Call the python_logic condition method, adjusting arguments based on its signature #}
+            {% set cond_func_decl = python_logic_functions[transition.condition] %}
             condition_met = this->{{ transition.condition }}(
-                m_sm_context.current_sensor_temperature,
-                m_sm_context.target_temperature,
-                AludaMessages::to_string(m_sm_context.current_thermostat_mode)
+                {%- if cond_func_decl.parameters|length == 3 -%}
+                this->m_sm_context.current_sensor_temperature,
+                this->m_sm_context.target_temperature,
+                AludaMessages::to_string(this->m_sm_context.current_thermostat_mode)
+                {%- elif cond_func_decl.parameters|length == 2 -%}
+                this->m_sm_context.current_sensor_temperature,
+                this->m_sm_context.target_temperature
+                {%- elif cond_func_decl.parameters|length == 1 -%}
+                {# Assuming the one parameter is current_mode or similar, adjust if needed #}
+                AludaMessages::to_string(this->m_sm_context.current_thermostat_mode)
+                {%- elif cond_func_decl.parameters|length == 0 -%}
+                {# No arguments #}
+                {%- else -%}
+                /* ERROR: Condition function {{ transition.condition }} has unhandled number of parameters ({{ cond_func_decl.parameters|length }}) */
+                {%- endif -%}
             );
             {% endif %}
 
@@ -336,13 +325,18 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
                     {% if transition.action == "log_mode_transition" %}
                     current_state, "{{ transition.to_state }}"
                     {% elif transition.action == "log_temp_triggered_action" %}
-                    event_name, m_sm_context.current_sensor_temperature
+                    event_name, this->m_sm_context.current_sensor_temperature
                     {% else %}
                     // Add parameters for other actions here
                     {% endif %}
                 );
                 {% endif %}
                 
+                // Execute transition-specific exit action if defined
+                {% if transition.exit_action %}
+                this->{{ transition.exit_action }}();
+                {% endif %}
+
                 return "{{ transition.to_state }}"; // Return new state
             }
         }
@@ -353,30 +347,16 @@ std::string {{ component.name }}::executeStateMachineTransition(const std::strin
     return current_state; // No matching transition found, or condition not met
 }
 
-// --- Generated Python Logic Implementations (as C++ methods) ---
+{% endif %} {# if component.state_machine #}
+
+// --- Python Logic Methods (Transpiled) ---
 {% for block_name, cpp_ast_for_block in transformed_python_logic.items() %}
-    {% for decl in cpp_ast_for_block.declarations %}
-        {% if isinstance(decl, Loop) %} {# Assuming Loop is an AST node, or directly handle CompoundStmt for body #}
-        // This is a placeholder for `generate_code` to properly print function body.
-        {# The main function of the block is decl.name == block_name #}
-        {# Here, we print all declarations within the transformed block. #}
-        {{ decl.return_type }} {{ component.name }}::{{ decl.name }}(
-        {%- for param in decl.parameters -%}
-            const {{ param.type }}& {{ param.name }}
-            {%- if not loop.last -%}, {% endif -%}
-        {%- endfor -%}
-        )
-        // Raw Python Logic Block (for reference):
-        // {% for line in python_logic_raw[block_name].split('\n') %}
-        //   {{ line }}
-        // {% endfor %}
-        {{ printer.generate_code(decl.body) | indent(4) }}
-        {% endif %}
-    {% endfor %}
+// Original Python Block: {{ block_name }}
+{% for decl in cpp_ast_for_block.declarations %}
+    {% if decl.name in python_logic_functions %}
+{{ printer.generate_code(decl, class_name=component.name) }}
+{% endif %}
+{% endfor %}
 {% endfor %}
 
-{% endif %} // if component.state_machine
-
-{% if component.namespace %}
-} // namespace {{ component.namespace }}
-{% endif %}
+} // namespace {{ component.name }}

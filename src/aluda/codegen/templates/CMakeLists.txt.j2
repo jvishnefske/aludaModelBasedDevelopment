@@ -1,0 +1,92 @@
+cmake_minimum_required(VERSION 3.19)
+project({{ project_name }} CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Option to enable/disable building unit tests
+option(ALUDA_ENABLE_UNIT_TESTING "Enable building unit tests" ON)
+
+# Append custom CMake module path (if ProjectHelpers.cmake or similar exists)
+# Note: ProjectHelpers.cmake is not provided, so it's not included here.
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+
+
+# Link-Time Optimization (LTO) for release builds
+if (CMAKE_BUILD_TYPE MATCHES "Release")
+    add_compile_options(-flto)
+    add_link_options(-flto)
+endif()
+
+# Add a library for AludaMessages
+add_library(AludaMessages STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/dependencies/AludaMessages.cpp
+)
+target_include_directories(AludaMessages PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/dependencies>
+    $<INSTALL_INTERFACE:include>
+)
+
+# Add components as libraries
+{% for component in components %}
+add_library({{ component.name }} STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/{{ component.name }}/{{ component.name }}.cpp
+)
+target_include_directories({{ component.name }} PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/dependencies>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}}/{{ component.name }}
+    $<INSTALL_INTERFACE:include>
+)
+target_link_libraries({{ component.name }} PRIVATE AludaMessages)
+# Recommended C++ compiler flags for embedded systems
+target_compile_options(
+    {{ component.name }}
+    PRIVATE
+    -Werror=all
+    -Werror=extra
+    -Werror=pedantic
+    -Werror       # Treat all enabled warnings (Wall, Wextra, Pedantic) as errors
+    -fno-exceptions # Disable exceptions for low-resource environments
+)
+if(NOT ALUDA_ENABLE_UNIT_TESTING)
+    target_compile_options({{ component.name }} PRIVATE -no-rtti)
+endif()
+{% endfor %}
+# Add the tests subdirectory if unit testing is enabled
+if(ALUDA_ENABLE_UNIT_TESTING)
+    # Use FetchContent to get Google Test
+    include(FetchContent)
+    FetchContent_Declare(
+        googletest
+        GIT_REPOSITORY https://github.com/google/googletest.git
+        GIT_TAG        703bd9caab50b139428cea1aaff9974ebee5742e # release-1.10.0
+    )
+    # FetchContent_MakeAvailable(googletest) # This makes targets available globally
+    # Instead of MakeAvailable, we'll just fetch and then add subdirectory
+    FetchContent_GetProperties(googletest)
+    if(NOT googletest_POPULATED)
+        FetchContent_Populate(googletest)
+        # This add_subdirectory call makes gtest targets available
+        add_subdirectory(${googletest_SOURCE_DIR} ${googletest_BINARY_DIR})
+    endif()
+
+    # Suppress -Werror for Google Test targets to avoid build issues with specific warnings
+    # like -Werror=maybe-uninitialized in gtest-death-test.cc with GCC 10+ and gtest 1.10.0.
+    # The if(TARGET ...) checks are good practice.
+    if(TARGET gtest)
+        target_compile_options(gtest PRIVATE "-Wno-error")
+    endif()
+    if(TARGET gtest_main)
+        target_compile_options(gtest_main PRIVATE "-Wno-error")
+    endif()
+    # Google Test 1.10.0 typically builds gmock targets as well.
+    if(TARGET gmock)
+        target_compile_options(gmock PRIVATE "-Wno-error")
+    endif()
+    if(TARGET gmock_main)
+        target_compile_options(gmock_main PRIVATE "-Wno-error")
+    endif()
+
+    add_subdirectory(tests)
+endif()

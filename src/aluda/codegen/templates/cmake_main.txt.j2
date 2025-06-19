@@ -1,52 +1,55 @@
-import os
-import shutil
-import sys
-from aluda.parser import parse_system_model
-from aluda.models import Component, ALUDA_MESSAGE_MODELS # Correctly import ALUDA_MESSAGE_MODELS
-from aluda.transformer import python_code_to_cpp_ast # Keep for direct testing/debugging
-from aluda.codegen.cpp_printer import CppPrinter     # Keep for direct testing/debugging
-from aluda.codegen.component_generator import ComponentGenerator # The new generator
-from aluda.codegen.message_generator import MessageGenerator # For direct message generation demo
+cmake_minimum_required(VERSION 3.19) # FetchContent requires CMake 3.14+
 
+project({{ project_name }} CXX)
 
-def main():
-    toml_file_path = os.path.join(os.path.dirname(__file__), '..', 'aluda_system_model.toml')
-    print(f"Attempting to parse system model from: {toml_file_path}")
+set(CMAKE_CXX_STANDARD 17) # Use C++17 standard
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-    try:
-        components: list[Component] = parse_system_model(toml_file_path)
-        print(f"\nSuccessfully parsed {len(components)} components:")
+# Recommended compiler flags for robust embedded development
+# Add these flags to all targets by default
+add_compile_options(
+    -Wall
+    -Wextra
+    -Werror # Treat warnings as errors for high assurance
+    -fno-exceptions # Disable C++ exceptions for predictable behavior
+    -fno-rtti       # Disable RTTI for smaller code size and predictable behavior
+)
 
-        # --- Generate C++ Code ---
-        # Clear previous generated code for a clean run
-        output_dir = os.path.join(os.path.dirname(__file__), '..', 'generated_code')
-        if os.path.exists(output_dir):
-            print(f"Clearing existing generated code directory: {output_dir}")
-            shutil.rmtree(output_dir)
-        os.makedirs(output_dir, exist_ok=True)
+# --- FetchContent for Google Test ---
+# This downloads Google Test at configure time, eliminating the need for a git submodule.
+include(FetchContent)
 
+FetchContent_Declare(
+    googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG release-1.14.0 # Use a specific stable release tag
+)
 
-        template_dir = os.path.join(os.path.dirname(__file__), 'aluda', 'codegen', 'templates')
+# Make Google Test available as a CMake target
+FetchContent_MakeAvailable(googletest)
 
-        print(f"\n--- Starting C++ Code Generation to: {output_dir} ---")
-        generator = ComponentGenerator(output_base_dir=output_dir, template_dir=template_dir)
-        generator.generate_all(components, project_name="AludaSystem")
+# --- Add AludaMessages Library ---
+# This creates a library for all generated Aluda message structs.
+add_library(AludaMessages STATIC
+    {% for msg in aluda_message_models %}
+    AludaMessages/{{ msg.__name__ }}.cpp
+    {% endfor %}
+)
+target_include_directories(AludaMessages PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/AludaMessages
+)
 
-        print("\n--- Code Generation Overview ---")
-        print(f"Generated code is in: {output_dir}")
-        print(f"To build (from your project root directory where `generated_code` is located):")
-        print(f"  cd {output_dir}") # This is where the top-level CMakeLists.txt is generated
-        print(f"  (Ensure googletest submodule is cloned at the project root level, NOT in generated_code dir)")
-        print(f"  cmake -S . -B build")
-        print(f"  cmake --build build -j$(nproc)") # Use all available cores
-        print(f"  ctest --test-dir build --output-on-failure") # To run tests via CTest
+# --- Add Components ---
+# Each component is added as a subdirectory, which contains its own CMakeLists.txt
+# and defines its own library and tests.
+{% for component in components %}
+add_subdirectory({{ component.name }})
+{% endfor %}
 
+enable_testing() # Enable CTest for the project
 
-    except Exception as e:
-        print(f"Failed to process system model or generate code: {e}")
-        import traceback
-        traceback.print_exc() # Print full traceback for debugging
-        sys.exit(1) # Exit with an error code
-
-if __name__ == "__main__":
-    main()
+# --- Add Top-Level Test Executable (if needed, e.g., for integration tests) ---
+# This is optional. Individual component tests are defined within their subdirectories.
+# add_executable({{ project_name }}Tests main.cpp)
+# target_link_libraries({{ project_name }}Tests PRIVATE ...)
