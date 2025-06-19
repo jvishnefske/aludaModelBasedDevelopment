@@ -145,7 +145,8 @@ class ComponentGenerator:
                                     if hasattr(stmt_item, 'init_stmt') and stmt_item.init_stmt is not None and isinstance(stmt_item.init_stmt, DeclStmt):
                                         if stmt_item.init_stmt.declaration.type.name == "int32_t":
                                             # print(f"INFO: Modifying ForStmt loop variable type in {component.name}::{decl.name} from int32_t to std::size_t")
-                                            stmt_item.init_stmt.declaration.type.name = "std::size_t"
+                                            # Replace the CppType object entirely for robustness
+                                            stmt_item.init_stmt.declaration.type = CppType(name="std::size_t", is_const=False, is_reference=False, is_pointer=False)
                                 # Recursively check compound statements if necessary (e.g., if/else bodies)
                                 if hasattr(stmt_item, 'body') and isinstance(stmt_item.body, CompoundStmt):
                                     fix_for_loops_in_statements(stmt_item.body.body)
