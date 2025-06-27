@@ -78,6 +78,7 @@ These items are crucial for a functional end-to-end demonstration of Aluda's cor
     *   **Status:** Verified Working (`_extract_type_from_annotation` is used; literal type inference is basic, aligning with MVP).
 *   [x] **Error Reporting:** Provide clear error messages when `python_logic` uses unsupported Python syntax or features (current implementation provides warnings for MVP).
     *   **Status:** Verified Working (`PythonToCppTransformer.generic_visit` prints warnings).
+*   [ ] **Robust C Type Resolution:** Enhance `PythonToCppTransformer`'s ability to resolve C types, especially when dealing with `typedef`s, pointers, and arrays, by fully unwrapping `pycparser` AST nodes and recursively expanding `typedef`s. Ensure proper integration with the C preprocessor (`cpp`) to resolve includes and macros before parsing. Handle preprocessor-mangled types (e.g., `__uint32_t` to `uint32_t`).
 
 ### 5. CMake Build System Refinements
 *   [x] **`CppGenerated` Integration:** Ensure the generated C++ files from `python_logic` are properly added to the component's library targets in CMake (they are part of the component's `.cpp` file).
@@ -143,7 +144,10 @@ These are potential features for future releases, prioritized as Aluda matures.
     *   **Status:** Verified Working (`AludaCborSupport.hpp` file provided).
 *   [x] Update `Channel` model to include `cbor_channel` as a valid transport type (modeling aspect).
     *   **Status:** Verified Working (`src/aluda/models/component.py` includes this).
-*   [ ] Implement actual CBOR serialization/deserialization logic for messages over channels.
+*   [ ] **Implement actual CBOR serialization/deserialization logic for messages over channels.** This involves generating C++ code that correctly handles CBOR encoding and decoding for all message types, paying close attention to:
+    *   Careful handling of C++ string types (`char[]` vs `char*`), including explicit null termination and buffer sizing for safety.
+    *   Robust type mapping from Pydantic types to C++ types suitable for CBOR.
+    *   Thorough testing of the generated CBOR serialization/deserialization code for correctness and memory safety.
 *   [ ] Generate C++ code for CBOR-based channel communication.
 *   [ ] TCP/UDP socket-based communication for HIL/SIL/PIL (Hardware/Software/Processor-in-the-Loop).
 *   [ ] Serial port communication.
@@ -175,6 +179,22 @@ These are potential features for future releases, prioritized as Aluda matures.
 *   [ ] **Runtime Monitoring & Diagnostics:** Generate C++ code with built-in runtime checks, assertions, and configurable diagnostic outputs to aid in system monitoring and fault detection.
 
 ### Other Enhancements
+*   [ ] **Code Generation Quality & Robustness:**
+    *   [ ] Refine Jinja2 templates for C++ code generation to ensure meticulous attention to C++ syntax, correct string handling (e.g., `char[]` vs `char*`, null termination, buffer sizing), and proper type casting.
+    *   [ ] Emphasize thorough testing of generated C++ code for memory safety and runtime correctness, especially for memory-sensitive operations.
+*   [ ] **CMake Build System Best Practices:**
+    *   [ ] Systematically use CMake's `find_library` and `find_path`, crucially setting `CMAKE_PREFIX_PATH` for external dependencies.
+    *   [ ] Utilize `target_link_libraries` with `PRIVATE` and `PUBLIC` specifiers appropriately.
+    *   [ ] Meticulously define `target_include_directories` to cover all necessary header locations (source directory, external library includes, original header paths).
+    *   [ ] Implement robust debugging practices within CMake using `message(STATUS "...")` for variable values and path resolutions.
+*   [ ] **Comprehensive Testing Strategy:**
+    *   [ ] Clearly separate unit tests (for individual Python components like AST processing) from integration tests (validating the entire pipeline, including code generation, compilation, and execution).
+    *   [ ] Employ `pytest` fixtures (`tmp_path`, `tmp_path_factory`) for isolated test environments.
+    *   [ ] For heavy external dependencies, use `pytest` fixtures with `scope="module"` or `session` to manage setup once.
+    *   [ ] Always capture `stdout` and `stderr` from `subprocess.run` calls for debugging.
+    *   [ ] Implement thorough data validation, comparing original and decoded data field-by-field.
+*   [ ] **Tooling & Development Environment Improvements:**
+    *   [ ] Improve Python Project Setup: Ensure robust module management and path resolution for `subprocess.run` calls, potentially leveraging `uv` and `pyproject.toml` for consistent local development and testing environments.
 *   [ ] **Cross-Compilation Support:** Templates and toolchain integration for specific microcontroller targets (e.g., ARM Cortex-M).
 *   [ ] **Performance Optimization Tools:** Automatic generation of profiling hooks in C++ code. Integration with performance analysis tools.
 *   [ ] **Code Quality Tools:** Automate running static analysis tools (e.g., Clang-Tidy, cppcheck) on generated C++ code within CMake. Integration with continuous integration (CI) pipelines.
