@@ -10,7 +10,7 @@
 
 ## 🚀 Introduction
 
-Aluda is an ambitious Model-Based Development (MBD) environment designed to streamline the creation of high-assurance robotics and control software. With Aluda, engineers define their system components and behavioral logic (including complex math models and state machines) in Python, leveraging Python's ease of use for rapid prototyping and simulation. Once Python models are verified, Aluda automates the translation of these models into highly optimized, testable C++ code suitable for embedded systems, with future plans for Rust.
+Aluda is an ambitious Model-Based Development (MBD) environment designed to streamline the creation of robotics and control software. With Aluda, engineers define their system components and behavioral logic (including complex math models and state machines) in Python, leveraging Python's ease of use for rapid prototyping and simulation. Once Python models are verified, Aluda automates the translation of these models into highly optimized, testable C++ code suitable for embedded systems, with future plans for Rust.
 
 Aluda emphasizes a "simulation-first" approach, allowing rigorous testing and validation in a Python environment before committing to low-level code generation. It aims to produce robust, predictable, and maintainable embedded software.
 
