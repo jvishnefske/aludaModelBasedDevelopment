@@ -105,12 +105,56 @@ void {{ component.name }}::handle_{{ channel.name }}(const AludaMessages::{{ cha
     std::cout << "[INFO] {{ component.name }}: Config received: step_size=" << msg.step_size << ", tolerance=" << msg.tolerance << std::endl;
     {% endif %}
 }
+
+    {% if channel.transport_type == "cbor_channel" %}
+void {{ component.name }}::handle_{{ channel.name }}_cbor(const std::vector<uint8_t>& cbor_data) {
+    std::cout << "[CH-IN-CBOR] {{ component.name }}::handle_{{ channel.name }}_cbor received CBOR data (" << cbor_data.size() << " bytes)." << std::endl;
+    
+    try {
+        // Decode CBOR data to message
+        Aluda::CborSupport::CborDecoder decoder(cbor_data);
+        AludaMessages::{{ channel.message_type }} msg;
+        AludaMessages::decode_cbor(decoder, msg);
+        
+        // Forward to standard message handler
+        handle_{{ channel.name }}(msg);
+        
+    } catch (const Aluda::CborSupport::CborException& e) {
+        std::cerr << "[ERROR] {{ component.name }}::handle_{{ channel.name }}_cbor: CBOR decode failed: " << e.what() << std::endl;
+    }
+}
+    {% endif %}
     {% elif channel.direction == "output" %}
 void {{ component.name }}::connect_{{ channel.name }}({{ channel.name | title }}SendFn fn) {
     this->m_send_{{ channel.name }} = fn;
     std::cout << "[INFO] {{ component.name }} output channel '{{ channel.name }}' connected." << std::endl;
 }
 
+{% if channel.transport_type == "cbor_channel" %}
+void {{ component.name }}::send_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg) {
+    try {
+        // Encode message to CBOR
+        Aluda::CborSupport::CborEncoder encoder;
+        AludaMessages::encode_cbor(encoder, msg);
+        
+        // Send CBOR data
+        send_{{ channel.name }}_cbor(encoder.data());
+        
+    } catch (const Aluda::CborSupport::CborException& e) {
+        std::cerr << "[ERROR] {{ component.name }}::send_{{ channel.name }}: CBOR encode failed: " << e.what() << std::endl;
+    }
+}
+
+void {{ component.name }}::send_{{ channel.name }}_cbor(const std::vector<uint8_t>& cbor_data) {
+    std::cout << "[CH-OUT-CBOR] {{ component.name }}::send_{{ channel.name }}_cbor sending CBOR data (" << cbor_data.size() << " bytes)." << std::endl;
+    
+    if (this->m_send_{{ channel.name }}) {
+        this->m_send_{{ channel.name }}(cbor_data);
+    } else {
+        std::cerr << "[ERROR] {{ component.name }}::send_{{ channel.name }}_cbor: Output channel not connected. CBOR data dropped!" << std::endl;
+    }
+}
+{% else %}
 void {{ component.name }}::send_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg) {
     if (this->m_send_{{ channel.name }}) {
         this->m_send_{{ channel.name }}(msg);
@@ -118,6 +162,7 @@ void {{ component.name }}::send_{{ channel.name }}(const AludaMessages::{{ chann
         std::cerr << "[ERROR] {{ component.name }}::send_{{ channel.name }}: Output channel not connected. Message dropped!" << std::endl;
     }
 }
+{% endif %}
     {% endif %}
 {% endfor %}
 

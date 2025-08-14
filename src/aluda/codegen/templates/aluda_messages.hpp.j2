@@ -7,6 +7,7 @@
 #include <iostream> // For std::cerr in abort
 #include <cstdlib> // For std::abort
 #include "AludaSerialization.hpp"
+#include "AludaCborSupport.hpp"
 
 namespace AludaMessages {
 
@@ -28,6 +29,14 @@ struct {{ message_name }}; // Forward declaration for structs
 
 {% for deserialize_decl in deserialize_declarations %}
 {{ deserialize_decl }}
+{% endfor %}
+
+{% for cbor_serialize_decl in cbor_serialize_declarations %}
+{{ cbor_serialize_decl }}
+{% endfor %}
+
+{% for cbor_deserialize_decl in cbor_deserialize_declarations %}
+{{ cbor_deserialize_decl }}
 {% endfor %}
 
 } // namespace AludaMessages

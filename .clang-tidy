@@ -1,0 +1,6 @@
+---
+Checks:              'hicpp-*,cppcoreguidelines-*'
+WarningsAsErrors:    'hicpp-*,cppcoreguidelines-*'
+HeaderFilterRegex:   ''
+FormatStyle:         file
+InheritParentConfig: true

@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Option to enable/disable building unit tests
+# Note: Unit testing also enables C++ exceptions (required for CBOR support)
 option(ALUDA_ENABLE_UNIT_TESTING "Enable building unit tests" ON)
 
 # Append custom CMake module path (if ProjectHelpers.cmake or similar exists)
@@ -47,7 +48,10 @@ target_compile_options(
     -Werror=extra
     -Werror=pedantic
     -Werror       # Treat all enabled warnings (Wall, Wextra, Pedantic) as errors
-    -fno-exceptions # Disable exceptions for low-resource environments
+    # Enable exceptions when unit testing is enabled (required for CBOR support)
+    # For production embedded builds without unit tests, exceptions are disabled
+    $<$<BOOL:${ALUDA_ENABLE_UNIT_TESTING}>:-fexceptions>
+    $<$<NOT:$<BOOL:${ALUDA_ENABLE_UNIT_TESTING}>>:-fno-exceptions>
 )
 if(NOT ALUDA_ENABLE_UNIT_TESTING)
     target_compile_options({{ component.name }} PRIVATE -no-rtti)

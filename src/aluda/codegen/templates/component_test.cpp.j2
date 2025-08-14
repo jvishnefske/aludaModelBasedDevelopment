@@ -211,46 +211,190 @@ TEST_F({{ component.name }}Test, UpdateTelemetry_{{ telemetry.name }}) {
 }
 {% endfor %}
 
-// --- State Machine Tests (focused on behavior from state_machine def) ---
+// --- Comprehensive State Machine Tests ---
 {% if component.state_machine_def %}
-TEST_F({{ component.name }}Test, SM_Transition_Off_to_Heating) {
-    mock_comp->m_sm_context.current_state_name = "Off"; // Set initial state
-    mock_comp->m_sm_context.current_thermostat_mode = AludaMessages::ThermostatMode::HEAT;
-    mock_comp->m_sm_context.target_temperature = 25.0f;
-    mock_comp->m_sm_context.current_sensor_temperature = 18.0f; // Enable heat required condition
-
-    // Mock the conditions/actions the SM will call
-    EXPECT_CALL(*mock_comp, is_heat_required(::testing::_, ::testing::_, ::testing::_)).WillOnce(::testing::Return(true));
-    EXPECT_CALL(*mock_comp, log_mode_transition(::testing::_, ::testing::_)).Times(1);
-    EXPECT_CALL(*mock_comp, turn_off_all_valves()).Times(1); // Exit action from Off
-    EXPECT_CALL(*mock_comp, turn_on_heating_valve()).Times(1); // Entry action to Heating
-    EXPECT_CALL(*mock_comp, send_valveOutput(::testing::Field(&AludaMessages::ThermostatValveState::heating_valve_open, true))).Times(1);
-    EXPECT_CALL(*mock_comp, emit_StateChanged(::testing::_, ::testing::_)).Times(1); // Assuming this is called
-
-    mock_comp->dispatchStateMachineEvent("MODE_CHANGED_TO_HEAT");
-    ASSERT_EQ(mock_comp->m_sm_context.current_state_name, "Heating");
+// Test that component starts in correct initial state
+TEST_F({{ component.name }}Test, SM_InitialState) {
+    ASSERT_EQ(mock_comp->m_sm_context.current_state_name, "{{ component.state_machine_def.initial_state }}");
 }
 
-TEST_F({{ component.name }}Test, SM_Transition_Heating_to_Off_TempRight) {
-    // First, put the SM into Heating state
-    mock_comp->m_sm_context.current_state_name = "Heating";
+// Test all possible transitions from each state
+{% for transition in component.state_machine_def.transitions %}
+TEST_F({{ component.name }}Test, SM_Transition_{{ transition.from_state }}_to_{{ transition.to_state }}_{{ transition.event }}) {
+    // Setup: Put component in {{ transition.from_state }} state
+    mock_comp->m_sm_context.current_state_name = "{{ transition.from_state }}";
+    
+    {% if component.name == "Thermostat" %}
+    // Set up thermostat-specific context based on transition
+    {% if "HEAT" in transition.event %}
     mock_comp->m_sm_context.current_thermostat_mode = AludaMessages::ThermostatMode::HEAT;
     mock_comp->m_sm_context.target_temperature = 22.0f;
-    mock_comp->m_sm_context.current_sensor_temperature = 23.0f; // Temp just right to stop heating
+    mock_comp->m_sm_context.current_sensor_temperature = 18.0f; // Low temp to trigger heating
+    {% elif "COOL" in transition.event %}
+    mock_comp->m_sm_context.current_thermostat_mode = AludaMessages::ThermostatMode::COOL;
+    mock_comp->m_sm_context.target_temperature = 22.0f;
+    mock_comp->m_sm_context.current_sensor_temperature = 26.0f; // High temp to trigger cooling
+    {% elif "OFF" in transition.event %}
+    mock_comp->m_sm_context.current_thermostat_mode = AludaMessages::ThermostatMode::OFF;
+    {% elif "TEMP_JUST_RIGHT" in transition.event %}
+    mock_comp->m_sm_context.target_temperature = 22.0f;
+    mock_comp->m_sm_context.current_sensor_temperature = 22.0f; // Right temp
+    {% elif "TEMP_TOO_HIGH" in transition.event %}
+    mock_comp->m_sm_context.target_temperature = 22.0f;
+    mock_comp->m_sm_context.current_sensor_temperature = 28.0f; // Dangerously high
+    {% elif "TEMP_TOO_LOW" in transition.event %}
+    mock_comp->m_sm_context.target_temperature = 22.0f;
+    mock_comp->m_sm_context.current_sensor_temperature = 16.0f; // Dangerously low
+    {% endif %}
+    {% endif %}
 
-    // Expect the exit action to be called
-    EXPECT_CALL(*mock_comp, is_heat_no_longer_required(::testing::_, ::testing::_)).WillOnce(::testing::Return(true));
-    EXPECT_CALL(*mock_comp, log_temp_triggered_action(::testing::_, ::testing::_)).Times(1);
-    EXPECT_CALL(*mock_comp, turn_off_heating_valve()).Times(1); // Transition-specific exit action
-    EXPECT_CALL(*mock_comp, turn_off_all_valves()).Times(1); // Entry action to Off
-    EXPECT_CALL(*mock_comp, send_valveOutput(::testing::Field(&AludaMessages::ThermostatValveState::heating_valve_open, false))).Times(1);
-    EXPECT_CALL(*mock_comp, emit_StateChanged(::testing::_, ::testing::_)).Times(1); // Assuming this is called
+    // Mock condition function if defined
+    {% if transition.condition %}
+    EXPECT_CALL(*mock_comp, {{ transition.condition }}(::testing::_{% for i in range(2) %}, ::testing::_{% endfor %}))
+        .WillOnce(::testing::Return(true));
+    {% endif %}
+    
+    // Mock action function if defined
+    {% if transition.action %}
+    EXPECT_CALL(*mock_comp, {{ transition.action }}(::testing::_, ::testing::_)).Times(1);
+    {% endif %}
+    
+    // Mock exit action if defined for this specific transition
+    {% if transition.exit_action %}
+    EXPECT_CALL(*mock_comp, {{ transition.exit_action }}()).Times(1);
+    {% endif %}
+    
+    // Mock state exit action (from state definition)
+    {% for state in component.state_machine_def.states %}
+    {% if state.name == transition.from_state and state.exit_action %}
+    EXPECT_CALL(*mock_comp, {{ state.exit_action }}()).Times(1);
+    {% endif %}
+    {% endfor %}
+    
+    // Mock state entry action (to state definition)
+    {% for state in component.state_machine_def.states %}
+    {% if state.name == transition.to_state and state.entry_action %}
+    EXPECT_CALL(*mock_comp, {{ state.entry_action }}()).Times(1);
+    {% endif %}
+    {% endfor %}
+    
+    {% if component.name == "Thermostat" %}
+    // Mock expected output channel calls for thermostat
+    {% if transition.to_state == "Heating" %}
+    EXPECT_CALL(*mock_comp, send_valveOutput(::testing::Field(&AludaMessages::ThermostatValveState::heating_valve_open, true))).Times(1);
+    {% elif transition.to_state == "Cooling" %}
+    EXPECT_CALL(*mock_comp, send_valveOutput(::testing::Field(&AludaMessages::ThermostatValveState::cooling_valve_open, true))).Times(1);
+    {% elif transition.to_state == "Off" %}
+    EXPECT_CALL(*mock_comp, send_valveOutput(::testing::AllOf(
+        ::testing::Field(&AludaMessages::ThermostatValveState::heating_valve_open, false),
+        ::testing::Field(&AludaMessages::ThermostatValveState::cooling_valve_open, false)
+    ))).Times(1);
+    {% endif %}
+    {% endif %}
 
-    mock_comp->dispatchStateMachineEvent("TEMP_JUST_RIGHT");
-    ASSERT_EQ(mock_comp->m_sm_context.current_state_name, "Off");
+    // Execute transition
+    mock_comp->dispatchStateMachineEvent("{{ transition.event }}");
+    
+    // Verify state change
+    ASSERT_EQ(mock_comp->m_sm_context.current_state_name, "{{ transition.to_state }}");
 }
 
-// TODO: Add more specific state machine tests to cover all transitions from state_machine definition
+// Test failed transition (condition returns false)
+{% if transition.condition %}
+TEST_F({{ component.name }}Test, SM_FailedTransition_{{ transition.from_state }}_to_{{ transition.to_state }}_{{ transition.event }}_ConditionFalse) {
+    // Setup: Put component in {{ transition.from_state }} state
+    mock_comp->m_sm_context.current_state_name = "{{ transition.from_state }}";
+    
+    // Mock condition function to return false
+    EXPECT_CALL(*mock_comp, {{ transition.condition }}(::testing::_{% for i in range(2) %}, ::testing::_{% endfor %}))
+        .WillOnce(::testing::Return(false));
+    
+    // No actions should be called since condition fails
+    {% if transition.action %}
+    EXPECT_CALL(*mock_comp, {{ transition.action }}(::testing::_, ::testing::_)).Times(0);
+    {% endif %}
+    {% if transition.exit_action %}
+    EXPECT_CALL(*mock_comp, {{ transition.exit_action }}()).Times(0);
+    {% endif %}
+    {% for state in component.state_machine_def.states %}
+    {% if state.name == transition.to_state and state.entry_action %}
+    EXPECT_CALL(*mock_comp, {{ state.entry_action }}()).Times(0);
+    {% endif %}
+    {% endfor %}
+
+    // Execute event
+    mock_comp->dispatchStateMachineEvent("{{ transition.event }}");
+    
+    // Verify state remains unchanged
+    ASSERT_EQ(mock_comp->m_sm_context.current_state_name, "{{ transition.from_state }}");
+}
+{% endif %}
+
+{% endfor %}
+
+// Test invalid events from each state (should not cause transitions)
+{% for state in component.state_machine_def.states %}
+TEST_F({{ component.name }}Test, SM_InvalidEvent_From_{{ state.name }}) {
+    // Setup: Put component in {{ state.name }} state
+    mock_comp->m_sm_context.current_state_name = "{{ state.name }}";
+    
+    // Send an event that has no valid transition from this state
+    mock_comp->dispatchStateMachineEvent("INVALID_EVENT_FOR_{{ state.name|upper }}");
+    
+    // Verify state remains unchanged
+    ASSERT_EQ(mock_comp->m_sm_context.current_state_name, "{{ state.name }}");
+}
+{% endfor %}
+
+// Test all states have proper entry/exit actions called during transitions
+{% for state in component.state_machine_def.states %}
+{% if state.entry_action or state.exit_action %}
+TEST_F({{ component.name }}Test, SM_StateActions_{{ state.name }}) {
+    {% if state.entry_action %}
+    // Test entry action
+    {% set found_transition_to_state = false %}
+    {% for transition in component.state_machine_def.transitions %}
+    {% if transition.to_state == state.name and not found_transition_to_state %}
+    {% set found_transition_to_state = true %}
+    mock_comp->m_sm_context.current_state_name = "{{ transition.from_state }}";
+    
+    {% if transition.condition %}
+    EXPECT_CALL(*mock_comp, {{ transition.condition }}(::testing::_{% for i in range(2) %}, ::testing::_{% endfor %}))
+        .WillOnce(::testing::Return(true));
+    {% endif %}
+    
+    EXPECT_CALL(*mock_comp, {{ state.entry_action }}()).Times(1);
+    
+    mock_comp->dispatchStateMachineEvent("{{ transition.event }}");
+    ASSERT_EQ(mock_comp->m_sm_context.current_state_name, "{{ state.name }}");
+    {% endif %}
+    {% endfor %}
+    {% endif %}
+    
+    {% if state.exit_action %}
+    // Test exit action
+    {% set found_transition_from_state = false %}
+    {% for transition in component.state_machine_def.transitions %}
+    {% if transition.from_state == state.name and not found_transition_from_state %}
+    {% set found_transition_from_state = true %}
+    mock_comp->m_sm_context.current_state_name = "{{ state.name }}";
+    
+    {% if transition.condition %}
+    EXPECT_CALL(*mock_comp, {{ transition.condition }}(::testing::_{% for i in range(2) %}, ::testing::_{% endfor %}))
+        .WillOnce(::testing::Return(true));
+    {% endif %}
+    
+    EXPECT_CALL(*mock_comp, {{ state.exit_action }}()).Times(1);
+    
+    mock_comp->dispatchStateMachineEvent("{{ transition.event }}");
+    ASSERT_EQ(mock_comp->m_sm_context.current_state_name, "{{ transition.to_state }}");
+    {% endif %}
+    {% endfor %}
+    {% endif %}
+}
+{% endif %}
+{% endfor %}
+
 {% endif %}
 
 // --- Tests for Python Logic Functions (now C++ methods) ---

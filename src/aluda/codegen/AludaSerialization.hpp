@@ -8,6 +8,7 @@
 #include <type_traits> // For std::is_enum_v, std::underlying_type_t
 #include <functional> // For std::function in read/write_vector
 #include <cstdlib>   // For std::abort
+#include <iostream>
 
 namespace Aluda { namespace Serialization {
 
@@ -22,13 +23,13 @@ public:
     std::vector<uint8_t> buffer;
 
     // Constructor to reserve initial capacity
-    explicit Serializer(size_t initial_capacity = 256) {
+    explicit Serializer(size_t initial_capacity = 256U) {
         buffer.reserve(initial_capacity);
     }
 
     // Helper to write raw bytes
     void write_bytes(const void* data, size_t size) {
-        const uint8_t* bytes = static_cast<const uint8_t*>(data);
+        const auto* bytes = static_cast<const uint8_t*>(data);
         buffer.insert(buffer.end(), bytes, bytes + size);
     }
 
@@ -48,7 +49,7 @@ public:
 
     void write_string(const std::string& value) {
         // Write string length first (as int32_t)
-        int32_t len = static_cast<int32_t>(value.length());
+        auto len = static_cast<int32_t>(value.length());
         write_int32(len);
         // Then write string data
         write_bytes(value.data(), len);
@@ -64,7 +65,7 @@ public:
     template<typename T, typename SerializeFn>
     void write_vector(const std::vector<T>& vec, SerializeFn serialize_element) {
         // Write vector size first (as int32_t)
-        int32_t size = static_cast<int32_t>(vec.size());
+        auto size = static_cast<int32_t>(vec.size());
         write_int32(size);
         // Then write each element using the provided serialize_element function
         for (const auto& item : vec) {
@@ -90,10 +91,10 @@ public:
 
 class Deserializer {
 public:
-    const std::vector<uint8_t>& buffer;
+    std::vector<uint8_t> buffer;  // Copy instead of reference to avoid const reference member
     size_t current_pos = 0;
 
-    Deserializer(const std::vector<uint8_t>& buf) : buffer(buf) {}
+    explicit Deserializer(const std::vector<uint8_t>& buf) : buffer(buf) {}
 
     // Helper to read raw bytes
     void read_bytes(void* data, size_t size) {
@@ -110,19 +111,19 @@ public:
 
     // Specific read methods for primitive types
     float read_float() {
-        float value;
+        float value = 0.0F;  // Initialize to avoid warning
         read_bytes(&value, sizeof(float));
         return value;
     }
 
     int32_t read_int32() {
-        int32_t value;
+        int32_t value = 0;  // Initialize to avoid warning
         read_bytes(&value, sizeof(int32_t));
         return value;
     }
 
     bool read_bool() {
-        uint8_t b_val;
+        uint8_t b_val = 0;  // Initialize to avoid warning
         read_bytes(&b_val, sizeof(uint8_t));
         return (b_val != 0);
     }

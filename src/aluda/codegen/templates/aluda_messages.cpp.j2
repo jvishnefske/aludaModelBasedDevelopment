@@ -10,4 +10,12 @@ namespace AludaMessages {
 {{ deserialization_impl }}
 {% endfor %}
 
+{% for cbor_serialization_impl in cbor_serialization_implementations %}
+{{ cbor_serialization_impl }}
+{% endfor %}
+
+{% for cbor_deserialization_impl in cbor_deserialization_implementations %}
+{{ cbor_deserialization_impl }}
+{% endfor %}
+
 } // namespace AludaMessages

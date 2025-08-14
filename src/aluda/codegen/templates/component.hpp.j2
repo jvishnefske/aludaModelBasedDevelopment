@@ -12,6 +12,7 @@
 
 #include "AludaMessages.hpp" // For generated messages
 #include "AludaSerialization.hpp" // For serialization utilities
+#include "AludaCborSupport.hpp" // For CBOR serialization utilities
 
 namespace {{ component.name }} {
 
@@ -84,14 +85,28 @@ public:
     {% for channel in component.channels %}
         {% if channel.direction == "input" %}
     // Input Channel: {{ channel.name }} (Type: {{ channel.message_type }})
-    // This would typically be a method that processes incoming messages
-    void handle_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg);
+    {% if channel.transport_type == "cbor_channel" %}
+    // CBOR-based transport
+    void handle_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg); // Standard message handler
+    void handle_{{ channel.name }}_cbor(const std::vector<uint8_t>& cbor_data); // CBOR data handler
+    {% else %}
+    // Standard in-memory transport
+    void handle_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg); // Standard message handler
+    {% endif %}
         {% elif channel.direction == "output" %}
     // Output Channel: {{ channel.name }} (Type: {{ channel.message_type }})
-    // This would be a function pointer or std::function to send messages
+    {% if channel.transport_type == "cbor_channel" %}
+    // CBOR-based transport
+    using {{ channel.name | title }}SendFn = std::function<void(const std::vector<uint8_t>&)>;
+    void connect_{{ channel.name }}({{ channel.name | title }}SendFn fn); // Set the function to call on connection
+    void send_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg); // Internal send method (converts to CBOR)
+    void send_{{ channel.name }}_cbor(const std::vector<uint8_t>& cbor_data); // Direct CBOR send method
+    {% else %}
+    // Standard in-memory transport
     using {{ channel.name | title }}SendFn = std::function<void(const AludaMessages::{{ channel.message_type }}&)>;
     void connect_{{ channel.name }}({{ channel.name | title }}SendFn fn); // Set the function to call on connection
     void send_{{ channel.name }}(const AludaMessages::{{ channel.message_type }}& msg); // Internal send method
+    {% endif %}
 private:
     {{ channel.name | title }}SendFn m_send_{{ channel.name }}; // Holds the connected function
 public:

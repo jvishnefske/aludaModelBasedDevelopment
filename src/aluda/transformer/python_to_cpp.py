@@ -1,7 +1,11 @@
 # src/aluda/transformer/python_to_cpp.py
 
 import ast
-from typing import List, Optional, Type, Any, Union
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import List, Optional, Type, Any, Union, Dict, Set
 
 from .cpp_ast_pydantic import (
     TranslationUnit,
@@ -35,16 +39,280 @@ from .cpp_ast_pydantic import (
 from aluda.models import ALUDA_MESSAGE_MODELS
 
 
+class CTypeResolver:
+    """
+    Enhanced C type resolver that handles typedefs, pointers, arrays,
+    and preprocessor integration for robust type resolution.
+    """
+    
+    def __init__(self):
+        self.typedef_map: Dict[str, str] = {}
+        self.primitive_types: Set[str] = {
+            'char', 'signed char', 'unsigned char',
+            'short', 'signed short', 'unsigned short', 'short int', 'signed short int', 'unsigned short int',
+            'int', 'signed int', 'unsigned int', 'signed', 'unsigned',
+            'long', 'signed long', 'unsigned long', 'long int', 'signed long int', 'unsigned long int',
+            'long long', 'signed long long', 'unsigned long long', 'long long int', 'signed long long int', 'unsigned long long int',
+            'float', 'double', 'long double',
+            'bool', 'void',
+            'int8_t', 'int16_t', 'int32_t', 'int64_t',
+            'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t',
+            'size_t', 'ssize_t', 'ptrdiff_t'
+        }
+        self.standard_types: Set[str] = {
+            'std::string', 'std::vector', 'std::map', 'std::unordered_map',
+            'std::set', 'std::unordered_set', 'std::list', 'std::deque',
+            'std::array', 'std::tuple', 'std::pair', 'std::function',
+            'std::shared_ptr', 'std::unique_ptr', 'std::weak_ptr'
+        }
+        self._load_standard_typedefs()
+    
+    def _load_standard_typedefs(self):
+        """Load common system typedefs that may appear in headers."""
+        standard_typedefs = {
+            '__int8_t': 'int8_t',
+            '__int16_t': 'int16_t',
+            '__int32_t': 'int32_t',
+            '__int64_t': 'int64_t',
+            '__uint8_t': 'uint8_t',
+            '__uint16_t': 'uint16_t',
+            '__uint32_t': 'uint32_t',
+            '__uint64_t': 'uint64_t',
+            '__size_t': 'size_t',
+            'size_type': 'size_t',
+            '__ssize_t': 'ssize_t'
+        }
+        self.typedef_map.update(standard_typedefs)
+    
+    def preprocess_and_parse_headers(self, header_paths: List[str], include_dirs: List[str] = None) -> bool:
+        """
+        Use C preprocessor to resolve includes and macros, then parse typedefs.
+        
+        Args:
+            header_paths: List of header file paths to process
+            include_dirs: List of additional include directories
+            
+        Returns:
+            True if preprocessing succeeded, False otherwise
+        """
+        if not header_paths:
+            return True
+            
+        include_dirs = include_dirs or []
+        
+        try:
+            # Create a temporary file with all includes
+            with tempfile.NamedTemporaryFile(mode='w', suffix='.h', delete=False) as temp_file:
+                # Add include directories
+                for inc_dir in include_dirs:
+                    temp_file.write(f'// Include directory: {inc_dir}\n')
+                
+                # Include all requested headers
+                for header_path in header_paths:
+                    if Path(header_path).exists():
+                        temp_file.write(f'#include "{header_path}"\n')
+                    else:
+                        # Try as system header
+                        temp_file.write(f'#include <{header_path}>\n')
+                
+                temp_file_path = temp_file.name
+            
+            # Run C preprocessor
+            cpp_cmd = ['cpp', '-dM']  # -dM dumps macro definitions
+            for inc_dir in include_dirs:
+                cpp_cmd.extend(['-I', inc_dir])
+            cpp_cmd.append(temp_file_path)
+            
+            result = subprocess.run(cpp_cmd, capture_output=True, text=True)
+            
+            if result.returncode == 0:
+                self._parse_preprocessor_output(result.stdout)
+                return True
+            else:
+                print(f"Warning: C preprocessor failed: {result.stderr}")
+                return False
+                
+        except Exception as e:
+            print(f"Warning: Failed to preprocess headers: {e}")
+            return False
+        finally:
+            # Clean up temp file
+            try:
+                Path(temp_file_path).unlink()
+            except:
+                pass
+    
+    def _parse_preprocessor_output(self, preprocessor_output: str):
+        """Parse the output from cpp -dM to extract type definitions."""
+        lines = preprocessor_output.split('\n')
+        
+        for line in lines:
+            line = line.strip()
+            if not line.startswith('#define'):
+                continue
+                
+            # Parse #define TYPE_NAME actual_type
+            parts = line[7:].strip().split(None, 2)  # Skip '#define'
+            if len(parts) >= 2:
+                macro_name = parts[0]
+                macro_value = ' '.join(parts[1:])
+                
+                # Look for type-like macros
+                if self._is_type_like_macro(macro_name, macro_value):
+                    resolved_type = self._resolve_macro_type(macro_value)
+                    if resolved_type:
+                        self.typedef_map[macro_name] = resolved_type
+    
+    def _is_type_like_macro(self, name: str, value: str) -> bool:
+        """Check if a macro definition looks like a type definition."""
+        # Common patterns for type macros
+        type_patterns = [
+            r'.*_t$',  # Ends with _t
+            r'.*_TYPE$',  # Ends with _TYPE  
+            r'^__.*',  # Starts with __
+            r'.*SIZE.*',  # Contains SIZE
+        ]
+        
+        for pattern in type_patterns:
+            if re.match(pattern, name, re.IGNORECASE):
+                return True
+                
+        # Check if value looks like a type
+        value_clean = value.strip()
+        if (value_clean in self.primitive_types or 
+            value_clean in self.standard_types or
+            value_clean.startswith('std::') or
+            re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*\s*\*?$', value_clean)):
+            return True
+            
+        return False
+    
+    def _resolve_macro_type(self, macro_value: str) -> Optional[str]:
+        """Resolve a macro value to a concrete type."""
+        value = macro_value.strip()
+        
+        # Remove common macro artifacts
+        value = re.sub(r'\s+', ' ', value)  # Normalize whitespace
+        value = re.sub(r'\(\s*([^)]+)\s*\)', r'\1', value)  # Remove parentheses around simple types
+        
+        # Handle pointer types
+        if value.endswith('*'):
+            base_type = value[:-1].strip()
+            resolved_base = self.resolve_type(base_type)
+            return f"{resolved_base}*" if resolved_base else None
+            
+        # Handle array types
+        array_match = re.match(r'^(.+)\[([^\]]*)\]$', value)
+        if array_match:
+            base_type = array_match.group(1).strip()
+            array_size = array_match.group(2).strip()
+            resolved_base = self.resolve_type(base_type)
+            if resolved_base:
+                return f"std::array<{resolved_base}, {array_size}>" if array_size else f"{resolved_base}[]"
+        
+        return value if self._is_valid_type(value) else None
+    
+    def _is_valid_type(self, type_str: str) -> bool:
+        """Check if a string represents a valid C++ type."""
+        type_str = type_str.strip()
+        
+        # Check primitive types
+        if type_str in self.primitive_types:
+            return True
+            
+        # Check standard library types
+        if type_str in self.standard_types:
+            return True
+            
+        # Check if it's a std:: type
+        if type_str.startswith('std::'):
+            return True
+            
+        # Check if it matches identifier pattern (for user-defined types)
+        if re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*(::[a-zA-Z_][a-zA-Z0-9_]*)*\s*[*&]?$', type_str):
+            return True
+            
+        return False
+    
+    def resolve_type(self, type_name: str) -> str:
+        """
+        Recursively resolve a type name through the typedef chain.
+        
+        Args:
+            type_name: The type name to resolve
+            
+        Returns:
+            The fully resolved type name
+        """
+        if not type_name:
+            return type_name
+            
+        type_name = type_name.strip()
+        
+        # Handle pointer and reference types
+        if type_name.endswith('*'):
+            base_type = type_name[:-1].strip()
+            resolved_base = self.resolve_type(base_type)
+            return f"{resolved_base}*"
+        elif type_name.endswith('&'):
+            base_type = type_name[:-1].strip()
+            resolved_base = self.resolve_type(base_type)
+            return f"{resolved_base}&"
+        
+        # Handle const qualifiers
+        if type_name.startswith('const '):
+            base_type = type_name[6:].strip()
+            resolved_base = self.resolve_type(base_type)
+            return f"const {resolved_base}"
+            
+        # Handle template types (basic support)
+        template_match = re.match(r'^([^<]+)<(.+)>$', type_name)
+        if template_match:
+            template_name = template_match.group(1).strip()
+            template_args = template_match.group(2).strip()
+            resolved_template = self.resolve_type(template_name)
+            # For now, don't recursively resolve template arguments to avoid complexity
+            return f"{resolved_template}<{template_args}>"
+        
+        # Look up in typedef map
+        if type_name in self.typedef_map:
+            resolved = self.typedef_map[type_name]
+            # Recursively resolve in case of chained typedefs
+            return self.resolve_type(resolved)
+            
+        # Return as-is if no resolution found
+        return type_name
+    
+    def add_typedef(self, from_type: str, to_type: str):
+        """Manually add a typedef mapping."""
+        self.typedef_map[from_type] = to_type
+
+
 class PythonToCppTransformer(ast.NodeVisitor):
     """
     Transformer class for converting Python AST to C++ AST.
     """
 
-    def __init__(self):
+    def __init__(self, header_paths: List[str] = None, include_dirs: List[str] = None):
         self.includes = []
         self.declarations = []
         self._current_function_return_type: Optional[CppType] = None # Track return type
         self._current_scope_vars: set[str] = set()
+        
+        # Initialize enhanced type resolver
+        self.type_resolver = CTypeResolver()
+        
+        # Preprocess headers if provided
+        if header_paths:
+            success = self.type_resolver.preprocess_and_parse_headers(header_paths, include_dirs)
+            if success:
+                print(f"Successfully preprocessed {len(header_paths)} header file(s)")
+            else:
+                print("Warning: Header preprocessing failed, falling back to basic type resolution")
+    
+    def add_type_mapping(self, from_type: str, to_type: str):
+        """Add a custom type mapping."""
+        self.type_resolver.add_typedef(from_type, to_type)
 
     def visit(self, node):
         """Visit a node and return the corresponding C++ AST node."""
@@ -209,7 +477,7 @@ class PythonToCppTransformer(ast.NodeVisitor):
         )
 
     def _extract_type_from_annotation(self, annotation) -> CppType:
-        """Extract C++ type from Python type annotation."""
+        """Extract C++ type from Python type annotation with enhanced type resolution."""
         if isinstance(annotation, ast.Name):
             type_map = {
                 "int": "int32_t",
@@ -223,7 +491,10 @@ class PythonToCppTransformer(ast.NodeVisitor):
                 "ThermostatMode": "AludaMessages::ThermostatMode",
             }
             cpp_name = type_map.get(annotation.id, annotation.id)
-            return CppType(name=cpp_name)
+            
+            # Use enhanced type resolver to resolve the type
+            resolved_name = self.type_resolver.resolve_type(cpp_name)
+            return CppType(name=resolved_name)
 
         elif isinstance(annotation, ast.Subscript):
             if (
@@ -994,17 +1265,31 @@ class PythonToCppTransformer(ast.NodeVisitor):
         return InitializerList(elements=elements, context_type=context_type)
 
 
-def python_code_to_cpp_ast(python_code: str) -> TranslationUnit:
+def python_code_to_cpp_ast(
+    python_code: str, 
+    header_paths: List[str] = None, 
+    include_dirs: List[str] = None,
+    type_mappings: Dict[str, str] = None
+) -> TranslationUnit:
     """
-    Convert Python source code to C++ AST.
+    Convert Python source code to C++ AST with enhanced type resolution.
 
     Args:
         python_code: Python source code as a string
+        header_paths: Optional list of header files to preprocess for type resolution
+        include_dirs: Optional list of include directories for preprocessing
+        type_mappings: Optional dictionary of custom type mappings
 
     Returns:
         TranslationUnit representing the C++ AST
     """
     python_ast = ast.parse(python_code)
-    transformer = PythonToCppTransformer()
+    transformer = PythonToCppTransformer(header_paths, include_dirs)
+    
+    # Add custom type mappings if provided
+    if type_mappings:
+        for from_type, to_type in type_mappings.items():
+            transformer.add_type_mapping(from_type, to_type)
+    
     cpp_ast = transformer.visit(python_ast)
     return cpp_ast
