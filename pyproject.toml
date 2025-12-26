@@ -30,3 +30,13 @@ statistics = true
 exit-zero = true
 count = true
 show-source = true
+
+[tool.ruff]
+line-length = 127
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["F401", "F403", "F405"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["F401", "F403", "F405", "E402"]
