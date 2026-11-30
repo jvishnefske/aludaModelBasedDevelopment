@@ -26,7 +26,9 @@ APP (editor app), SIL / HIL (acceptance spine), TRC (traceability).
 - [ ] AL-SIM-01 TC-1 nominal matches golden — tc1_matches_golden
 - [ ] AL-SIM-02 TC-2 goal-behind matches golden — tc2_matches_golden
 - [ ] AL-SIM-03 two runs bit-identical — determinism_two_runs_bitexact
-- [ ] AL-SIM-04 TC-3 weak motors reproducibly fails — tc3_wmax4_fails_to_converge
+- [ ] AL-SIM-04 TC-3 weak motors fails per §4.3 v0.3 verdict — tc3_wmax4_fails_to_converge
 - [ ] AL-SIM-05 TC-4 low gain matches golden — tc4_matches_golden
 - [ ] AL-SIM-06 overrides are transient per run — override_does_not_persist_across_runs
 - [x] AL-TRC-01 every requirement has a named test — trace_every_requirement_has_a_test
+- [x] AL-SIM-07 rung G against normative spec goldens — rung_g_matches_spec_goldens
+- [x] AL-MOD-04 identifier contract warning — uppercase_signal_name_warns

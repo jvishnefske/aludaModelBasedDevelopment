@@ -1,73 +1,76 @@
 //! Differential-drive robot reference model (acceptance spine, TC-1..TC-4).
 //!
-//! Plant (continuous, integrated by RK4 at `dt = 1 ms`):
+//! Implements the normative reference method of
+//! `robot-simulation-use-case.md` v0.3 §2.5: RK4 plant at `dt_p = 1 ms`,
+//! zero-order-hold controller at `Ts = 10 ms` (controller samples at
+//! `t_k = k * Ts` for `k = 0..1499`, each reading the plant state at `t_k`),
+//! time span 0..15 s giving 15,001 plant states, all transcendentals via
+//! `libm` kernels.
+//!
+//! Plant (§2.3, continuous, integrated by RK4):
 //!
 //! ```text
-//! v_a     = r * (wR + wL) / 2
-//! omega_a = r * (wR - wL) / L
+//! v_a     = r * (w_r + w_l) / 2
+//! omega_a = r * (w_r - w_l) / track
 //! xdot = v_a * cos(theta);  ydot = v_a * sin(theta);  thetadot = omega_a
 //! ```
 //!
-//! with `r = 0.05 m`, `L = 0.30 m`.
-//!
-//! Controller (discrete go-to-goal, zero-order-hold at 10 ms, running at
-//! `t = 0` *before* the first plant step):
+//! Controller (§2.3, discrete go-to-goal; goal is a scenario INPUT, RL-011):
 //!
 //! ```text
-//! rho   = hypot(xg - x, yg - y)
-//! alpha = wrap(atan2(yg - y, xg - x) - theta)        // wrap into (-pi, pi]
-//! v     = clamp(Kv * rho, 0, vmax)
-//! omega = Kw * tanh(rho / 0.05) * alpha
-//! wR    = (2*v + omega*L) / (2*r)
-//! wL    = (2*v - omega*L) / (2*r)
+//! dx = xg - x;  dy = yg - y
+//! rho   = sqrt(dx*dx + dy*dy)
+//! beta  = atan2(dy, dx);  delta = beta - theta
+//! alpha = atan2(sin(delta), cos(delta))            // normative (RL-015)
+//! v     = min(max(kv * rho, 0), vmax)
+//! omega = kw * tanh(rho / rho_gate) * alpha
 //! ```
 //!
-//! **Wheel-limit choice (redline RL-015):** the spec is silent on how wheel
-//! commands saturate; this reference model clamps **each wheel
-//! independently** to `[-wmax, wmax]` (no ratio-preserving rescale). The
-//! plant receives the clamped wheel speeds, and the recorded `wL_cmd` /
-//! `wR_cmd` traces are the clamped (held) commands actually applied.
+//! Wheel commands (§2.3, after the controller):
 //!
-//! # Metrics (redline RL-002 reference definitions)
+//! ```text
+//! w_r_raw = (v + omega * track/2) / r
+//! w_l_raw = (v - omega * track/2) / r
+//! w_r = clamp(w_r_raw, -wmax, wmax);  w_l = clamp(w_l_raw, -wmax, wmax)
+//! ```
 //!
-//! * `final_error_m` — `hypot(xg - x, yg - y)` evaluated at `t_end`.
-//! * `time_to_within_2cm_s` — the first time `rho` crosses below `0.02` and
-//!   **stays** below until `t_end`, linearly interpolated between the two
-//!   bracketing plant-rate samples; `None` if it never happens.
-//! * `path_length_m` — polyline sum over plant-rate samples:
-//!   `sum(hypot(dx, dy))` between consecutive 1 ms states (no trapezoid
-//!   smoothing).
-//! * `wheel_limit_time_s` — total time either wheel command is saturated,
-//!   i.e. `|w_pre_clamp| >= wmax` for either wheel at a controller tick;
-//!   each saturated tick contributes its full 10 ms hold interval, clipped
-//!   at `t_end`.
-//! * `final_heading_rad` — `theta` at `t_end`, unwrapped (as integrated).
+//! Each wheel clamps **independently** (no ratio-preserving rescale); the
+//! plant uses the clamped values.
+//!
+//! # Metrics (§4.1, normative)
+//!
+//! Computed from the full-rate traces (15,001 plant states, 1,500
+//! controller samples):
+//!
+//! * `final_error_m` — distance to the goal at `t = 15 s`.
+//! * `time_to_within_2cm_s` — none if the distance at `t = 15 s` is
+//!   `>= 0.02 m`; else, with `j` the LAST plant state with `d_j >= 0.02`,
+//!   `t_j + (d_j - 0.02) / (d_j - d_{j+1}) * dt_p`; `0` if no state has
+//!   `d >= 0.02`.
+//! * `path_length_m` — polyline sum over consecutive plant states.
+//! * `n_lim` — number of controller samples with `|w_r_raw| >= wmax` or
+//!   `|w_l_raw| >= wmax` (pre-clamp); `wheel_limit_time_s = n_lim * Ts`.
+//! * `final_heading_rad` — `theta` at `t = 15 s`, not wrapped.
+//! * `min_distance_m` — smallest distance to the goal over all plant states.
 
 use crate::{DiscreteBlock, Dynamics, Params, Recorder, Rk4, RunReport, Scenario};
 use core::f64::consts::PI;
 
-/// Wheel radius `r` in metres.
+/// Wheel radius `r` in metres (default; param path `plant.r`).
 pub const WHEEL_RADIUS_M: f64 = 0.05;
-/// Wheel base (track width) `L` in metres.
-pub const WHEEL_BASE_M: f64 = 0.30;
-/// Plant integration step (seconds). Exactly `1e-3`.
+/// Track width `track` in metres (default; param path `plant.track`).
+pub const TRACK_M: f64 = 0.30;
+/// Plant integration step `dt_p` (seconds). Exactly `1e-3`.
 pub const PLANT_DT_S: f64 = 1e-3;
 /// Controller period in plant steps (zero-order hold every 10 ms).
 pub const CONTROL_PERIOD_STEPS: usize = 10;
 /// Convergence threshold for `time_to_within_2cm_s` (metres).
 pub const WITHIN_THRESHOLD_M: f64 = 0.02;
-
-/// Wrap an angle into the half-open interval `(-pi, pi]`.
-///
-/// Implemented with `libm::floor` only (determinism rule):
-/// `wrap(a) = a + 2*pi*floor((pi - a) / (2*pi))`.
-pub fn wrap_angle(a: f64) -> f64 {
-    let two_pi = 2.0 * PI;
-    a + two_pi * libm::floor((PI - a) / two_pi)
-}
+/// Default goal position `(xg, yg)` when a scenario provides none (§2.4).
+pub const DEFAULT_GOAL: (f64, f64) = (2.0, 1.5);
 
 /// Differential-drive kinematic plant. States `[x, y, theta]`, inputs
-/// `[wL, wR]` (already-clamped wheel angular speeds, rad/s).
+/// `[w_r, w_l]` (already-clamped wheel angular speeds, rad/s).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DiffDrivePlant;
 
@@ -78,108 +81,125 @@ impl Dynamics for DiffDrivePlant {
 
     fn deriv(&self, _t: f64, x: &[f64], u: &[f64], dx: &mut [f64]) {
         let theta = x[2];
-        let (w_l, w_r) = (u[0], u[1]);
+        let (w_r, w_l) = (u[0], u[1]);
         let v_a = WHEEL_RADIUS_M * (w_r + w_l) / 2.0;
-        let omega_a = WHEEL_RADIUS_M * (w_r - w_l) / WHEEL_BASE_M;
+        let omega_a = WHEEL_RADIUS_M * (w_r - w_l) / TRACK_M;
         dx[0] = v_a * libm::cos(theta);
         dx[1] = v_a * libm::sin(theta);
         dx[2] = omega_a;
     }
 }
 
-/// Discrete go-to-goal controller (see module docs for the control law).
+/// Discrete go-to-goal controller plus wheel commands (module docs, §2.3).
 ///
-/// Inputs: `[x, y, theta]`. Outputs: `[wL_cmd, wR_cmd, saturated]` where
-/// `wL_cmd` / `wR_cmd` are the independently clamped wheel commands and
-/// `saturated` is `1.0` when either pre-clamp wheel command had
-/// `|w| >= wmax`, else `0.0`.
+/// Inputs: `[x, y, theta, xg, yg]` — the pose plus the goal, which is a
+/// scenario input, not a parameter (RL-011). Outputs:
+/// `[v, omega, w_r, w_l, saturated]` where `v`/`omega` are the commanded
+/// values after their own limits, `w_r`/`w_l` are the independently clamped
+/// wheel commands, and `saturated` is `1.0` when either pre-clamp wheel
+/// command had `|w_raw| >= wmax`, else `0.0`.
 ///
 /// Parameter paths (with their defaults, used when a path is absent):
-/// `controller.Kv` (0.8), `controller.Kw` (3.0), `controller.vmax` (0.5),
-/// `controller.wmax` (12.0), `controller.xg` (2.0), `controller.yg` (1.5).
+/// `plant.r` (0.05), `plant.track` (0.30), `controller.kv` (0.8),
+/// `controller.kw` (3.0), `controller.vmax` (0.5), `controller.wmax`
+/// (12.0), `controller.rho_gate` (0.05).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GoToGoalController;
 
 impl DiscreteBlock for GoToGoalController {
     fn step(&mut self, _t: f64, inputs: &[f64], outputs: &mut [f64], p: &Params) {
-        let kv = p.get("controller.Kv").unwrap_or(0.8);
-        let kw = p.get("controller.Kw").unwrap_or(3.0);
+        let r = p.get("plant.r").unwrap_or(WHEEL_RADIUS_M);
+        let track = p.get("plant.track").unwrap_or(TRACK_M);
+        let kv = p.get("controller.kv").unwrap_or(0.8);
+        let kw = p.get("controller.kw").unwrap_or(3.0);
         let vmax = p.get("controller.vmax").unwrap_or(0.5);
         let wmax = p.get("controller.wmax").unwrap_or(12.0);
-        let xg = p.get("controller.xg").unwrap_or(2.0);
-        let yg = p.get("controller.yg").unwrap_or(1.5);
+        let rho_gate = p.get("controller.rho_gate").unwrap_or(0.05);
 
         let (x, y, theta) = (inputs[0], inputs[1], inputs[2]);
+        let (xg, yg) = (inputs[3], inputs[4]);
         let dx = xg - x;
         let dy = yg - y;
-        let rho = libm::hypot(dx, dy);
-        let alpha = wrap_angle(libm::atan2(dy, dx) - theta);
-        let v = (kv * rho).min(vmax).max(0.0);
-        let omega = kw * libm::tanh(rho / 0.05) * alpha;
+        let rho = libm::sqrt(dx * dx + dy * dy);
+        let beta = libm::atan2(dy, dx);
+        let delta = beta - theta;
+        // Normative formulation (RL-015): alpha = atan2(sin(delta), cos(delta)).
+        let alpha = libm::atan2(libm::sin(delta), libm::cos(delta));
+        let v = (kv * rho).clamp(0.0, vmax);
+        let omega = kw * libm::tanh(rho / rho_gate) * alpha;
 
-        let w_r = (2.0 * v + omega * WHEEL_BASE_M) / (2.0 * WHEEL_RADIUS_M);
-        let w_l = (2.0 * v - omega * WHEEL_BASE_M) / (2.0 * WHEEL_RADIUS_M);
-        let saturated = libm::fabs(w_r) >= wmax || libm::fabs(w_l) >= wmax;
+        let w_r_raw = (v + omega * track / 2.0) / r;
+        let w_l_raw = (v - omega * track / 2.0) / r;
+        let saturated = libm::fabs(w_r_raw) >= wmax || libm::fabs(w_l_raw) >= wmax;
 
-        // Redline RL-015: clamp each wheel independently to [-wmax, wmax].
-        outputs[0] = w_l.min(wmax).max(-wmax);
-        outputs[1] = w_r.min(wmax).max(-wmax);
-        outputs[2] = if saturated { 1.0 } else { 0.0 };
+        outputs[0] = v;
+        outputs[1] = omega;
+        // Clamp each wheel independently to [-wmax, wmax] (§2.3).
+        outputs[2] = w_r_raw.clamp(-wmax, wmax);
+        outputs[3] = w_l_raw.clamp(-wmax, wmax);
+        outputs[4] = if saturated { 1.0 } else { 0.0 };
     }
 }
 
-/// Base (default) parameter set for the reference robot.
+/// Base (default) parameter set for the reference robot (§2.4).
 pub fn default_params() -> Params {
     let mut p = Params::default();
-    p.set("controller.Kv", 0.8);
-    p.set("controller.Kw", 3.0);
+    p.set("plant.r", 0.05);
+    p.set("plant.track", 0.30);
+    p.set("controller.kv", 0.8);
+    p.set("controller.kw", 3.0);
     p.set("controller.vmax", 0.5);
     p.set("controller.wmax", 12.0);
-    p.set("controller.xg", 2.0);
-    p.set("controller.yg", 1.5);
+    p.set("controller.rho_gate", 0.05);
     p
 }
 
-/// The four acceptance scenarios TC-1..TC-4 (all `t_end = 15 s`).
+/// The four acceptance scenarios TC-1..TC-4 (§4.2, all `t_end = 15 s`).
+///
+/// The goal is a scenario **input** (RL-011); `wmax` / `kw` are per-run
+/// parameter overrides.
 pub fn reference_scenarios() -> Vec<Scenario> {
     vec![
         Scenario {
             name: "tc1_nominal".to_string(),
             t_end_s: 15.0,
+            goal: None,
             overrides: vec![],
         },
         Scenario {
             name: "tc2_goal_behind".to_string(),
             t_end_s: 15.0,
-            overrides: vec![
-                ("controller.xg".to_string(), -1.5),
-                ("controller.yg".to_string(), -1.0),
-            ],
+            goal: Some((-1.5, -1.0)),
+            overrides: vec![],
         },
         Scenario {
             name: "tc3_weak_motors".to_string(),
             t_end_s: 15.0,
+            goal: None,
             overrides: vec![("controller.wmax".to_string(), 4.0)],
         },
         Scenario {
             name: "tc4_low_turn_gain".to_string(),
             t_end_s: 15.0,
-            overrides: vec![("controller.Kw".to_string(), 1.0)],
+            goal: None,
+            overrides: vec![("controller.kw".to_string(), 1.0)],
         },
     ]
 }
 
 /// Run one scenario and return its metric report plus the full-rate traces.
 ///
-/// Engine: the plant integrates with [`Rk4`] at `dt = 1 ms`; the controller
-/// runs zero-order-hold every 10 ms (every 10th plant step), starting at
-/// `t = 0` *before* the first plant step. The loop uses an integer step
-/// counter (`t = i as f64 * dt`). Scenario overrides are applied to a clone
-/// of the base parameters; the base set is never mutated.
+/// Engine: the plant integrates with [`Rk4`] at `dt_p = 1 ms`; the
+/// controller runs zero-order-hold every 10 ms at `t_k = k * Ts` for
+/// `k = 0..1499`, reading the plant state at `t_k` (at `k = 0`, the initial
+/// state). The loop uses an integer step counter (`t = i as f64 * dt`).
+/// Scenario overrides are applied to a clone of the base parameters; the
+/// base set is never mutated. The goal input defaults to [`DEFAULT_GOAL`].
 ///
-/// Recorded signals (full rate, in this exact order): `x`, `y`, `theta`,
-/// `wL_cmd`, `wR_cmd`, `rho`. Plant states are sampled every plant step;
-/// command signals are recorded at their held value each plant step.
+/// Recorded signals (full plant rate, in this exact order): `x`, `y`,
+/// `theta`, `v`, `omega`, `w_r`, `w_l`. `v`/`omega` are the controller's
+/// commanded values after their own limits, held; `w_r`/`w_l` are the
+/// post-clamp wheel commands, held.
 pub fn run_scenario(s: &Scenario) -> (RunReport, Recorder) {
     let base = default_params();
     let mut p = base.clone();
@@ -187,50 +207,57 @@ pub fn run_scenario(s: &Scenario) -> (RunReport, Recorder) {
         p.set(path, *value);
     }
 
-    let xg = p.get("controller.xg").unwrap_or(2.0);
-    let yg = p.get("controller.yg").unwrap_or(1.5);
+    let (xg, yg) = s.goal.unwrap_or(DEFAULT_GOAL);
 
     let plant = DiffDrivePlant;
     let mut controller = GoToGoalController;
     let rk4 = Rk4;
     let dt = PLANT_DT_S;
-    let ctrl_dt = dt * CONTROL_PERIOD_STEPS as f64;
     let n_steps = libm::floor(s.t_end_s / dt + 0.5) as usize;
 
     let mut x = [0.0_f64, 0.0_f64, PI / 2.0];
-    let mut held = [0.0_f64; 3];
+    // Held controller outputs: [v, omega, w_r, w_l, saturated].
+    let mut held = [0.0_f64; 5];
     let mut rec = Recorder::new();
-    let mut wheel_limit_time_s = 0.0_f64;
+    let mut n_lim: u32 = 0;
+    // Distance to the goal at every plant state (for t2cm / min-distance).
+    let mut dist = Vec::with_capacity(n_steps + 1);
 
-    let record = |rec: &mut Recorder, t: f64, x: &[f64; 3], held: &[f64; 3]| {
-        let rho = libm::hypot(xg - x[0], yg - x[1]);
-        rec.push("x", t, x[0]);
-        rec.push("y", t, x[1]);
-        rec.push("theta", t, x[2]);
-        rec.push("wL_cmd", t, held[0]);
-        rec.push("wR_cmd", t, held[1]);
-        rec.push("rho", t, rho);
-    };
+    let record =
+        |rec: &mut Recorder, dist: &mut Vec<f64>, t: f64, x: &[f64; 3], held: &[f64; 5]| {
+            rec.push("x", t, x[0]);
+            rec.push("y", t, x[1]);
+            rec.push("theta", t, x[2]);
+            rec.push("v", t, held[0]);
+            rec.push("omega", t, held[1]);
+            rec.push("w_r", t, held[2]);
+            rec.push("w_l", t, held[3]);
+            let dx = xg - x[0];
+            let dy = yg - x[1];
+            dist.push(libm::sqrt(dx * dx + dy * dy));
+        };
 
     for i in 0..n_steps {
         let t = i as f64 * dt;
         if i % CONTROL_PERIOD_STEPS == 0 {
-            controller.step(t, &x, &mut held, &p);
-            if held[2] > 0.5 {
-                wheel_limit_time_s += ctrl_dt.min(s.t_end_s - t);
+            let inputs = [x[0], x[1], x[2], xg, yg];
+            controller.step(t, &inputs, &mut held, &p);
+            if held[4] > 0.5 {
+                n_lim += 1;
             }
         }
-        record(&mut rec, t, &x, &held);
-        rk4.step(&plant, t, dt, &mut x, &held[0..2]);
+        record(&mut rec, &mut dist, t, &x, &held);
+        rk4.step(&plant, t, dt, &mut x, &held[2..4]);
     }
     let t_end = n_steps as f64 * dt;
-    record(&mut rec, t_end, &x, &held);
+    record(&mut rec, &mut dist, t_end, &x, &held);
 
-    let final_error_m = libm::hypot(xg - x[0], yg - x[1]);
+    let final_error_m = *dist.last().unwrap_or(&0.0);
     let final_heading_rad = x[2];
     let path_length_m = path_length(rec.trace("x").unwrap_or(&[]), rec.trace("y").unwrap_or(&[]));
-    let time_to_within_2cm_s =
-        time_to_within(rec.trace("rho").unwrap_or(&[]), WITHIN_THRESHOLD_M);
+    let time_to_within_2cm_s = time_to_within(&dist, WITHIN_THRESHOLD_M, dt);
+    let min_distance_m = dist.iter().copied().fold(f64::INFINITY, f64::min);
+    let wheel_limit_time_s = f64::from(n_lim) * (PLANT_DT_S * CONTROL_PERIOD_STEPS as f64);
 
     let digest = rec.digest();
     let report = RunReport {
@@ -238,8 +265,10 @@ pub fn run_scenario(s: &Scenario) -> (RunReport, Recorder) {
         final_error_m,
         time_to_within_2cm_s,
         path_length_m,
+        n_lim,
         wheel_limit_time_s,
         final_heading_rad,
+        min_distance_m,
         digest,
     };
     (report, rec)
@@ -251,28 +280,25 @@ fn path_length(xs: &[(f64, f64)], ys: &[(f64, f64)]) -> f64 {
     for (pair_x, pair_y) in xs.windows(2).zip(ys.windows(2)) {
         let dx = pair_x[1].1 - pair_x[0].1;
         let dy = pair_y[1].1 - pair_y[0].1;
-        total += libm::hypot(dx, dy);
+        total += libm::sqrt(dx * dx + dy * dy);
     }
     total
 }
 
-/// First time `rho` drops below `thresh` and stays below until the end,
-/// linearly interpolated between the bracketing samples. `None` if never.
-fn time_to_within(rho: &[(f64, f64)], thresh: f64) -> Option<f64> {
-    let mut last_at_or_above: Option<usize> = None;
-    for (i, &(_, r)) in rho.iter().enumerate() {
-        if r >= thresh {
-            last_at_or_above = Some(i);
-        }
+/// `t2cm` exactly per §4.1: none if the final distance is `>= thresh`;
+/// `0` if no state has `d >= thresh`; else, with `j` the LAST state with
+/// `d_j >= thresh`, `t_j + (d_j - thresh) / (d_j - d_{j+1}) * dt_p`.
+fn time_to_within(dist: &[f64], thresh: f64, dt_p: f64) -> Option<f64> {
+    let &last = dist.last()?;
+    if last >= thresh {
+        return None;
     }
-    match last_at_or_above {
-        None => rho.first().map(|&(t, _)| t),
-        Some(i) if i + 1 >= rho.len() => None,
-        Some(i) => {
-            let (t0, r0) = rho[i];
-            let (t1, r1) = rho[i + 1];
-            let frac = (r0 - thresh) / (r0 - r1);
-            Some(t0 + frac * (t1 - t0))
-        }
-    }
+    let Some(j) = dist.iter().rposition(|&d| d >= thresh) else {
+        // No state ever reached the threshold: t2cm = 0 (§4.1).
+        return Some(0.0);
+    };
+    // `j` cannot be the final state (that returned None above), so j+1 exists.
+    let d_j = dist[j];
+    let d_next = dist[j + 1];
+    Some(j as f64 * dt_p + (d_j - thresh) / (d_j - d_next) * dt_p)
 }

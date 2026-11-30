@@ -44,7 +44,7 @@ signal = "speed"
     // The robot model's recorder name table preserves all source port names.
     let ir = lower(&parse(ROBOT)).expect("robot model must lower");
     let names: Vec<&str> = ir.signals.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, vec!["x", "y", "theta", "wL_cmd", "wR_cmd"]);
+    assert_eq!(names, vec!["x", "y", "theta", "w_r", "w_l"]);
     for sig in &ir.signals {
         assert_eq!(sig.name, sig.source.1, "auto-named from source port");
     }
@@ -193,11 +193,10 @@ fn params_are_flattened_with_dotted_paths() {
             .unwrap_or(f64::NAN)
     };
     assert!((lookup("plant.r") - 0.05).abs() < 1e-12);
-    assert!((lookup("plant.L") - 0.30).abs() < 1e-12);
-    assert!((lookup("controller.Kv") - 0.8).abs() < 1e-12);
-    assert!((lookup("controller.Kw") - 3.0).abs() < 1e-12);
+    assert!((lookup("plant.track") - 0.30).abs() < 1e-12);
+    assert!((lookup("controller.kv") - 0.8).abs() < 1e-12);
+    assert!((lookup("controller.kw") - 3.0).abs() < 1e-12);
     assert!((lookup("controller.vmax") - 0.5).abs() < 1e-12);
     assert!((lookup("controller.wmax") - 12.0).abs() < 1e-12);
-    assert!((lookup("controller.xg") - 2.0).abs() < 1e-12);
-    assert!((lookup("controller.yg") - 1.5).abs() < 1e-12);
+    assert!((lookup("controller.rho_gate") - 0.05).abs() < 1e-12);
 }

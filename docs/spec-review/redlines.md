@@ -9,6 +9,18 @@
 
 Anchors are `SPEC:line` / `UC:line` into the frozen snapshot copies, and `file:line` into the repos.
 
+## Disposition status (2026-11-30, same day)
+
+The designer answered this review the same day: capability spec **v0.2** and use-case spec **v0.3** (frozen here as `spec-snapshot/model-based-engineering-spec-v0.2.md` and `spec-snapshot/robot-simulation-use-case-v0.3.md`) disposition **all 19 redlines — every one accepted**, some with changes (full table: use-case v0.3 §9). Highlights:
+
+- The RL-002/RL-005 proposed default is now the **normative reference method** (use-case §2.5), with goldens restated to 9 significant digits that match `golden/robot.toml`, which the spec now cites as the machine-readable copy; Annex B cross-validates three independent implementations to ~1e-14.
+- New capability IDs created from this review: **ED-12** (canonical TOML model format, P0), **SIG-09** (identifier contract, P0), **CG-16** (WASM payload generation, P1, v1 scope), **SIM-15** (variable-step demoted to P2), **NFR-18** (traceability), plus spec §0.4 (v1 product scope) and the NFR-01 determinism ladder (rungs G, C1–C5, rule K).
+- Changes directed back at this implementation (applied in the same commit): identifiers renamed to comply with SIG-09 (`track, kv, kw, w_r, w_l, rho_gate`), the goal became a **scenario input** (TC-1/TC-2 share one payload image — 3 images, not 4), wheel-limit golden became the integer **N_lim**, a **minimum-distance** metric was added (TC-3 verdict), and t₂cm got an exact final-crossing definition.
+- RL-007: "ABI 5" was not a typo — it referred to the `serve` import, introduced in ABI 5 and part of ABI 10; now clarified in the contract-pin table (use-case §7.1).
+- RL-009: upstream `atan2`/`tanh` is the plan of record, logged as middleware backlog **GAP-12**; direct emission stays a permitted fallback. Middleware's duplicate MS10 id is logged as **GAP-11**.
+
+Anchors below refer to the original frozen v0.1 snapshots (`model-based-engineering-spec.md`, `robot-simulation-use-case.md` in `spec-snapshot/`), which are kept unchanged so this review stays readable.
+
 ## Index
 
 | RL | Spec anchor | Tier | Category | Severity | Gates |

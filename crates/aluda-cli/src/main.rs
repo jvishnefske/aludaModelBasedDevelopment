@@ -104,8 +104,10 @@ fn print_report(report: &aluda_sim::RunReport) {
     println!("final_error_m        : {:.6}", report.final_error_m);
     println!("time_to_within_2cm_s : {within}");
     println!("path_length_m        : {:.6}", report.path_length_m);
+    println!("n_lim                : {}", report.n_lim);
     println!("wheel_limit_time_s   : {:.6}", report.wheel_limit_time_s);
     println!("final_heading_rad    : {:.6}", report.final_heading_rad);
+    println!("min_distance_m       : {:.6}", report.min_distance_m);
     println!("digest               : {:#018x}", report.digest);
 }
 
@@ -130,13 +132,15 @@ fn cmd_batch() -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!(
-        "{:<24} {:>14} {:>10} {:>12} {:>10} {:>12} {:>18} {:>5}",
+        "{:<24} {:>14} {:>10} {:>12} {:>6} {:>8} {:>12} {:>12} {:>18} {:>5}",
         "scenario",
         "final_err_m",
         "t_2cm_s",
         "path_m",
+        "n_lim",
         "wlim_s",
         "heading",
+        "min_dist",
         "digest",
         "det"
     );
@@ -153,13 +157,15 @@ fn cmd_batch() -> ExitCode {
             .time_to_within_2cm_s
             .map_or_else(|| "never".to_owned(), |t| format!("{t:.3}"));
         println!(
-            "{:<24} {:>14.6} {:>10} {:>12.6} {:>10.3} {:>12.6} {:#018x} {:>5}",
+            "{:<24} {:>14.6} {:>10} {:>12.6} {:>6} {:>8.2} {:>12.6} {:>12.6} {:#018x} {:>5}",
             report.scenario,
             report.final_error_m,
             within,
             report.path_length_m,
+            report.n_lim,
             report.wheel_limit_time_s,
             report.final_heading_rad,
+            report.min_distance_m,
             report.digest,
             if deterministic { "ok" } else { "FAIL" }
         );

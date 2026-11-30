@@ -19,6 +19,9 @@ fn robot_model_parses_clean() {
     assert_eq!(m.scenarios.len(), 4);
     assert_eq!(m.scenarios[0].name, "tc1_nominal");
     assert!((m.scenarios[0].t_end_s - 15.0).abs() < f64::EPSILON);
+    // Goal is a scenario INPUT (RL-011): set for TC-2 only.
+    assert_eq!(m.scenarios[0].goal, None);
+    assert_eq!(m.scenarios[1].goal, Some((-1.5, -1.0)));
     // All ports log by default.
     assert!(m.components.iter().all(|c| c
         .inputs
@@ -151,4 +154,52 @@ fn all_diags_are_collected_not_first_only() {
     assert!(diags.iter().any(|d| d.code == "schema-version"));
     assert!(diags.iter().any(|d| d.code == "missing-key"));
     assert!(diags.iter().any(|d| d.code == "unknown-key"));
+}
+
+#[test]
+fn uppercase_signal_name_warns() {
+    // SIG-09 (RL-010): channel-bound identifiers must match [a-z0-9_]{1,24};
+    // other identifiers should. The parser warns (the must/error case lands
+    // with lowering, M2).
+    let src = r#"
+schema_version = 1
+name = "m"
+
+[[components]]
+name = "plant"
+kind = "plant"
+params = [{ name = "Kv", value = 0.8 }]
+outputs = [{ name = "wL_cmd" }]
+
+[[components]]
+name = "ctl"
+kind = "controller"
+inputs = [{ name = "i1" }]
+
+[[connections]]
+from = "plant.wL_cmd"
+to = "ctl.i1"
+signal = "Speed"
+"#;
+    let (model, diags) = parse_with_diags(src);
+    assert!(model.is_some(), "identifier warnings alone must not fail the parse");
+    let warns: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code == "identifier-charset")
+        .collect();
+    assert!(
+        warns.iter().all(|d| d.severity == Severity::Warning),
+        "{warns:#?}"
+    );
+    // One each for the param `Kv`, the port `wL_cmd`, and the signal `Speed`.
+    assert_eq!(warns.len(), 3, "{warns:#?}");
+    assert!(warns.iter().any(|d| d.msg.contains("`Kv`")));
+    assert!(warns.iter().any(|d| d.msg.contains("`wL_cmd`")));
+    assert!(warns.iter().any(|d| d.msg.contains("`Speed`")));
+    for w in &warns {
+        assert!(w.span.is_some(), "identifier-charset diags carry spans");
+    }
+    // Clean lowercase names stay silent: the robot model has zero diags
+    // (asserted in robot_model_parses_clean).
+    assert!(parse(src).is_ok(), "warnings alone must not fail parse()");
 }

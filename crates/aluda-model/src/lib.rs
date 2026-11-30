@@ -97,7 +97,7 @@ pub struct Connection {
     pub signal: Option<String>,
 }
 
-/// A parameter override applied by a scenario, e.g. path `"controller.Kw"`.
+/// A parameter override applied by a scenario, e.g. path `"controller.kw"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Override {
     pub path: String,
@@ -109,6 +109,10 @@ pub struct Override {
 pub struct Scenario {
     pub name: String,
     pub t_end_s: f64,
+    /// Goal position `(xg, yg)` as a scenario **input** (RL-011); absent
+    /// means the model default.
+    #[serde(default)]
+    pub goal: Option<(f64, f64)>,
     #[serde(default)]
     pub overrides: Vec<Override>,
 }
@@ -249,6 +253,9 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
             let from = req_string(&mut diags, t, "from", &span, "connection");
             let to = req_string(&mut diags, t, "to", &span, "connection");
             let signal = opt_string(&mut diags, t, "signal", "connection");
+            if let Some(sig) = &signal {
+                warn_ident(&mut diags, t, "signal", sig, "signal", &span);
+            }
             let (Some(from), Some(to)) = (from, to) else {
                 continue;
             };
@@ -370,6 +377,9 @@ fn parse_param(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) ->
     warn_unknown_keys(diags, t, &["name", "value"], "param");
     let name = req_string(diags, t, "name", span, "param");
     let value = req_f64(diags, t, "value", span, "param");
+    if let Some(n) = &name {
+        warn_ident(diags, t, "name", n, "param", span);
+    }
     Some(Param {
         name: name?,
         value: value?,
@@ -379,6 +389,7 @@ fn parse_param(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) ->
 fn parse_port(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> Option<Port> {
     warn_unknown_keys(diags, t, &["name", "log"], "port");
     let name = req_string(diags, t, "name", span, "port")?;
+    warn_ident(diags, t, "name", &name, "port", span);
     let log = match t.get_key_value("log") {
         None => true,
         Some((_, item)) => match item.as_bool() {
@@ -409,6 +420,9 @@ fn parse_component(
     );
     let name = req_string(diags, t, "name", span, "component");
     let kind = req_string(diags, t, "kind", span, "component");
+    if let Some(n) = &name {
+        warn_ident(diags, t, "name", n, "component", span);
+    }
     let mut params = Vec::new();
     if let Some((_, item)) = t.get_key_value("params") {
         for (pt, pspan) in table_list(diags, item, "component params", span) {
@@ -447,9 +461,10 @@ fn parse_scenario(
     t: &dyn TableLike,
     span: &Range<usize>,
 ) -> Option<Scenario> {
-    warn_unknown_keys(diags, t, &["name", "t_end_s", "overrides"], "scenario");
+    warn_unknown_keys(diags, t, &["name", "t_end_s", "goal", "overrides"], "scenario");
     let name = req_string(diags, t, "name", span, "scenario");
     let t_end_s = req_f64(diags, t, "t_end_s", span, "scenario");
+    let goal = parse_goal(diags, t, span);
     let mut overrides = Vec::new();
     if let Some((_, item)) = t.get_key_value("overrides") {
         for (ot, ospan) in table_list(diags, item, "scenario overrides", span) {
@@ -464,8 +479,82 @@ fn parse_scenario(
     Some(Scenario {
         name: name?,
         t_end_s: t_end_s?,
+        goal,
         overrides,
     })
+}
+
+/// Parse the optional scenario `goal` input: a two-element numeric array
+/// `[xg, yg]` (RL-011). A `type-error` diag when present but malformed.
+fn parse_goal(
+    diags: &mut Vec<Diag>,
+    t: &dyn TableLike,
+    span: &Range<usize>,
+) -> Option<(f64, f64)> {
+    let (_, item) = t.get_key_value("goal")?;
+    let bad = || {
+        Diag::error(
+            "type-error",
+            item.span().or_else(|| Some(span.clone())),
+            "scenario `goal` must be a two-element numeric array [xg, yg]".to_owned(),
+        )
+    };
+    let Some(arr) = item.as_array() else {
+        diags.push(bad());
+        return None;
+    };
+    let nums: Vec<f64> = arr
+        .iter()
+        .filter_map(|v| match v {
+            Value::Float(f) => Some(*f.value()),
+            #[allow(clippy::cast_precision_loss)]
+            Value::Integer(i) => Some(*i.value() as f64),
+            _ => None,
+        })
+        .collect();
+    if nums.len() == 2 && arr.len() == 2 {
+        Some((nums[0], nums[1]))
+    } else {
+        diags.push(bad());
+        None
+    }
+}
+
+/// SIG-09 identifier contract (RL-010): 1-24 characters from `a-z`, `0-9`,
+/// `_`. Names that become deployment channels **must** comply (that error
+/// lands with lowering, M2); all others **should**, so the parser warns.
+fn ident_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 24
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Emit an `identifier-charset` warning when `name` (held under `key` in
+/// `t`) violates the SIG-09 identifier contract.
+fn warn_ident(
+    diags: &mut Vec<Diag>,
+    t: &dyn TableLike,
+    key: &str,
+    name: &str,
+    ctx: &str,
+    fallback: &Range<usize>,
+) {
+    if ident_ok(name) {
+        return;
+    }
+    let span = t
+        .get_key_value(key)
+        .and_then(|(_, item)| item.span())
+        .or_else(|| Some(fallback.clone()));
+    diags.push(Diag::warning(
+        "identifier-charset",
+        span,
+        format!(
+            "{ctx} name `{name}` violates the identifier contract `[a-z0-9_]{{1,24}}` (SIG-09)"
+        ),
+    ));
 }
 
 /// Warn (with the key's span) about every key not in `allowed`.

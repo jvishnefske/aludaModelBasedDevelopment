@@ -70,7 +70,7 @@ impl Rk4 {
     }
 }
 
-/// Parameter table mapping dotted parameter paths (e.g. `"controller.Kv"`)
+/// Parameter table mapping dotted parameter paths (e.g. `"controller.kv"`)
 /// to values. Backed by an [`IndexMap`] so iteration order is the stable
 /// insertion order (never hash order).
 #[derive(Debug, Default, Clone)]
@@ -98,6 +98,9 @@ pub struct Scenario {
     pub name: String,
     /// Simulation end time in seconds.
     pub t_end_s: f64,
+    /// Goal position `(xg, yg)` as a scenario **input** (RL-011);
+    /// `None` means the §2.4 default `(2.0, 1.5)`.
+    pub goal: Option<(f64, f64)>,
     /// Per-run parameter overrides as `(param_path, value)` pairs.
     pub overrides: Vec<(String, f64)>,
 }
@@ -167,15 +170,20 @@ pub struct RunReport {
     pub scenario: String,
     /// Distance from the goal at `t_end` (metres).
     pub final_error_m: f64,
-    /// First time the goal distance drops below 2 cm and stays below until
-    /// `t_end` (seconds); `None` if never.
+    /// Linearly interpolated time of the final crossing below 2 cm (§4.1);
+    /// `None` if the distance at `t_end` is still `>= 0.02 m`.
     pub time_to_within_2cm_s: Option<f64>,
     /// Polyline length of the travelled path (metres).
     pub path_length_m: f64,
-    /// Total time either wheel command was saturated (seconds).
+    /// Number of controller samples where either pre-clamp wheel command
+    /// had `|w_raw| >= wmax` (§4.1 N_lim; the normative integer golden).
+    pub n_lim: u32,
+    /// Wheel-limit time: exactly `n_lim * Ts` (seconds).
     pub wheel_limit_time_s: f64,
     /// Heading at `t_end`, unwrapped as integrated (radians).
     pub final_heading_rad: f64,
+    /// Smallest distance to the goal over all plant states (metres).
+    pub min_distance_m: f64,
     /// Recorder digest of the full-rate traces (see [`Recorder::digest`]).
     pub digest: u64,
 }
