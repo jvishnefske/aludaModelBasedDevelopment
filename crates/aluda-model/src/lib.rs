@@ -1,0 +1,615 @@
+//! Versioned aluda system-model schema, parsed from TOML source text.
+//!
+//! The crate is wasm-clean: it never touches the filesystem and parses only
+//! from `&str`. Parsing uses `toml_edit` so every diagnostic can carry a byte
+//! span into the original source. Unlike the original Python implementation,
+//! unknown keys are never silently dropped: they produce spanned warnings,
+//! while type errors and missing required keys produce spanned errors. All
+//! diagnostics are collected; parsing does not stop at the first problem.
+
+use core::ops::Range;
+
+use serde::{Deserialize, Serialize};
+use toml_edit::{ImDocument, Item, TableLike, Value};
+
+/// Severity of a [`Diag`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// A diagnostic produced while parsing or validating a model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diag {
+    /// Stable machine-readable code, e.g. `"unknown-key"` or `"signal-collision"`.
+    pub code: String,
+    pub severity: Severity,
+    /// Byte range into the source text this diagnostic refers to, when known.
+    pub span: Option<Range<usize>>,
+    pub msg: String,
+}
+
+impl Diag {
+    fn error(code: &str, span: Option<Range<usize>>, msg: String) -> Self {
+        Self {
+            code: code.to_owned(),
+            severity: Severity::Error,
+            span,
+            msg,
+        }
+    }
+
+    fn warning(code: &str, span: Option<Range<usize>>, msg: String) -> Self {
+        Self {
+            code: code.to_owned(),
+            severity: Severity::Warning,
+            span,
+            msg,
+        }
+    }
+}
+
+/// A named scalar parameter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Param {
+    pub name: String,
+    pub value: f64,
+}
+
+/// An input or output port of a component.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Port {
+    pub name: String,
+    /// Whether the signal driven by / consumed at this port is recorded.
+    #[serde(default = "default_true")]
+    pub log: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// A model component (block), e.g. a `"plant"` or a `"controller"`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Component {
+    pub name: String,
+    /// Component kind, e.g. `"plant"` or `"controller"`.
+    pub kind: String,
+    #[serde(default)]
+    pub params: Vec<Param>,
+    #[serde(default)]
+    pub inputs: Vec<Port>,
+    #[serde(default)]
+    pub outputs: Vec<Port>,
+}
+
+/// A directed connection between two component ports.
+///
+/// Endpoints are written `"component.port"`. When `signal` is absent the
+/// signal is auto-named from its source port (spec-derived requirement).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Connection {
+    pub from: String,
+    pub to: String,
+    /// Explicit signal name; wins over the source-port auto-name.
+    #[serde(default)]
+    pub signal: Option<String>,
+}
+
+/// A parameter override applied by a scenario, e.g. path `"controller.Kw"`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Override {
+    pub path: String,
+    pub value: f64,
+}
+
+/// A named simulation scenario.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Scenario {
+    pub name: String,
+    pub t_end_s: f64,
+    #[serde(default)]
+    pub overrides: Vec<Override>,
+}
+
+/// A complete versioned system model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Model {
+    /// Schema version; this crate requires `1`.
+    pub schema_version: u32,
+    pub name: String,
+    /// Model-scoped parameters.
+    #[serde(default)]
+    pub params: Vec<Param>,
+    #[serde(default)]
+    pub components: Vec<Component>,
+    #[serde(default)]
+    pub connections: Vec<Connection>,
+    #[serde(default)]
+    pub scenarios: Vec<Scenario>,
+}
+
+/// Parse a model from TOML source.
+///
+/// Returns `Err` iff any collected [`Diag`] has [`Severity::Error`]; the
+/// error vector then contains *all* diagnostics (warnings included).
+/// Warnings alone do not fail the parse; use [`parse_with_diags`] to observe
+/// them on success.
+pub fn parse(src: &str) -> Result<Model, Vec<Diag>> {
+    let (model, diags) = parse_with_diags(src);
+    let has_error = diags.iter().any(|d| d.severity == Severity::Error);
+    match (model, has_error) {
+        (Some(m), false) => Ok(m),
+        (_, _) => Err(diags),
+    }
+}
+
+/// Parse a model, returning the model (when recoverable) together with all
+/// collected diagnostics, including warnings.
+///
+/// The model is `None` only when at least one `Error` diagnostic is present.
+pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
+    let mut diags = Vec::new();
+    let doc: ImDocument<&str> = match ImDocument::parse(src) {
+        Ok(d) => d,
+        Err(e) => {
+            diags.push(Diag::error(
+                "toml-syntax",
+                e.span(),
+                format!("TOML syntax error: {}", e.message()),
+            ));
+            return (None, diags);
+        }
+    };
+    let whole: Range<usize> = 0..src.len();
+    let root: &toml_edit::Table = &doc;
+
+    warn_unknown_keys(
+        &mut diags,
+        root,
+        &[
+            "schema_version",
+            "name",
+            "params",
+            "components",
+            "connections",
+            "scenarios",
+        ],
+        "model root",
+    );
+
+    // schema_version (required, must be 1)
+    let mut schema_version = 0u32;
+    match root.get_key_value("schema_version") {
+        None => diags.push(Diag::error(
+            "missing-key",
+            Some(whole.clone()),
+            "missing required key `schema_version`".to_owned(),
+        )),
+        Some((_, item)) => match item.as_integer() {
+            Some(1) => schema_version = 1,
+            Some(v) => diags.push(Diag::error(
+                "schema-version",
+                item.span().or_else(|| Some(whole.clone())),
+                format!("unsupported schema_version {v}; this crate requires 1"),
+            )),
+            None => diags.push(Diag::error(
+                "type-error",
+                item.span().or_else(|| Some(whole.clone())),
+                "`schema_version` must be an integer".to_owned(),
+            )),
+        },
+    }
+
+    // name (required string)
+    let name = req_string(&mut diags, root, "name", &whole, "model root").unwrap_or_default();
+
+    // model-scoped params
+    let mut params = Vec::new();
+    if let Some((_, item)) = root.get_key_value("params") {
+        for (t, span) in table_list(&mut diags, item, "params", &whole) {
+            if let Some(p) = parse_param(&mut diags, t, &span) {
+                params.push(p);
+            }
+        }
+    }
+
+    // components
+    let mut components = Vec::new();
+    if let Some((_, item)) = root.get_key_value("components") {
+        for (t, span) in table_list(&mut diags, item, "components", &whole) {
+            if let Some(c) = parse_component(&mut diags, t, &span) {
+                components.push(c);
+            }
+        }
+    }
+    let mut seen_components = Vec::new();
+    for c in &components {
+        if seen_components.contains(&c.name.as_str()) {
+            diags.push(Diag::error(
+                "duplicate-component",
+                Some(whole.clone()),
+                format!("duplicate component name `{}`", c.name),
+            ));
+        } else {
+            seen_components.push(c.name.as_str());
+        }
+    }
+
+    // connections (validated against the components above)
+    let mut connections = Vec::new();
+    // signal name -> source endpoint string, for collision detection
+    let mut signal_sources: Vec<(String, String)> = Vec::new();
+    if let Some((_, item)) = root.get_key_value("connections") {
+        for (t, span) in table_list(&mut diags, item, "connections", &whole) {
+            warn_unknown_keys(&mut diags, t, &["from", "to", "signal"], "connection");
+            let from_kv = t.get_key_value("from");
+            let to_kv = t.get_key_value("to");
+            let from = req_string(&mut diags, t, "from", &span, "connection");
+            let to = req_string(&mut diags, t, "to", &span, "connection");
+            let signal = opt_string(&mut diags, t, "signal", "connection");
+            let (Some(from), Some(to)) = (from, to) else {
+                continue;
+            };
+            let from_span = from_kv
+                .and_then(|(_, i)| i.span())
+                .or_else(|| Some(span.clone()));
+            let to_span = to_kv
+                .and_then(|(_, i)| i.span())
+                .or_else(|| Some(span.clone()));
+
+            let src_port = check_endpoint(
+                &mut diags,
+                &components,
+                &from,
+                EndpointDir::Source,
+                from_span,
+            );
+            check_endpoint(&mut diags, &components, &to, EndpointDir::Sink, to_span.clone());
+
+            // Signal naming: explicit `signal` wins, else auto-name from the
+            // SOURCE port. Two signals with the same name but different
+            // sources collide.
+            let resolved_name = signal
+                .clone()
+                .or_else(|| src_port.map(|p| p.name.clone()))
+                .or_else(|| from.split_once('.').map(|(_, p)| p.to_owned()));
+            if let Some(sig_name) = resolved_name {
+                match signal_sources.iter().find(|(n, _)| *n == sig_name) {
+                    Some((_, source)) if *source != from => diags.push(Diag::error(
+                        "signal-collision",
+                        Some(span.clone()),
+                        format!(
+                            "signal `{sig_name}` driven by both `{source}` and `{from}`"
+                        ),
+                    )),
+                    Some(_) => {}
+                    None => signal_sources.push((sig_name, from.clone())),
+                }
+            }
+
+            connections.push(Connection { from, to, signal });
+        }
+    }
+
+    // scenarios
+    let mut scenarios = Vec::new();
+    if let Some((_, item)) = root.get_key_value("scenarios") {
+        for (t, span) in table_list(&mut diags, item, "scenarios", &whole) {
+            if let Some(s) = parse_scenario(&mut diags, t, &span) {
+                scenarios.push(s);
+            }
+        }
+    }
+
+    let has_error = diags.iter().any(|d| d.severity == Severity::Error);
+    let model = Model {
+        schema_version,
+        name,
+        params,
+        components,
+        connections,
+        scenarios,
+    };
+    if has_error {
+        (None, diags)
+    } else {
+        (Some(model), diags)
+    }
+}
+
+enum EndpointDir {
+    Source,
+    Sink,
+}
+
+/// Validate a `"component.port"` endpoint. Returns the resolved port (for
+/// sources, so the caller can auto-name the signal and read its log flag).
+fn check_endpoint<'a>(
+    diags: &mut Vec<Diag>,
+    components: &'a [Component],
+    endpoint: &str,
+    dir: EndpointDir,
+    span: Option<Range<usize>>,
+) -> Option<&'a Port> {
+    let Some((comp_name, port_name)) = endpoint.split_once('.') else {
+        diags.push(Diag::error(
+            "dangling-connection",
+            span,
+            format!("endpoint `{endpoint}` is not of the form `component.port`"),
+        ));
+        return None;
+    };
+    let Some(comp) = components.iter().find(|c| c.name == comp_name) else {
+        diags.push(Diag::error(
+            "dangling-connection",
+            span,
+            format!("endpoint `{endpoint}` references unknown component `{comp_name}`"),
+        ));
+        return None;
+    };
+    let (ports, port_kind) = match dir {
+        EndpointDir::Source => (&comp.outputs, "output"),
+        EndpointDir::Sink => (&comp.inputs, "input"),
+    };
+    let Some(port) = ports.iter().find(|p| p.name == port_name) else {
+        diags.push(Diag::error(
+            "dangling-connection",
+            span,
+            format!(
+                "endpoint `{endpoint}` references unknown {port_kind} port `{port_name}` on component `{comp_name}`"
+            ),
+        ));
+        return None;
+    };
+    Some(port)
+}
+
+fn parse_param(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> Option<Param> {
+    warn_unknown_keys(diags, t, &["name", "value"], "param");
+    let name = req_string(diags, t, "name", span, "param");
+    let value = req_f64(diags, t, "value", span, "param");
+    Some(Param {
+        name: name?,
+        value: value?,
+    })
+}
+
+fn parse_port(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> Option<Port> {
+    warn_unknown_keys(diags, t, &["name", "log"], "port");
+    let name = req_string(diags, t, "name", span, "port")?;
+    let log = match t.get_key_value("log") {
+        None => true,
+        Some((_, item)) => match item.as_bool() {
+            Some(b) => b,
+            None => {
+                diags.push(Diag::error(
+                    "type-error",
+                    item.span().or_else(|| Some(span.clone())),
+                    "port `log` must be a boolean".to_owned(),
+                ));
+                true
+            }
+        },
+    };
+    Some(Port { name, log })
+}
+
+fn parse_component(
+    diags: &mut Vec<Diag>,
+    t: &dyn TableLike,
+    span: &Range<usize>,
+) -> Option<Component> {
+    warn_unknown_keys(
+        diags,
+        t,
+        &["name", "kind", "params", "inputs", "outputs"],
+        "component",
+    );
+    let name = req_string(diags, t, "name", span, "component");
+    let kind = req_string(diags, t, "kind", span, "component");
+    let mut params = Vec::new();
+    if let Some((_, item)) = t.get_key_value("params") {
+        for (pt, pspan) in table_list(diags, item, "component params", span) {
+            if let Some(p) = parse_param(diags, pt, &pspan) {
+                params.push(p);
+            }
+        }
+    }
+    let mut inputs = Vec::new();
+    if let Some((_, item)) = t.get_key_value("inputs") {
+        for (pt, pspan) in table_list(diags, item, "component inputs", span) {
+            if let Some(p) = parse_port(diags, pt, &pspan) {
+                inputs.push(p);
+            }
+        }
+    }
+    let mut outputs = Vec::new();
+    if let Some((_, item)) = t.get_key_value("outputs") {
+        for (pt, pspan) in table_list(diags, item, "component outputs", span) {
+            if let Some(p) = parse_port(diags, pt, &pspan) {
+                outputs.push(p);
+            }
+        }
+    }
+    Some(Component {
+        name: name?,
+        kind: kind?,
+        params,
+        inputs,
+        outputs,
+    })
+}
+
+fn parse_scenario(
+    diags: &mut Vec<Diag>,
+    t: &dyn TableLike,
+    span: &Range<usize>,
+) -> Option<Scenario> {
+    warn_unknown_keys(diags, t, &["name", "t_end_s", "overrides"], "scenario");
+    let name = req_string(diags, t, "name", span, "scenario");
+    let t_end_s = req_f64(diags, t, "t_end_s", span, "scenario");
+    let mut overrides = Vec::new();
+    if let Some((_, item)) = t.get_key_value("overrides") {
+        for (ot, ospan) in table_list(diags, item, "scenario overrides", span) {
+            warn_unknown_keys(diags, ot, &["path", "value"], "override");
+            let path = req_string(diags, ot, "path", &ospan, "override");
+            let value = req_f64(diags, ot, "value", &ospan, "override");
+            if let (Some(path), Some(value)) = (path, value) {
+                overrides.push(Override { path, value });
+            }
+        }
+    }
+    Some(Scenario {
+        name: name?,
+        t_end_s: t_end_s?,
+        overrides,
+    })
+}
+
+/// Warn (with the key's span) about every key not in `allowed`.
+fn warn_unknown_keys(diags: &mut Vec<Diag>, t: &dyn TableLike, allowed: &[&str], ctx: &str) {
+    let unknown: Vec<String> = t
+        .iter()
+        .filter(|(k, _)| !allowed.contains(k))
+        .map(|(k, _)| k.to_owned())
+        .collect();
+    for k in unknown {
+        let span = t
+            .get_key_value(&k)
+            .and_then(|(key, item)| key.span().or_else(|| item.span()));
+        diags.push(Diag::warning(
+            "unknown-key",
+            span,
+            format!("unknown key `{k}` in {ctx} (ignored)"),
+        ));
+    }
+}
+
+/// Fetch a required string key; `missing-key`/`type-error` diags on failure.
+fn req_string(
+    diags: &mut Vec<Diag>,
+    t: &dyn TableLike,
+    key: &str,
+    fallback: &Range<usize>,
+    ctx: &str,
+) -> Option<String> {
+    match t.get_key_value(key) {
+        None => {
+            diags.push(Diag::error(
+                "missing-key",
+                Some(fallback.clone()),
+                format!("missing required key `{key}` in {ctx}"),
+            ));
+            None
+        }
+        Some((_, item)) => match item.as_str() {
+            Some(s) => Some(s.to_owned()),
+            None => {
+                diags.push(Diag::error(
+                    "type-error",
+                    item.span().or_else(|| Some(fallback.clone())),
+                    format!("`{key}` in {ctx} must be a string"),
+                ));
+                None
+            }
+        },
+    }
+}
+
+/// Fetch an optional string key; `type-error` diag when present but not a string.
+fn opt_string(diags: &mut Vec<Diag>, t: &dyn TableLike, key: &str, ctx: &str) -> Option<String> {
+    let (_, item) = t.get_key_value(key)?;
+    match item.as_str() {
+        Some(s) => Some(s.to_owned()),
+        None => {
+            diags.push(Diag::error(
+                "type-error",
+                item.span(),
+                format!("`{key}` in {ctx} must be a string"),
+            ));
+            None
+        }
+    }
+}
+
+/// Fetch a required numeric key (float or integer) as `f64`.
+fn req_f64(
+    diags: &mut Vec<Diag>,
+    t: &dyn TableLike,
+    key: &str,
+    fallback: &Range<usize>,
+    ctx: &str,
+) -> Option<f64> {
+    match t.get_key_value(key) {
+        None => {
+            diags.push(Diag::error(
+                "missing-key",
+                Some(fallback.clone()),
+                format!("missing required key `{key}` in {ctx}"),
+            ));
+            None
+        }
+        Some((_, item)) => match as_f64(item) {
+            Some(v) => Some(v),
+            None => {
+                diags.push(Diag::error(
+                    "type-error",
+                    item.span().or_else(|| Some(fallback.clone())),
+                    format!("`{key}` in {ctx} must be a number"),
+                ));
+                None
+            }
+        },
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn as_f64(item: &Item) -> Option<f64> {
+    item.as_float()
+        .or_else(|| item.as_integer().map(|i| i as f64))
+}
+
+/// Interpret an item as a list of tables: either an array-of-tables
+/// (`[[x]]`) or an inline array of inline tables. Each entry comes with the
+/// best available span (the element's own span, else `fallback`).
+fn table_list<'a>(
+    diags: &mut Vec<Diag>,
+    item: &'a Item,
+    ctx: &str,
+    fallback: &Range<usize>,
+) -> Vec<(&'a dyn TableLike, Range<usize>)> {
+    if let Some(aot) = item.as_array_of_tables() {
+        return aot
+            .iter()
+            .map(|t| {
+                let span = t.span().unwrap_or_else(|| fallback.clone());
+                (t as &dyn TableLike, span)
+            })
+            .collect();
+    }
+    if let Some(arr) = item.as_array() {
+        let mut out: Vec<(&'a dyn TableLike, Range<usize>)> = Vec::new();
+        for v in arr.iter() {
+            match v {
+                Value::InlineTable(t) => {
+                    let span = t.span().unwrap_or_else(|| fallback.clone());
+                    out.push((t as &dyn TableLike, span));
+                }
+                other => diags.push(Diag::error(
+                    "type-error",
+                    other.span().or_else(|| Some(fallback.clone())),
+                    format!("each entry in {ctx} must be a table"),
+                )),
+            }
+        }
+        return out;
+    }
+    diags.push(Diag::error(
+        "type-error",
+        item.span().or_else(|| Some(fallback.clone())),
+        format!("`{ctx}` must be an array of tables"),
+    ));
+    Vec::new()
+}

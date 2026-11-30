@@ -180,3 +180,5 @@ cython_debug/
 #.idea/
 
 .aider*
+target/
+dist/

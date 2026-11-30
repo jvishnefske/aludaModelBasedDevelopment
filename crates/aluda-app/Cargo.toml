@@ -1,0 +1,20 @@
+[package]
+name = "aluda-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# M4 seed: tiled editor shell only. Deliberately no aluda-model/aluda-sim
+# deps yet — those crates are in flux; the app grows real panes in M4.
+[dependencies]
+eframe = "0.37"
+egui_tiles = "0.18"
+egui_plot = "0.38"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement"] }
+
+[lints.rust]
+unsafe_code = "forbid"

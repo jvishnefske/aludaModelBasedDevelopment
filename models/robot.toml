@@ -1,0 +1,101 @@
+# Differential-drive mobile robot with a go-to-goal controller.
+# Primary acceptance model for the aluda Rust rewrite (schema v1).
+
+schema_version = 1
+name = "diffdrive_go_to_goal"
+
+# ---------------------------------------------------------------- components
+
+[[components]]
+name = "plant"
+kind = "plant"
+# States: x, y, theta. Start pose (0, 0, pi/2).
+params = [
+  { name = "r", value = 0.05 },       # wheel radius [m]
+  { name = "L", value = 0.30 },       # track width [m]
+  { name = "x0", value = 0.0 },       # initial x [m]
+  { name = "y0", value = 0.0 },       # initial y [m]
+  { name = "theta0", value = 1.5707963267948966 }, # initial heading [rad] (pi/2)
+]
+inputs = [
+  { name = "wL_cmd" },
+  { name = "wR_cmd" },
+]
+outputs = [
+  { name = "x" },
+  { name = "y" },
+  { name = "theta" },
+]
+
+[[components]]
+name = "controller"
+kind = "controller"
+params = [
+  { name = "Kv", value = 0.8 },       # linear velocity gain
+  { name = "Kw", value = 3.0 },       # turn gain
+  { name = "vmax", value = 0.5 },     # max linear velocity [m/s]
+  { name = "wmax", value = 12.0 },    # max wheel speed [rad/s]
+  { name = "xg", value = 2.0 },       # goal x [m]
+  { name = "yg", value = 1.5 },       # goal y [m]
+]
+inputs = [
+  { name = "x" },
+  { name = "y" },
+  { name = "theta" },
+]
+outputs = [
+  { name = "wL_cmd" },
+  { name = "wR_cmd" },
+]
+
+# --------------------------------------------------------------- connections
+# Signals auto-name from their source port: x, y, theta, wL_cmd, wR_cmd.
+
+[[connections]]
+from = "plant.x"
+to = "controller.x"
+
+[[connections]]
+from = "plant.y"
+to = "controller.y"
+
+[[connections]]
+from = "plant.theta"
+to = "controller.theta"
+
+[[connections]]
+from = "controller.wL_cmd"
+to = "plant.wL_cmd"
+
+[[connections]]
+from = "controller.wR_cmd"
+to = "plant.wR_cmd"
+
+# ----------------------------------------------------------------- scenarios
+
+[[scenarios]]
+name = "tc1_nominal"
+t_end_s = 15.0
+overrides = []
+
+[[scenarios]]
+name = "tc2_goal_behind"
+t_end_s = 15.0
+overrides = [
+  { path = "controller.xg", value = -1.5 },
+  { path = "controller.yg", value = -1.0 },
+]
+
+[[scenarios]]
+name = "tc3_weak_motors"
+t_end_s = 15.0
+overrides = [
+  { path = "controller.wmax", value = 4.0 },
+]
+
+[[scenarios]]
+name = "tc4_low_turn_gain"
+t_end_s = 15.0
+overrides = [
+  { path = "controller.Kw", value = 1.0 },
+]

@@ -1,0 +1,45 @@
+# Rust CI for the aluda rewrite (crates/*).
+#
+# The middleware checkout below tracks its `main` branch — there is no
+# commit pin here on purpose. The real compatibility contract is
+# docs/middleware-pin.md (payload ABI 10 and friends); if middleware main
+# drifts past that contract, this job is supposed to break.
+
+name: rust
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      # This repo and middleware as siblings: the workspace references
+      # ../middleware via path dependencies.
+      - uses: actions/checkout@v4
+        with:
+          path: aluda
+      - uses: actions/checkout@v4
+        with:
+          repository: jvishnefske/middleware
+          path: middleware
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: aluda
+
+      - name: Test workspace
+        working-directory: aluda
+        run: cargo test --workspace
+
+      - name: Build wasm32 (sim kernel + app)
+        working-directory: aluda
+        run: cargo build --target wasm32-unknown-unknown -p aluda-sim -p aluda-app

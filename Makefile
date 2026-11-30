@@ -1,10 +1,10 @@
 # Aluda Model-Based Development - Makefile
 # Python project targets for testing, coverage, linting, and cleanup
 
-.PHONY: all test coverage lint clean install help
+.PHONY: all test coverage lint clean install help rust-test rust-wasm rust-lint
 
 # Default target
-all: lint test
+all: lint test rust-lint rust-test
 
 # Install dependencies
 install:
@@ -49,3 +49,17 @@ help:
 	@echo "  make clean     - Remove build artifacts and caches"
 	@echo "  make all       - Run lint and test (default)"
 	@echo "  make help      - Show this help message"
+
+# --- Rust workspace targets (aluda rewrite; see design-rust.md) ---
+
+# Run the full Rust test suite (includes the traceability guard).
+rust-test:
+	nix develop -c cargo test --workspace
+
+# Build the wasm32 targets: sim kernel and the egui app.
+rust-wasm:
+	nix develop -c cargo build --target wasm32-unknown-unknown -p aluda-sim -p aluda-app
+
+# Clippy with warnings denied.
+rust-lint:
+	nix develop -c cargo clippy --workspace --all-targets -- -D warnings

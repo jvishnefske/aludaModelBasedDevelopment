@@ -1,0 +1,32 @@
+# aluda rust rewrite — design traceability
+
+Requirement → test traceability for the Rust rewrite, in the middleware
+style: every requirement line names the test that demonstrates it, and
+the CI guard `trace_every_requirement_has_a_test`
+(`crates/aluda-cli/tests/traceability.rs`) parses this file and fails if
+any named test does not exist as a `fn` under `crates/*/src` or
+`crates/*/tests`. This replaces the Python repo's `assert True`
+ISO-26262 placeholder with a real check.
+
+Line grammar (checked by the guard):
+
+```
+- [ ] AL-<AREA>-<NN> <description> — <test_name>
+```
+
+Areas: MOD (model), IR, SIM (simulation), LWR (lowering), GEN (codegen),
+APP (editor app), SIL / HIL (acceptance spine), TRC (traceability).
+
+## Requirements
+
+- [ ] AL-MOD-01 robot model parses clean — robot_model_parses_clean
+- [ ] AL-MOD-02 unknown keys produce spanned warnings — unknown_key_yields_spanned_warning
+- [ ] AL-MOD-03 dangling connections rejected — dangling_connection_is_error
+- [ ] AL-IR-01 signal names preserved through lowering — recorder_name_table_preserves_source_signal_names
+- [ ] AL-SIM-01 TC-1 nominal matches golden — tc1_matches_golden
+- [ ] AL-SIM-02 TC-2 goal-behind matches golden — tc2_matches_golden
+- [ ] AL-SIM-03 two runs bit-identical — determinism_two_runs_bitexact
+- [ ] AL-SIM-04 TC-3 weak motors reproducibly fails — tc3_wmax4_fails_to_converge
+- [ ] AL-SIM-05 TC-4 low gain matches golden — tc4_matches_golden
+- [ ] AL-SIM-06 overrides are transient per run — override_does_not_persist_across_runs
+- [x] AL-TRC-01 every requirement has a named test — trace_every_requirement_has_a_test

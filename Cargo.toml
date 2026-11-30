@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/aluda-model",
+  "crates/aluda-ir",
+  "crates/aluda-sim",
+  "crates/aluda-lower",
+  "crates/aluda-codegen-wasm",
+  "crates/aluda-app",
+  "crates/aluda-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+
+[workspace.dependencies]
+aluda-model = { path = "crates/aluda-model" }
+aluda-ir = { path = "crates/aluda-ir" }
+aluda-sim = { path = "crates/aluda-sim" }
+aluda-lower = { path = "crates/aluda-lower" }
+aluda-codegen-wasm = { path = "crates/aluda-codegen-wasm" }
+
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+toml_edit = "0.22"
+libm = "0.2"
+indexmap = { version = "2", default-features = false }
+
+# ../middleware integration (see docs/middleware-pin.md for the ABI contract).
+wire-core = { path = "../middleware/tools/wire-core" }
+state-table = { path = "../middleware/state-table" }
+wasm-host = { path = "../middleware/wasm-host" }
+payload-sim = { path = "../middleware/tools/payload-sim" }
+
+# Core crates: no unsafe anywhere; no unwrap/expect/panic outside tests.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
