@@ -286,7 +286,11 @@ pub fn run_scenario_with(
 }
 
 /// Polyline path length over consecutive plant-rate samples.
-fn path_length(xs: &[(f64, f64)], ys: &[(f64, f64)]) -> f64 {
+///
+/// Public so the HIL harness (`aluda-hil`) computes its pose-based
+/// metrics with the exact arithmetic of the reference simulation.
+#[must_use]
+pub fn path_length(xs: &[(f64, f64)], ys: &[(f64, f64)]) -> f64 {
     let mut total = 0.0_f64;
     for (pair_x, pair_y) in xs.windows(2).zip(ys.windows(2)) {
         let dx = pair_x[1].1 - pair_x[0].1;
@@ -299,7 +303,11 @@ fn path_length(xs: &[(f64, f64)], ys: &[(f64, f64)]) -> f64 {
 /// `t2cm` exactly per §4.1: none if the final distance is `>= thresh`;
 /// `0` if no state has `d >= thresh`; else, with `j` the LAST state with
 /// `d_j >= thresh`, `t_j + (d_j - thresh) / (d_j - d_{j+1}) * dt_p`.
-fn time_to_within(dist: &[f64], thresh: f64, dt_p: f64) -> Option<f64> {
+///
+/// Public so the HIL harness (`aluda-hil`) computes its pose-based
+/// metrics with the exact arithmetic of the reference simulation.
+#[must_use]
+pub fn time_to_within(dist: &[f64], thresh: f64, dt_p: f64) -> Option<f64> {
     let &last = dist.last()?;
     if last >= thresh {
         return None;

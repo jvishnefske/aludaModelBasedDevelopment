@@ -44,3 +44,5 @@ APP (editor app), SIL / HIL (acceptance spine), TRC (traceability).
 - [x] AL-APP-01 app loads the robot model on startup — app_loads_robot_model
 - [x] AL-APP-02 issues pane shows spanned diagnostics — issues_panel_shows_diag
 - [x] AL-APP-03 scenarios pane runs TC-1 with visible metrics — scenarios_run_tc1
+- [x] AL-HIL-01 TC-1 within §7.5 C5 tolerances on a posix-node — hil_tc1_within_hil_tolerance
+- [x] AL-HIL-02 evidence record carries the HIL-12 required fields — hil_tc1_within_hil_tolerance

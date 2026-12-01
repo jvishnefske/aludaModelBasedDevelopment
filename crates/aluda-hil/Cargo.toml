@@ -1,0 +1,31 @@
+[package]
+name = "aluda-hil"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aluda-codegen-wasm = { workspace = true }
+aluda-lower = { workspace = true }
+aluda-sil = { workspace = true }
+aluda-sim = { workspace = true }
+libm = { workspace = true }
+# The cluster side of the rig: the posix-node refuses to start without a
+# reachable `MW_ZENOH_ROUTER`, so the rig opens an in-process listening
+# Zenoh session (exactly as posix-node's own end-to-end test does) and
+# points the node at it. `serial` is the frame codec the plant link speaks.
+middleware = { workspace = true, features = ["zenoh"] }
+# Drives `ZenohTransport::open` (one small runtime; Zenoh spawns its own).
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time"] }
+# The HIL-12 evidence record.
+serde_json = "1"
+# `golden/robot.toml`, the normative machine-readable goldens.
+toml = "0.8"
+
+[[bin]]
+name = "aluda-hil-plant"
+path = "src/bin/aluda_hil_plant.rs"
+
+[lints]
+workspace = true

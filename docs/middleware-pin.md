@@ -109,3 +109,45 @@ these `wasm-host` surfaces:
 Per the build-dependency policy above, `wasm-host` stays SIL-side:
 `aluda-sil` is a dev/test crate and is never linked into
 payload-producing code paths.
+
+## What the HIL harness consumes (M5)
+
+The out-of-process HIL harness (`aluda-hil`, traceability area
+`AL-HIL-*`) deploys a signed image onto a real `mw-posix-node` process
+and closes the control loop over a serial link. It consumes these
+middleware surfaces:
+
+- **`mw-posix-node` environment contract**: the node is launched with a
+  cleared environment plus `MW_POSIX_NODE_STATE` (fresh per-run state
+  directory), `MW_POSIX_NODE_NODE_ID` (16 hex digits),
+  `MW_POSIX_NODE_LOCAL_SERIAL` (its end of a `socat` PTY pair), and
+  `MW_ZENOH_ROUTER` — required: the node refuses to start without a
+  reachable router, so the rig opens an in-process Zenoh listener
+  (`middleware::zenoh::ZenohTransport` on a loopback port) that must
+  outlive the node.
+- **`mwctl` verbs over `--port`**: deploy is the product's own tool end
+  to end — `key new` (a dev seed in the run directory; the one portless
+  invocation), then `trust claim`, `bind`, `upload --key --start`, and
+  `info` polling, each run as `mwctl --port <host PTY> --timeout 2000
+  ...` until `info` reports `payload status: running`.
+- **Serial frame protocol for host pub/sub**: `mwctl` can send requests
+  over a serial port but cannot *publish* on a key, and the HIL loop is
+  pure pub/sub. The harness therefore speaks the base firmware's frame
+  protocol (`middleware::serial::frame`) directly on the host PTY:
+  `robot/goal` and `robot/pose` go down as `Frame::Publish`, and the
+  payload's `robot/wheels` publications come back the same way because
+  the posix-node broadcasts payload publications to every serial link.
+- **Binding reuse**: `mwctl bind` is driven from the same channel→key
+  map (`pose`/`goal`/`wheels` → `robot/pose`/`robot/goal`/
+  `robot/wheels`) and the same `payload.wasm` whose SHA-256 the
+  committed `binding.bin` records — the contract SIL already exercised
+  in-process is what gets signed into `sys/payload/bind` on the node.
+
+**Rung placement.** Out-of-process HIL is rung **C5**: the plant runs on
+a wall clock (Ts = 10 ms real time over a real link), so results are
+judged against the §4.2 goldens within the normative §7.5 HIL tolerances
+(`C5_HIL`), with HIL-04 latency/period/staleness statistics and a HIL-12
+evidence record per run. Rungs **C3/C4 stay in-process**: per-tick
+bit-identity against the host reference and RL-019 fuel metering live in
+`aluda-sil` under `wasm-host`, because the node does not report fuel over
+the serial protocol and wall-clock scheduling precludes bit-exact traces.
