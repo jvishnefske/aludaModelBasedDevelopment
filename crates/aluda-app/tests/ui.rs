@@ -184,6 +184,74 @@ fn clicking_scenario_row_selects_scope_run() {
     h.get_by_value("tc3_weak_motors");
 }
 
+/// PDR 2b: the Sweeps section under the scenario grid runs a whole sweep
+/// through the background runner, lists its cells in a results grid with
+/// a converged-count label, and clicking a cell row retargets the Scope.
+#[test]
+fn sweep_runs_and_lists_cells() {
+    let mut h = harness(AludaApp::default());
+    h.run_ok();
+    h.get_by_label("Scenarios").click();
+    h.run_ok();
+
+    // Sweep rows render in [[sweeps]] declaration order, so the first
+    // "Run sweep" button belongs to kv_kw_grid (3 x 2 = 6 cells).
+    let run_sweep = h
+        .get_all_by_label("Run sweep")
+        .next()
+        .expect("a Run sweep button");
+    run_sweep.click();
+
+    // Cells run on the background thread; pump frames (bounded) until all
+    // six land in the shared RunResult list.
+    let cell_names: Vec<String> = (0..6).map(|i| format!("kv_kw_grid#{i}")).collect();
+    let mut done = false;
+    for _ in 0..1000 {
+        h.run_ok();
+        let state = &h.state().state;
+        let landed = cell_names
+            .iter()
+            .filter(|n| state.result_for(n).is_some())
+            .count();
+        if landed == 6 && state.runner.in_flight() == 0 {
+            done = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(done, "sweep did not finish within the pump budget");
+    h.run_ok();
+
+    // The results grid lists all six cells...
+    for name in &cell_names {
+        h.get_by_label(name.as_str());
+    }
+    // ...and the sweep carries its own converged-count label (cells are
+    // excluded from the status line's `runs:` summary by design).
+    let n_converged = {
+        let state = &h.state().state;
+        cell_names
+            .iter()
+            .filter(|n| state.result_for(n).is_some_and(|r| r.report.converged()))
+            .count()
+    };
+    h.get_by_label_contains(&format!("{n_converged}/6 converged"));
+    assert!(
+        h.query_by_label_contains("runs:").is_none(),
+        "sweep cells alone must not produce a runs: verdict summary"
+    );
+
+    // Clicking a cell row (its selectable name label) retargets the Scope
+    // run picker (an accesskit ComboBox; selected text is the node value).
+    h.get_by_label("kv_kw_grid#2").click();
+    h.run_ok();
+    assert_eq!(
+        h.state().state.selected_run.as_deref(),
+        Some("kv_kw_grid#2")
+    );
+    h.get_by_value("kv_kw_grid#2");
+}
+
 #[test]
 fn scenarios_run_tc1() {
     let mut h = harness(AludaApp::default());

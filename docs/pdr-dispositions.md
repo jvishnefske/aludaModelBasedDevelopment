@@ -16,7 +16,7 @@ parsing.
 | 1b | "No wiring graph; execution order is inferred" | **Corrected** (partially accepted) | `models/robot.toml:54-74`, `AL-MOD-03`, spec §2.5; residue → backlog |
 | 1c | Verbose `params = [{name=..., value=...}]` boilerplate | **Accepted — implemented** | `AL-MOD-08/09` |
 | 2a | App said "no issues" while tc3_weak_motors visibly failed | **Accepted — implemented** | `AL-APP-04/05`, `crates/aluda-app/src/verdict.rs` |
-| 2b | No parameter sweeps / Monte-Carlo | **Deferred — backlog** | `TODO.md` sweep sketch |
+| 2b | No parameter sweeps / Monte-Carlo | **Implemented (MVP)** | `AL-SIM-08..11`, `AL-APP-08`, `aluda sweep`; residue → backlog |
 | 3a | Scope plots mixed units on one unlabeled "value" axis | **Accepted — implemented** | `AL-APP-06`, `crates/aluda-app/src/panes/scope.rs` |
 | 3b | Scope showed tc4 while tc3 was the outlier | **Accepted — implemented** | `AL-APP-07` |
 
@@ -114,19 +114,47 @@ needed their own channel. Implemented
 
 ## 2b — No parameter sweeps / Monte-Carlo
 
-**Disposition: deferred — backlog.**
+**Disposition: implemented (MVP)** — promoted from the original
+deferred/backlog disposition, built exactly on the blocks that
+disposition named: per-run transient overrides (`AL-SIM-06`) and the
+HIL-08 seeded-RNG precedent.
 
-A real need, out of MVP scope. The building blocks already exist:
-scenarios carry per-run parameter overrides (`wmax`, `kw` in
-`models/robot.toml`, applied transiently per run — `AL-SIM-06`), and the
-spec already sets precedent for seeded stochastic runs (HIL-08 mandates
-a seeded, documented RNG — e.g. the platform SIL engine's LCG — recorded
-in HIL-12 so every faulted run is reproducible).
+What landed (`schema_version` stays 1; `[[sweeps]]` is an optional
+addition):
 
-Sketch recorded in `TODO.md`: a sweep is a cartesian product over an
-override table (each cell one scenario run with transient overrides),
-plus a batch results table in the app reusing the verdict column;
-Monte-Carlo is the same loop with a seeded LCG drawing the overrides.
+* **Declarative batches** — a `[[sweeps]]` entry names a base scenario
+  and its axes. `mode = "grid"` runs one cell per entry of the cartesian
+  product of its `values` axes, first axis slowest, ordering pinned
+  (`AL-SIM-08` `sweep_grid_covers_cartesian_product`) and the whole
+  batch deterministic (`AL-SIM-09` `sweep_grid_is_deterministic`).
+  `mode = "monte_carlo"` draws every `[min, max)` axis from a seeded
+  LCG, one continuous stream for the whole batch, so the recorded seed
+  reproduces every draw, report, and digest (`AL-SIM-10`
+  `monte_carlo_is_seed_reproducible`). The generator is the HIL-08
+  precedent LCG — `x' = (1664525·x + 1013904223) mod 2^32`, the
+  platform SIL engine's — with its output sequence pinned so the
+  constants can never silently change (`AL-SIM-11`
+  `lcg_matches_reference_sequence`).
+* **CLI surface** — `aluda sweep <model> --name <sweep>` runs every
+  cell and prints the cell table plus a summary block: min/mean/max
+  final error, converged counts, the **worst cell** by final error, and
+  a determinism self-check (one cell re-run and digest-compared).
+  Unconverged cells do not fail the exit code — sweeps explore the
+  envelope. `--seed` overrides a monte_carlo seed and is refused on
+  grid sweeps (`crates/aluda-cli/tests/sweep_cli.rs`).
+* **App surface** — a Sweeps section under the scenario grid runs a
+  whole sweep through the background runner and lists its cells in a
+  results grid with a converged-count label; clicking a cell retargets
+  the Scope. Cells are excluded from the status line's `runs:` verdict
+  summary by design (`AL-APP-08` `sweep_runs_and_lists_cells`).
+
+Sim numerics are untouched: each cell is an ordinary
+`robot::run_scenario` with transient overrides, and all pre-existing
+golden digests are unchanged.
+
+**Still deferred (backlog in `TODO.md`):** distribution shapes beyond
+uniform `[min, max)`, parallel cell execution (cells run sequentially),
+and sweep-over-sweeps composition.
 
 ## 3a — Scope plotted mixed units on one unlabeled "value" axis
 

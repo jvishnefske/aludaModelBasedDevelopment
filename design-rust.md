@@ -59,3 +59,8 @@ APP (editor app), SIL / HIL (acceptance spine), TRC (traceability).
 - [x] AL-APP-05 status bar scopes model vs run-verdict summaries — status_bar_reports_run_results
 - [x] AL-APP-06 scope groups traces into per-unit labeled plots — scope_groups_by_unit
 - [x] AL-APP-07 scenario row click selects that run in the scope — clicking_scenario_row_selects_scope_run
+- [x] AL-SIM-08 grid sweep covers the cartesian product in pinned order — sweep_grid_covers_cartesian_product
+- [x] AL-SIM-09 grid sweep is deterministic across batch runs — sweep_grid_is_deterministic
+- [x] AL-SIM-10 Monte-Carlo sweep reproduces from its recorded seed — monte_carlo_is_seed_reproducible
+- [x] AL-SIM-11 sweep LCG pinned to the HIL-08 reference constants — lcg_matches_reference_sequence
+- [x] AL-APP-08 sweeps section runs a batch and lists its cells — sweep_runs_and_lists_cells

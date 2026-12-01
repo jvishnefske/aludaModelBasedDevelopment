@@ -99,3 +99,28 @@ t_end_s = 15.0
 overrides = [
   { path = "controller.kw", value = 1.0 },
 ]
+
+# -------------------------------------------------------------------- sweeps
+# Batch runs over a scenario (PDR 2b). A grid sweep runs one cell per entry
+# of the cartesian product of its axes (first axis slowest); a monte_carlo
+# sweep draws every axis from its [min, max) range via the seeded LCG
+# (HIL-08 precedent), so the whole batch reproduces from the recorded seed.
+
+[[sweeps]]
+name = "kv_kw_grid"
+scenario = "tc1_nominal"
+mode = "grid"
+axes = [
+  { param = "controller.kv", values = [0.6, 0.8, 1.0] },
+  { param = "controller.kw", values = [2.0, 3.0] },
+]
+
+[[sweeps]]
+name = "kv_monte_carlo"
+scenario = "tc1_nominal"
+mode = "monte_carlo"
+runs = 8
+seed = 42
+axes = [
+  { param = "controller.kv", min = 0.5, max = 1.0 },
+]

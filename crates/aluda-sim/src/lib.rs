@@ -14,6 +14,7 @@
 
 pub mod robot;
 pub mod sm;
+pub mod sweep;
 
 use indexmap::IndexMap;
 
@@ -187,4 +188,16 @@ pub struct RunReport {
     pub min_distance_m: f64,
     /// Recorder digest of the full-rate traces (see [`Recorder::digest`]).
     pub digest: u64,
+}
+
+impl RunReport {
+    /// Shared convergence predicate (PDR 2b): the run converged iff
+    /// `time_to_within_2cm_s` is present **and** `final_error_m` is below
+    /// the 2 cm threshold ([`robot::WITHIN_THRESHOLD_M`]). This is the one
+    /// definition the CLI, the app's verdicts and [`sweep`] summaries all
+    /// share.
+    #[must_use]
+    pub fn converged(&self) -> bool {
+        self.time_to_within_2cm_s.is_some() && self.final_error_m < robot::WITHIN_THRESHOLD_M
+    }
 }

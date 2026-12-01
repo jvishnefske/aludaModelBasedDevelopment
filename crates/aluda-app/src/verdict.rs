@@ -80,7 +80,9 @@ impl Verdict {
 ///   run did NOT converge (`t_2cm` absent); a converging run is a FAIL
 ///   ("unexpectedly converged") — the spec's failure case vanished.
 pub fn verdict(report: &RunReport) -> Verdict {
-    let converged = report.time_to_within_2cm_s.is_some() && report.final_error_m < 0.02;
+    // The convergence predicate itself is shared (PDR 2b): sweeps, the CLI
+    // and these verdicts all judge through `RunReport::converged`.
+    let converged = report.converged();
     match expectation_for(&report.scenario) {
         Expectation::Converges => {
             if converged {

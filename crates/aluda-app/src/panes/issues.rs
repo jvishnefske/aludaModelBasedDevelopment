@@ -4,9 +4,11 @@
 //! blanket "no issues" read as "everything is fine" even while a scenario
 //! was visibly failing, when it only ever reflected parse diagnostics. It
 //! now says `model: ok` / `model: N error(s), M warning(s)` for the
-//! parse+lower side, and — once any run exists — a verdict summary
-//! `runs: X pass · Y fail · Z expected-fail`, shown red whenever any
-//! verdict is FAIL.
+//! parse+lower side, and — once any scenario run exists — a verdict
+//! summary `runs: X pass · Y fail · Z expected-fail`, shown red whenever
+//! any verdict is FAIL. Sweep cells are excluded from the summary and
+//! from its gate (see [`crate::state::AppState::run_summary`]): they get
+//! their own per-sweep "N/M converged" label in the Scenarios pane.
 //!
 //! Diagnostic columns: severity, stable code, span (byte range plus
 //! computed `line:col` from the current source) and message. Clicking a
@@ -32,7 +34,7 @@ fn status_line(state: &AppState, ui: &mut egui::Ui) {
             };
             ui.colored_label(color, text);
         }
-        if !state.results.is_empty() {
+        if state.has_scenario_runs() {
             ui.separator();
             let (pass, fail, expected_fail) = state.run_summary();
             let text = format!("runs: {pass} pass · {fail} fail · {expected_fail} expected-fail");

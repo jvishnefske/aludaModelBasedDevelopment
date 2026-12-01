@@ -4,8 +4,9 @@
 //! (run one robot reference scenario), `batch` (run all reference
 //! scenarios with a determinism self-check; `--sil` runs them through
 //! the `aluda-sil` harness with the real payload.wasm in the loop),
-//! `build` (generate and build the three reference wasm payload images
-//! with `aluda-codegen-wasm`).
+//! `sweep` (run every cell of a named `[[sweeps]]` batch from a model
+//! file — PDR 2b), `build` (generate and build the three reference wasm
+//! payload images with `aluda-codegen-wasm`).
 
 use std::process::ExitCode;
 
@@ -38,6 +39,24 @@ enum Cmd {
         #[arg(long)]
         sil: bool,
     },
+    /// Run every cell of a named [[sweeps]] batch and print a cell table
+    /// plus a min/mean/max summary (PDR 2b).
+    ///
+    /// Unconverged cells do NOT fail the exit code: sweeps explore the
+    /// envelope, including cells expected to miss the goal. The exit code
+    /// is nonzero only for model errors, an unknown sweep name, --seed on
+    /// a grid sweep, or a determinism self-check failure.
+    Sweep {
+        /// Path to the model file (TOML) declaring the [[sweeps]].
+        model: std::path::PathBuf,
+        /// Sweep name (a [[sweeps]] entry of the model).
+        #[arg(long)]
+        name: String,
+        /// Override the model's LCG seed (monte_carlo sweeps only;
+        /// refused for grid sweeps, whose cells are fixed by their axes).
+        #[arg(long)]
+        seed: Option<u32>,
+    },
     /// Build the three reference wasm payload images (default, wmax4,
     /// kw1), each with payload.wasm, binding.bin and manifest.json.
     Build {
@@ -53,6 +72,7 @@ fn main() -> ExitCode {
         Cmd::Sim { scenario } => cmd_sim(&scenario),
         Cmd::Batch { sil: false } => cmd_batch(),
         Cmd::Batch { sil: true } => cmd_batch_sil(),
+        Cmd::Sweep { model, name, seed } => cmd_sweep(&model, &name, seed),
         Cmd::Build { output } => cmd_build(&output),
     }
 }
@@ -267,6 +287,259 @@ fn cmd_batch_sil() -> ExitCode {
         eprintln!("error: {nondeterministic} scenario(s) produced differing digests on re-run");
         return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
+}
+
+/// Adapt a parsed model scenario into the simulator's scenario shape.
+///
+/// The layering is deliberate (see `aluda_sim::sweep`): `aluda-sim` takes
+/// plain data and never depends on `aluda-model`, so each surface adapts.
+fn sim_scenario(s: &aluda_model::Scenario) -> aluda_sim::Scenario {
+    aluda_sim::Scenario {
+        name: s.name.clone(),
+        t_end_s: s.t_end_s,
+        goal: s.goal,
+        overrides: s.overrides.iter().map(|o| (o.path.clone(), o.value)).collect(),
+    }
+}
+
+/// Adapt a parsed `[[sweeps]]` entry into the simulator's plain-data
+/// [`aluda_sim::sweep::SweepConfig`], applying the optional `--seed`
+/// override (monte_carlo only — a grid's cells are fixed by its axes, so
+/// a seed there would silently do nothing; refuse it instead).
+///
+/// The form mismatches rejected here (`values` axis on a monte_carlo
+/// sweep and vice versa, missing `runs`/`seed`) are already parse errors
+/// upstream, so on a successfully parsed model they are unreachable; they
+/// are still reported rather than panicking (workspace denies panics).
+fn sweep_config(
+    sweep: &aluda_model::Sweep,
+    seed_override: Option<u32>,
+) -> Result<aluda_sim::sweep::SweepConfig, String> {
+    use aluda_sim::sweep::{GridAxis, McAxis, SweepConfig};
+    match sweep.mode {
+        aluda_model::SweepMode::Grid => {
+            if seed_override.is_some() {
+                return Err(format!(
+                    "--seed only applies to monte_carlo sweeps; `{}` is a grid sweep \
+                     (its cells are fixed by the axes)",
+                    sweep.name
+                ));
+            }
+            let mut axes = Vec::with_capacity(sweep.axes.len());
+            for axis in &sweep.axes {
+                match &axis.spec {
+                    aluda_model::AxisSpec::Values(values) => axes.push(GridAxis {
+                        param: axis.param.clone(),
+                        values: values.clone(),
+                    }),
+                    aluda_model::AxisSpec::Range { .. } => {
+                        return Err(format!(
+                            "grid sweep `{}` has a range axis `{}`",
+                            sweep.name, axis.param
+                        ));
+                    }
+                }
+            }
+            Ok(SweepConfig::Grid(axes))
+        }
+        aluda_model::SweepMode::MonteCarlo => {
+            let mut axes = Vec::with_capacity(sweep.axes.len());
+            for axis in &sweep.axes {
+                match axis.spec {
+                    aluda_model::AxisSpec::Range { min, max } => axes.push(McAxis {
+                        param: axis.param.clone(),
+                        min,
+                        max,
+                    }),
+                    aluda_model::AxisSpec::Values(_) => {
+                        return Err(format!(
+                            "monte_carlo sweep `{}` has a values axis `{}`",
+                            sweep.name, axis.param
+                        ));
+                    }
+                }
+            }
+            let (Some(runs), Some(seed)) = (sweep.runs, sweep.seed) else {
+                return Err(format!(
+                    "monte_carlo sweep `{}` is missing runs/seed",
+                    sweep.name
+                ));
+            };
+            Ok(SweepConfig::MonteCarlo {
+                axes,
+                runs: runs as usize,
+                seed: seed_override.unwrap_or(seed),
+            })
+        }
+    }
+}
+
+/// `aluda sweep <model> --name <sweep> [--seed N]`: run every cell of the
+/// named sweep and print a cell table plus a summary block.
+///
+/// Determinism self-check: re-running *every* cell (like `batch` does for
+/// its four scenarios) would double the batch cost, which matters once
+/// Monte-Carlo sweeps grow to hundreds of cells. Instead the first cell
+/// and the worst cell (by `final_error_m`) are re-run and their digests
+/// compared — the first cell pins the batch's entry conditions, the worst
+/// cell is the one a user will act on, so it must be reproducible.
+///
+/// Unconverged cells do not affect the exit code (sweeps explore the
+/// envelope); see the subcommand help.
+fn cmd_sweep(path: &std::path::Path, name: &str, seed: Option<u32>) -> ExitCode {
+    let src = match std::fs::read_to_string(path) {
+        Ok(src) => src,
+        Err(err) => {
+            eprintln!("error: cannot read {}: {err}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let model = match aluda_model::parse(&src) {
+        Ok(model) => model,
+        Err(diags) => {
+            for diag in &diags {
+                eprintln!("{:?}[{}]: {}", diag.severity, diag.code, diag.msg);
+            }
+            eprintln!(
+                "error: {} has model errors; run `aluda check` for spans",
+                path.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(sweep) = model.sweeps.iter().find(|s| s.name == name) else {
+        eprintln!("error: no sweep named {name:?} in {}; available:", path.display());
+        if model.sweeps.is_empty() {
+            eprintln!("  (none — the model declares no [[sweeps]])");
+        }
+        for s in &model.sweeps {
+            eprintln!("  {}", s.name);
+        }
+        return ExitCode::FAILURE;
+    };
+    let Some(base) = model.scenarios.iter().find(|s| s.name == sweep.scenario) else {
+        // Unreachable on a parsed model (`sweep-unknown-scenario` is an error).
+        eprintln!("error: sweep `{name}` references unknown scenario `{}`", sweep.scenario);
+        return ExitCode::FAILURE;
+    };
+    let config = match sweep_config(sweep, seed) {
+        Ok(config) => config,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let base = sim_scenario(base);
+    let cells = aluda_sim::sweep::run_sweep(&sweep.name, &base, &config);
+    let Some(summary) = aluda_sim::sweep::summarize(&cells) else {
+        eprintln!("error: sweep `{name}` produced no cells");
+        return ExitCode::FAILURE;
+    };
+
+    // Header: mode and, for monte_carlo, the effective seed — recorded
+    // with the run so any cell can be reproduced later.
+    match &config {
+        aluda_sim::sweep::SweepConfig::Grid(_) => {
+            println!("sweep {name} (grid, {} cells, scenario {})", cells.len(), sweep.scenario);
+        }
+        aluda_sim::sweep::SweepConfig::MonteCarlo { seed, runs, .. } => {
+            println!(
+                "sweep {name} (monte_carlo, {runs} runs, seed {seed}, scenario {})",
+                sweep.scenario
+            );
+        }
+    }
+
+    // Cell table. Axis columns are the sweep's axes in declaration order;
+    // a cell's axis values are the LAST axes.len() overrides of the cell
+    // (base scenario overrides come first).
+    let axis_widths: Vec<usize> = sweep.axes.iter().map(|a| a.param.len().max(9)).collect();
+    print!("{:<6}", "cell");
+    for (axis, w) in sweep.axes.iter().zip(&axis_widths) {
+        print!(" {:>w$}", axis.param, w = w);
+    }
+    println!(
+        " {:>14} {:>10} {:>6} {:>18} {:>9}",
+        "final_err_m", "t_2cm_s", "n_lim", "digest", "converged"
+    );
+    let n_axes = sweep.axes.len();
+    for cell in &cells {
+        print!("{:<6}", format!("#{}", cell.index));
+        let axis_values = &cell.overrides[cell.overrides.len() - n_axes..];
+        for ((_, v), w) in axis_values.iter().zip(&axis_widths) {
+            print!(" {:>w$.6}", v, w = w);
+        }
+        let within = cell
+            .report
+            .time_to_within_2cm_s
+            .map_or_else(|| "never".to_owned(), |t| format!("{t:.3}"));
+        println!(
+            " {:>14.6} {:>10} {:>6} {:#018x} {:>9}",
+            cell.report.final_error_m,
+            within,
+            cell.report.n_lim,
+            cell.report.digest,
+            if cell.report.converged() { "yes" } else { "no" }
+        );
+    }
+
+    // Summary block: per-metric min/mean/max, convergence count, worst
+    // cell with its parameter values.
+    println!("summary");
+    let stat = |label: &str, s: aluda_sim::sweep::MetricStats| {
+        println!(
+            "  {label:<20} min {:>12.6}  mean {:>12.6}  max {:>12.6}",
+            s.min, s.mean, s.max
+        );
+    };
+    stat("final_error_m", summary.final_error_m);
+    stat("path_length_m", summary.path_length_m);
+    stat("wheel_limit_time_s", summary.wheel_limit_time_s);
+    stat("final_heading_rad", summary.final_heading_rad);
+    stat("min_distance_m", summary.min_distance_m);
+    println!("  {:<20} {}/{}", "converged", summary.n_converged, cells.len());
+    if let Some(worst) = cells.iter().find(|c| c.index == summary.worst_cell) {
+        let params = worst.overrides[worst.overrides.len() - n_axes..]
+            .iter()
+            .map(|(p, v)| format!("{p}={v:.6}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "  {:<20} #{} ({params}) final_error_m={:.6}",
+            "worst cell", worst.index, worst.report.final_error_m
+        );
+    }
+
+    // Determinism self-check: re-run the first and the worst cell only
+    // (re-running every cell doubles the batch cost; see the fn docs).
+    let scenarios = aluda_sim::sweep::cell_scenarios(&sweep.name, &base, &config);
+    let mut recheck: Vec<usize> = vec![0, summary.worst_cell];
+    recheck.dedup();
+    let mut failures = 0usize;
+    for &i in &recheck {
+        let Some(s) = scenarios.get(i) else { continue };
+        let Some(cell) = cells.get(i) else { continue };
+        let (rerun, _) = aluda_sim::robot::run_scenario(s);
+        if rerun.digest != cell.report.digest {
+            eprintln!(
+                "error: cell #{i} digest changed on re-run: {:#018x} != {:#018x}",
+                rerun.digest, cell.report.digest
+            );
+            failures += 1;
+        }
+    }
+    if failures > 0 {
+        return ExitCode::FAILURE;
+    }
+    let rechecked = recheck
+        .iter()
+        .map(|i| format!("#{i}"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let noun = if recheck.len() == 1 { "cell" } else { "cells" };
+    println!("  {:<20} ok (re-ran {noun} {rechecked})", "determinism");
     ExitCode::SUCCESS
 }
 

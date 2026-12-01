@@ -48,7 +48,7 @@ model.toml ──► aluda-model ──► aluda-ir ──┬─► aluda-sim �
 | `aluda-sil` | Rung C3 harness: real image under `wasm-host`, goal once then lock-step pose→wheels per tick, `to_bits` equality vs the host reference from k = 0 (first divergence latched with k, t, wheel, both bit patterns), RL-019 fuel budget (error > 1 M, warn > 500 k per call). Shares the one scenario engine (`run_scenario_with`) with the pure sim. |
 | `aluda-hil` | Rung C5 rig: socat PTY pair, `mw-posix-node` + zenohd, signed operator flow via `mwctl --port` (key new → trust claim → bind → upload `--key --start`), host plant loop publishing pose at wall-clock Ts ≥ 10 ms and holding the payload's own wheels bytes (ZOH; no host controller anywhere), verdicts vs `golden/robot.toml` at the §7.5 C5 tolerances, HIL-04 latency/jitter stats, HIL-12 evidence JSON. |
 | `aluda-app` | eframe/egui editor (native + wasm32/trunk): model tree over the IR, live-reparsing TOML editor, spanned Issues, Scenarios with per-row runs and **verdicts** (spec-expected failures render amber "expected fail", saturation noted), scoped status line, Scope with per-unit stacked plots (linked x) and min-max display-only decimation (SIM-09). egui_kittest drives the production UI in tests. |
-| `aluda-cli` | `check` (spanned diags), `sim`, `batch [--sil]` (golden table + determinism re-run + fuel column), `build -o` (the three payload image sets). Hosts the traceability guard test. |
+| `aluda-cli` | `check` (spanned diags), `sim`, `batch [--sil]` (golden table + determinism re-run + fuel column), `sweep --name` (cell table + worst-case summary over a `[[sweeps]]` grid or seeded Monte-Carlo batch), `build -o` (the three payload image sets). Hosts the traceability guard test. |
 
 ## Design pillars
 
@@ -114,9 +114,11 @@ retired reference normatively).
 
 ## Current plan
 
-All rewrite milestones (M0–M6) and the first external PDR response are
-complete; `main` is the integration branch and the workspace test suite
-is the only gate. Next work, in rough priority order (details and
+All rewrite milestones (M0–M6), the first external PDR response, and
+the sweeps/Monte-Carlo MVP (PDR 2b: `[[sweeps]]` grid + seeded-LCG
+batches, `aluda sweep`, app cell grid — `AL-SIM-08..11`, `AL-APP-08`)
+are complete; `main` is the integration branch and the workspace test
+suite is the only gate. Next work, in rough priority order (details and
 dispositions in `TODO.md` and `docs/pdr-dispositions.md`):
 
 1. **Generic wire-core expression lowering** — `Op::Atan2`/`Op::Tanh`
@@ -124,12 +126,9 @@ dispositions in `TODO.md` and `docs/pdr-dispositions.md`):
    over wire-core expression graphs for models that fit its channel
    fabric, keeping the shared-core route for f64-exact controllers.
    Requires the local `../middleware` checkout to pick up the merge.
-2. **Sweeps / Monte-Carlo batches** (PDR 2b) — cartesian override
-   tables over the existing per-run overrides; seeded-LCG draws per the
-   HIL-08 precedent; batch verdict table in the app.
-3. **Dimensional unit algebra** (PDR 1a residue) — derived-unit
+2. **Dimensional unit algebra** (PDR 1a residue) — derived-unit
    inference beyond today's equality check.
-4. **Multi-rate / cyclic scheduling** (PDR 1b residue) — topology-driven
+3. **Multi-rate / cyclic scheduling** (PDR 1b residue) — topology-driven
    execution beyond the normative fixed-rate method.
-5. **More targets up the same ladder** — PIL rung; ARM Cortex-M nodes;
+4. **More targets up the same ladder** — PIL rung; ARM Cortex-M nodes;
    HIL scenarios beyond TC-1.

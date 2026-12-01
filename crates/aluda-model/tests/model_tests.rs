@@ -422,3 +422,166 @@ to = "b.i_m"
         "missing or matching units must stay silent: {diags:#?}"
     );
 }
+
+// ------------------------------------------------------------------- sweeps
+// PDR 2b: optional [[sweeps]] batch-run declarations (schema v1 addition).
+
+#[test]
+fn robot_model_sweeps_parse() {
+    use aluda_model::{AxisSpec, SweepMode};
+    let m = parse(ROBOT).expect("robot model must parse");
+    assert_eq!(m.sweeps.len(), 2);
+
+    let grid = &m.sweeps[0];
+    assert_eq!(grid.name, "kv_kw_grid");
+    assert_eq!(grid.scenario, "tc1_nominal");
+    assert_eq!(grid.mode, SweepMode::Grid);
+    assert_eq!(grid.runs, None);
+    assert_eq!(grid.seed, None);
+    assert_eq!(grid.axes.len(), 2);
+    assert_eq!(grid.axes[0].param, "controller.kv");
+    assert_eq!(grid.axes[0].spec, AxisSpec::Values(vec![0.6, 0.8, 1.0]));
+    assert_eq!(grid.axes[1].spec, AxisSpec::Values(vec![2.0, 3.0]));
+
+    let mc = &m.sweeps[1];
+    assert_eq!(mc.name, "kv_monte_carlo");
+    assert_eq!(mc.mode, SweepMode::MonteCarlo);
+    assert_eq!(mc.runs, Some(8));
+    assert_eq!(mc.seed, Some(42));
+    assert_eq!(mc.axes.len(), 1);
+    assert_eq!(mc.axes[0].spec, AxisSpec::Range { min: 0.5, max: 1.0 });
+}
+
+/// Minimal valid model prefix with one scenario `tc1` to hang sweeps off.
+const SWEEP_PREFIX: &str = r#"
+schema_version = 1
+name = "m"
+
+[[scenarios]]
+name = "tc1"
+t_end_s = 1.0
+"#;
+
+fn sweep_errors(sweep_toml: &str) -> Vec<aluda_model::Diag> {
+    let src = format!("{SWEEP_PREFIX}{sweep_toml}");
+    parse(&src).expect_err("sweep must fail to parse")
+}
+
+#[test]
+fn sweep_unknown_scenario_is_spanned_error() {
+    let diags = sweep_errors(
+        r#"
+[[sweeps]]
+name = "s"
+scenario = "nope"
+axes = [ { param = "controller.kv", values = [1.0] } ]
+"#,
+    );
+    let e = diags
+        .iter()
+        .find(|d| d.code == "sweep-unknown-scenario")
+        .expect("expected sweep-unknown-scenario");
+    assert_eq!(e.severity, Severity::Error);
+    assert!(e.span.is_some(), "diag must carry a span");
+}
+
+#[test]
+fn monte_carlo_sweep_requires_seed_and_runs() {
+    let diags = sweep_errors(
+        r#"
+[[sweeps]]
+name = "s"
+scenario = "tc1"
+mode = "monte_carlo"
+axes = [ { param = "controller.kv", min = 0.5, max = 1.0 } ]
+"#,
+    );
+    assert!(diags.iter().any(|d| d.code == "sweep-missing-seed"));
+    assert!(diags.iter().any(|d| d.code == "sweep-missing-runs"));
+}
+
+#[test]
+fn grid_axis_rejects_range_form_and_vice_versa() {
+    // Range form on a grid axis.
+    let diags = sweep_errors(
+        r#"
+[[sweeps]]
+name = "s"
+scenario = "tc1"
+axes = [ { param = "controller.kv", min = 0.5, max = 1.0 } ]
+"#,
+    );
+    assert!(diags.iter().any(|d| d.code == "sweep-axis-form"));
+
+    // Values form on a monte_carlo axis.
+    let diags = sweep_errors(
+        r#"
+[[sweeps]]
+name = "s"
+scenario = "tc1"
+mode = "monte_carlo"
+runs = 4
+seed = 1
+axes = [ { param = "controller.kv", values = [0.5] } ]
+"#,
+    );
+    assert!(diags.iter().any(|d| d.code == "sweep-axis-form"));
+}
+
+#[test]
+fn runs_and_seed_on_grid_sweep_are_errors() {
+    let diags = sweep_errors(
+        r#"
+[[sweeps]]
+name = "s"
+scenario = "tc1"
+runs = 4
+seed = 1
+axes = [ { param = "controller.kv", values = [1.0] } ]
+"#,
+    );
+    assert_eq!(
+        diags.iter().filter(|d| d.code == "sweep-grid-key").count(),
+        2,
+        "both runs and seed must be rejected on a grid sweep: {diags:#?}"
+    );
+}
+
+#[test]
+fn empty_axes_and_empty_values_are_errors() {
+    let diags = sweep_errors(
+        r#"
+[[sweeps]]
+name = "s"
+scenario = "tc1"
+axes = []
+"#,
+    );
+    assert!(diags.iter().any(|d| d.code == "sweep-empty-axes"));
+
+    let diags = sweep_errors(
+        r#"
+[[sweeps]]
+name = "s"
+scenario = "tc1"
+axes = [ { param = "controller.kv", values = [] } ]
+"#,
+    );
+    assert!(diags.iter().any(|d| d.code == "sweep-axis-form"));
+}
+
+#[test]
+fn monte_carlo_axis_requires_min_below_max() {
+    let diags = sweep_errors(
+        r#"
+[[sweeps]]
+name = "s"
+scenario = "tc1"
+mode = "monte_carlo"
+runs = 4
+seed = 1
+axes = [ { param = "controller.kv", min = 1.0, max = 1.0 } ]
+"#,
+    );
+    assert!(diags.iter().any(|d| d.code == "sweep-axis-range"));
+}

@@ -109,13 +109,29 @@ impl AppState {
         self.results.iter().find(|r| r.name == name)
     }
 
-    /// Verdict counts over all completed runs:
+    /// Whether any completed run is a plain scenario run (not a sweep
+    /// cell) — the gate for the status line's `runs:` summary.
+    pub fn has_scenario_runs(&self) -> bool {
+        self.results.iter().any(|r| !is_sweep_cell(&r.name))
+    }
+
+    /// Verdict counts over all completed **scenario** runs:
     /// `(pass, fail, expected_fail)` (PDR 2a — the honest status line).
+    ///
+    /// Sweep cells ([`is_sweep_cell`]) are excluded: a sweep explores the
+    /// envelope, so a non-converging cell is a data point, not a failed
+    /// expectation — counting cells here would let an exploratory sweep
+    /// flip the status line red (or, worse, pad the pass count). Sweeps
+    /// get their own per-sweep "N/M converged" label in the Scenarios
+    /// pane instead.
     pub fn run_summary(&self) -> (usize, usize, usize) {
         let mut pass = 0;
         let mut fail = 0;
         let mut expected_fail = 0;
         for r in &self.results {
+            if is_sweep_cell(&r.name) {
+                continue;
+            }
             match crate::verdict::verdict(&r.report) {
                 crate::verdict::Verdict::Pass => pass += 1,
                 crate::verdict::Verdict::ExpectedFail => expected_fail += 1,
@@ -127,9 +143,14 @@ impl AppState {
 
     /// Name of the first completed run (in run order) whose verdict is
     /// FAIL, if any — the run the Scope auto-selects after a batch.
+    ///
+    /// Sweep cells are excluded for the same reason as in
+    /// [`Self::run_summary`]: verdict expectations apply to scenario
+    /// runs, so a non-converging sweep cell must not hijack the Scope.
     pub fn first_failing_run(&self) -> Option<String> {
         self.results
             .iter()
+            .filter(|r| !is_sweep_cell(&r.name))
             .find(|r| crate::verdict::verdict(&r.report).is_fail())
             .map(|r| r.name.clone())
     }
@@ -150,6 +171,16 @@ impl Default for AppState {
     fn default() -> Self {
         Self::with_source(DEFAULT_MODEL_TOML.to_owned())
     }
+}
+
+/// Whether a run name denotes a sweep cell (`"<sweep>#<index>"`).
+///
+/// `#` is an unambiguous marker: scenario and sweep names follow the
+/// SIG-09 identifier contract (`[a-z0-9_]{1,24}`), which can never contain
+/// `#` — only the cell-name scheme of `aluda_sim::sweep::cell_scenarios`
+/// introduces it.
+pub fn is_sweep_cell(name: &str) -> bool {
+    name.contains('#')
 }
 
 /// 1-based `(line, column)` of a byte offset into `src`.
@@ -267,5 +298,30 @@ mod tests {
             Some("tc4_low_turn_gain"),
             "the contradicting run is the one the Scope should focus"
         );
+    }
+
+    /// Sweep cells (`"<sweep>#<i>"` names) stay out of the verdict
+    /// machinery: the `runs:` summary, its gate and the Scope's
+    /// focus-the-first-FAIL rule all ignore them — a non-converging cell
+    /// is envelope data, not a failed expectation (see `run_summary`).
+    #[test]
+    fn sweep_cells_are_excluded_from_run_summary() {
+        assert!(is_sweep_cell("kv_kw_grid#3"));
+        assert!(!is_sweep_cell("tc1_nominal"));
+
+        let mut state = AppState::default();
+        state.insert_result(result("kv_kw_grid#0", None, 0.9)); // would be FAIL
+        state.insert_result(result("kv_kw_grid#1", Some(1.0), 0.001));
+        assert!(!state.has_scenario_runs(), "cells alone gate `runs:` off");
+        assert_eq!(state.run_summary(), (0, 0, 0));
+        assert_eq!(
+            state.first_failing_run(),
+            None,
+            "a non-converging sweep cell must not hijack the Scope"
+        );
+
+        state.insert_result(result("tc1_nominal", Some(5.0), 0.001));
+        assert!(state.has_scenario_runs());
+        assert_eq!(state.run_summary(), (1, 0, 0));
     }
 }

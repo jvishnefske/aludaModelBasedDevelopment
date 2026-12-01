@@ -133,6 +133,80 @@ pub struct Scenario {
     pub overrides: Vec<Override>,
 }
 
+/// How a [`Sweep`] enumerates its cells (PDR 2b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SweepMode {
+    /// Cartesian product over explicit per-axis `values`; one run per cell.
+    Grid,
+    /// `runs` cells, each drawing every axis from its `[min, max)` range
+    /// via a seeded LCG (the HIL-08 precedent) — fully reproducible.
+    MonteCarlo,
+}
+
+/// The value source of one [`SweepAxis`].
+///
+/// The two variants are mode-bound: `Values` is the **grid** form, `Range`
+/// the **monte_carlo** form. An axis written in the wrong form for its
+/// sweep's mode is a spanned `sweep-axis-form` error.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AxisSpec {
+    /// Grid axis: the explicit (non-empty) list of values to visit.
+    Values(Vec<f64>),
+    /// Monte-Carlo axis: draws come from the half-open range `[min, max)`.
+    Range { min: f64, max: f64 },
+}
+
+/// One swept parameter: a dotted override path (e.g. `"controller.kv"`,
+/// the same paths scenario overrides use) plus its value source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SweepAxis {
+    /// Dotted parameter path this axis overrides.
+    pub param: String,
+    /// Where the axis values come from (grid list or monte_carlo range).
+    pub spec: AxisSpec,
+}
+
+/// A batch run declaration over one scenario (PDR 2b). TOML grammar:
+///
+/// ```toml
+/// [[sweeps]]
+/// name = "kv_kw_grid"        # identifier (SIG-09 contract, warned)
+/// scenario = "tc1_nominal"   # must name a [[scenarios]] entry
+/// mode = "grid"              # "grid" (default) | "monte_carlo"
+/// axes = [                   # at least one axis, form bound to the mode:
+///   { param = "controller.kv", values = [0.6, 0.8, 1.0] },  # grid
+///   { param = "controller.kw", min = 2.0, max = 4.0 },      # monte_carlo
+/// ]
+/// runs = 20                  # monte_carlo only: number of draws (>= 1)
+/// seed = 12345               # monte_carlo only: required LCG seed (u32)
+/// ```
+///
+/// Each cell of the sweep runs `scenario` once with the cell's axis values
+/// appended to the scenario's own overrides (so the cell wins). Validation
+/// (all spanned errors): `scenario` must exist (`sweep-unknown-scenario`);
+/// axes must be non-empty (`sweep-empty-axes`) and written in the mode's
+/// form (`sweep-axis-form`, plus `sweep-axis-range` for `min >= max`);
+/// `runs`/`seed` are rejected on grid sweeps (`sweep-grid-key`) and
+/// required on monte_carlo sweeps (`sweep-missing-runs`,
+/// `sweep-missing-seed` — no wall-clock seed default: determinism).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sweep {
+    pub name: String,
+    /// Name of the `[[scenarios]]` entry every cell is based on.
+    pub scenario: String,
+    pub mode: SweepMode,
+    pub axes: Vec<SweepAxis>,
+    /// Number of Monte-Carlo draws; always `Some` for a valid
+    /// `monte_carlo` sweep and `None` for a grid sweep.
+    #[serde(default)]
+    pub runs: Option<u32>,
+    /// LCG seed; always `Some` for a valid `monte_carlo` sweep and `None`
+    /// for a grid sweep.
+    #[serde(default)]
+    pub seed: Option<u32>,
+}
+
 /// A complete versioned system model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model {
@@ -148,6 +222,10 @@ pub struct Model {
     pub connections: Vec<Connection>,
     #[serde(default)]
     pub scenarios: Vec<Scenario>,
+    /// Optional batch-run declarations (PDR 2b); an addition within
+    /// schema version 1, absent in older models.
+    #[serde(default)]
+    pub sweeps: Vec<Sweep>,
 }
 
 /// Parse a model from TOML source.
@@ -195,6 +273,7 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
             "components",
             "connections",
             "scenarios",
+            "sweeps",
         ],
         "model root",
     );
@@ -339,6 +418,16 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
         }
     }
 
+    // sweeps (PDR 2b): optional batch-run declarations over the scenarios.
+    let mut sweeps = Vec::new();
+    if let Some((_, item)) = root.get_key_value("sweeps") {
+        for (t, span) in table_list(&mut diags, item, "sweeps", &whole) {
+            if let Some(s) = parse_sweep(&mut diags, t, &span, &scenarios) {
+                sweeps.push(s);
+            }
+        }
+    }
+
     let has_error = diags.iter().any(|d| d.severity == Severity::Error);
     let model = Model {
         schema_version,
@@ -347,6 +436,7 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
         components,
         connections,
         scenarios,
+        sweeps,
     };
     if has_error {
         (None, diags)
@@ -639,6 +729,280 @@ fn parse_goal(
     } else {
         diags.push(bad());
         None
+    }
+}
+
+/// Parse one `[[sweeps]]` entry; grammar and validation on [`Sweep`].
+///
+/// Returns `None` (after pushing diags) when the sweep is missing its
+/// identity (`name`/`scenario`); other violations (wrong axis form, missing
+/// seed, ...) push error diags but still yield a `Sweep` so later checks
+/// keep running — the model is discarded on any error diag regardless.
+fn parse_sweep(
+    diags: &mut Vec<Diag>,
+    t: &dyn TableLike,
+    span: &Range<usize>,
+    scenarios: &[Scenario],
+) -> Option<Sweep> {
+    warn_unknown_keys(
+        diags,
+        t,
+        &["name", "scenario", "mode", "axes", "runs", "seed"],
+        "sweep",
+    );
+    let name = req_string(diags, t, "name", span, "sweep");
+    if let Some(n) = &name {
+        warn_ident(diags, t, "name", n, "sweep", span);
+    }
+
+    // `scenario` must name an existing [[scenarios]] entry.
+    let scenario = req_string(diags, t, "scenario", span, "sweep");
+    if let Some(sc) = &scenario
+        && !scenarios.iter().any(|s| s.name == *sc)
+    {
+        let sspan = t
+            .get_key_value("scenario")
+            .and_then(|(_, item)| item.span())
+            .or_else(|| Some(span.clone()));
+        diags.push(Diag::error(
+            "sweep-unknown-scenario",
+            sspan,
+            format!("sweep references unknown scenario `{sc}`"),
+        ));
+    }
+
+    // `mode`: optional, default "grid".
+    let mode = match t.get_key_value("mode") {
+        None => SweepMode::Grid,
+        Some((_, item)) => match item.as_str() {
+            Some("grid") => SweepMode::Grid,
+            Some("monte_carlo") => SweepMode::MonteCarlo,
+            Some(other) => {
+                diags.push(Diag::error(
+                    "sweep-mode",
+                    item.span().or_else(|| Some(span.clone())),
+                    format!("sweep `mode` must be \"grid\" or \"monte_carlo\", got \"{other}\""),
+                ));
+                SweepMode::Grid
+            }
+            None => {
+                diags.push(Diag::error(
+                    "type-error",
+                    item.span().or_else(|| Some(span.clone())),
+                    "sweep `mode` must be a string".to_owned(),
+                ));
+                SweepMode::Grid
+            }
+        },
+    };
+
+    // `runs` / `seed` are monte_carlo-only, and there required: Monte-Carlo
+    // runs must be reproducible, so the seed is never defaulted from the
+    // wall clock (HIL-08 precedent).
+    let runs = opt_u32(diags, t, "runs", "sweep");
+    let seed = opt_u32(diags, t, "seed", "sweep");
+    match mode {
+        SweepMode::Grid => {
+            for key in ["runs", "seed"] {
+                if let Some((_, item)) = t.get_key_value(key) {
+                    diags.push(Diag::error(
+                        "sweep-grid-key",
+                        item.span().or_else(|| Some(span.clone())),
+                        format!("`{key}` applies to monte_carlo sweeps only, not grid"),
+                    ));
+                }
+            }
+        }
+        SweepMode::MonteCarlo => {
+            // Guard on key absence so a type-error'd value isn't doubly
+            // reported as missing.
+            if t.get_key_value("seed").is_none() {
+                diags.push(Diag::error(
+                    "sweep-missing-seed",
+                    Some(span.clone()),
+                    "monte_carlo sweep requires an explicit `seed` \
+                     (no wall-clock default: runs must be reproducible)"
+                        .to_owned(),
+                ));
+            }
+            if t.get_key_value("runs").is_none() {
+                diags.push(Diag::error(
+                    "sweep-missing-runs",
+                    Some(span.clone()),
+                    "monte_carlo sweep requires `runs` (the number of draws)".to_owned(),
+                ));
+            } else if runs == Some(0) {
+                diags.push(Diag::error(
+                    "sweep-runs",
+                    t.get_key_value("runs").and_then(|(_, item)| item.span()),
+                    "monte_carlo `runs` must be at least 1".to_owned(),
+                ));
+            }
+        }
+    }
+
+    // `axes`: required, non-empty, each in the mode's form.
+    let mut axes = Vec::new();
+    match t.get_key_value("axes") {
+        None => diags.push(Diag::error(
+            "sweep-empty-axes",
+            Some(span.clone()),
+            "sweep declares no `axes`".to_owned(),
+        )),
+        Some((_, item)) => {
+            let entries = table_list(diags, item, "sweep axes", span);
+            if entries.is_empty() {
+                diags.push(Diag::error(
+                    "sweep-empty-axes",
+                    item.span().or_else(|| Some(span.clone())),
+                    "sweep `axes` must contain at least one axis".to_owned(),
+                ));
+            }
+            for (at, aspan) in entries {
+                if let Some(a) = parse_sweep_axis(diags, at, &aspan, mode) {
+                    axes.push(a);
+                }
+            }
+        }
+    }
+
+    Some(Sweep {
+        name: name?,
+        scenario: scenario?,
+        mode,
+        axes,
+        runs,
+        seed,
+    })
+}
+
+/// Parse one sweep axis table in the form bound to the sweep's mode (see
+/// [`AxisSpec`]): grid axes take explicit `values`, monte_carlo axes a
+/// `min`/`max` range. The wrong form is a spanned `sweep-axis-form` error;
+/// an empty `values` list likewise; a monte_carlo range with `min >= max`
+/// is `sweep-axis-range`.
+fn parse_sweep_axis(
+    diags: &mut Vec<Diag>,
+    t: &dyn TableLike,
+    span: &Range<usize>,
+    mode: SweepMode,
+) -> Option<SweepAxis> {
+    warn_unknown_keys(diags, t, &["param", "values", "min", "max"], "sweep axis");
+    let param = req_string(diags, t, "param", span, "sweep axis");
+    let has_values = t.get_key_value("values").is_some();
+    let has_range = t.get_key_value("min").is_some() || t.get_key_value("max").is_some();
+
+    let spec = match mode {
+        SweepMode::Grid => {
+            if has_range {
+                diags.push(Diag::error(
+                    "sweep-axis-form",
+                    Some(span.clone()),
+                    "grid axis takes explicit `values`, not a `min`/`max` range \
+                     (ranges are monte_carlo-only)"
+                        .to_owned(),
+                ));
+                return None;
+            }
+            if !has_values {
+                diags.push(Diag::error(
+                    "sweep-axis-form",
+                    Some(span.clone()),
+                    "grid axis must declare `values`".to_owned(),
+                ));
+                return None;
+            }
+            let (_, item) = t.get_key_value("values")?;
+            let values = parse_f64_array(diags, item, "sweep axis `values`", span)?;
+            if values.is_empty() {
+                diags.push(Diag::error(
+                    "sweep-axis-form",
+                    item.span().or_else(|| Some(span.clone())),
+                    "sweep axis `values` must not be empty".to_owned(),
+                ));
+                return None;
+            }
+            AxisSpec::Values(values)
+        }
+        SweepMode::MonteCarlo => {
+            if has_values {
+                diags.push(Diag::error(
+                    "sweep-axis-form",
+                    Some(span.clone()),
+                    "monte_carlo axis takes a `min`/`max` range, not explicit `values` \
+                     (values are grid-only)"
+                        .to_owned(),
+                ));
+                return None;
+            }
+            let min = req_f64(diags, t, "min", span, "sweep axis");
+            let max = req_f64(diags, t, "max", span, "sweep axis");
+            let (min, max) = (min?, max?);
+            if max <= min {
+                diags.push(Diag::error(
+                    "sweep-axis-range",
+                    Some(span.clone()),
+                    format!("monte_carlo axis range requires min < max, got [{min}, {max})"),
+                ));
+                return None;
+            }
+            AxisSpec::Range { min, max }
+        }
+    };
+    Some(SweepAxis {
+        param: param?,
+        spec,
+    })
+}
+
+/// Parse an item as a flat array of numbers (floats or integers).
+fn parse_f64_array(
+    diags: &mut Vec<Diag>,
+    item: &Item,
+    ctx: &str,
+    fallback: &Range<usize>,
+) -> Option<Vec<f64>> {
+    let Some(arr) = item.as_array() else {
+        diags.push(Diag::error(
+            "type-error",
+            item.span().or_else(|| Some(fallback.clone())),
+            format!("{ctx} must be an array of numbers"),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr.iter() {
+        match v {
+            Value::Float(f) => out.push(*f.value()),
+            #[allow(clippy::cast_precision_loss)]
+            Value::Integer(i) => out.push(*i.value() as f64),
+            other => {
+                diags.push(Diag::error(
+                    "type-error",
+                    other.span().or_else(|| Some(fallback.clone())),
+                    format!("each entry of {ctx} must be a number"),
+                ));
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Fetch an optional `u32` key; `type-error` diag when present but not an
+/// integer in `0..=u32::MAX`.
+fn opt_u32(diags: &mut Vec<Diag>, t: &dyn TableLike, key: &str, ctx: &str) -> Option<u32> {
+    let (_, item) = t.get_key_value(key)?;
+    match item.as_integer().and_then(|i| u32::try_from(i).ok()) {
+        Some(v) => Some(v),
+        None => {
+            diags.push(Diag::error(
+                "type-error",
+                item.span(),
+                format!("`{key}` in {ctx} must be an integer in 0..=4294967295"),
+            ));
+            None
+        }
     }
 }
 
