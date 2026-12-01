@@ -203,3 +203,222 @@ signal = "Speed"
     // (asserted in robot_model_parses_clean).
     assert!(parse(src).is_ok(), "warnings alone must not fail parse()");
 }
+
+#[test]
+fn param_unit_parses_and_survives() {
+    // Units are schema data (PDR 1a): optional on params and ports, `None`
+    // when absent.
+    let src = r#"
+schema_version = 1
+name = "m"
+params = [{ name = "g", value = 9.81, unit = "m/s^2" }]
+
+[[components]]
+name = "plant"
+kind = "plant"
+params = [
+  { name = "r", value = 0.05, unit = "m" },
+  { name = "bare", value = 1.0 },
+]
+outputs = [
+  { name = "x", unit = "m" },
+  { name = "flag" },
+]
+"#;
+    let (model, diags) = parse_with_diags(src);
+    assert!(diags.is_empty(), "expected zero diags, got: {diags:#?}");
+    let m = model.expect("model must parse");
+    assert_eq!(m.params[0].unit.as_deref(), Some("m/s^2"));
+    let c = &m.components[0];
+    assert_eq!(c.params[0].unit.as_deref(), Some("m"));
+    assert_eq!(c.params[1].unit, None, "plain entries stay valid, unit = None");
+    assert_eq!(c.outputs[0].unit.as_deref(), Some("m"));
+    assert_eq!(c.outputs[1].unit, None);
+
+    // The annotated robot model carries its units as data now.
+    let (model, diags) = parse_with_diags(ROBOT);
+    assert!(diags.is_empty(), "robot model must stay diag-free: {diags:#?}");
+    let m = model.expect("robot model must parse");
+    let plant = &m.components[0];
+    assert_eq!(plant.params[0].name, "r");
+    assert_eq!(plant.params[0].unit.as_deref(), Some("m"));
+    let theta = plant.outputs.iter().find(|p| p.name == "theta").unwrap();
+    assert_eq!(theta.unit.as_deref(), Some("rad"));
+}
+
+#[test]
+fn compact_params_equivalent_to_verbose() {
+    // PDR 1c: `params` may be a plain table of `name = value` pairs. The
+    // compact form cannot express units, so it is unit-free by construction;
+    // modulo units it must produce the same Model as the verbose form.
+    let verbose = r#"
+schema_version = 1
+name = "m"
+
+[[components]]
+name = "controller"
+kind = "controller"
+params = [
+  { name = "kv", value = 0.8 },
+  { name = "kw", value = 3.0 },
+]
+"#;
+    let compact = r#"
+schema_version = 1
+name = "m"
+
+[[components]]
+name = "controller"
+kind = "controller"
+params = { kv = 0.8, kw = 3.0 }
+"#;
+    let (mv, dv) = parse_with_diags(verbose);
+    let (mc, dc) = parse_with_diags(compact);
+    assert!(dv.is_empty(), "{dv:#?}");
+    assert!(dc.is_empty(), "compact form must parse diag-free: {dc:#?}");
+    assert_eq!(
+        mv.expect("verbose parses"),
+        mc.expect("compact parses"),
+        "compact and verbose forms must produce the same Model"
+    );
+
+    // The compact form also works as a dotted sub-table, and model-scoped.
+    let dotted = r#"
+schema_version = 1
+name = "m"
+params = { g = 9.81 }
+
+[[components]]
+name = "controller"
+kind = "controller"
+
+[components.params]
+kv = 0.8
+kw = 3.0
+"#;
+    let (md, dd) = parse_with_diags(dotted);
+    let md = md.expect("dotted compact form parses");
+    assert!(dd.is_empty(), "{dd:#?}");
+    assert_eq!(md.params[0].name, "g");
+    assert_eq!(md.components[0].params.len(), 2);
+    assert!((md.components[0].params[0].value - 0.8).abs() < f64::EPSILON);
+
+    // Non-numeric compact values are spanned type errors.
+    let bad = "schema_version = 1\nname = \"m\"\nparams = { kv = \"fast\" }\n";
+    let diags = parse(bad).expect_err("string param value must fail");
+    let e = diags.iter().find(|d| d.code == "type-error").expect("type-error");
+    assert!(e.span.is_some());
+    assert!(e.msg.contains("kv"), "msg names the param: {}", e.msg);
+}
+
+#[test]
+fn mixed_param_forms_is_spanned_error() {
+    // A table nested inside the compact form is the two forms mixed for one
+    // component: a spanned `mixed-param-forms` error.
+    let src = r#"
+schema_version = 1
+name = "m"
+
+[[components]]
+name = "controller"
+kind = "controller"
+params = { kv = 0.8, r = { name = "r", value = 0.05, unit = "m" } }
+"#;
+    let diags = parse(src).expect_err("mixed param forms must fail");
+    let e = diags
+        .iter()
+        .find(|d| d.code == "mixed-param-forms")
+        .expect("expected a mixed-param-forms diag");
+    assert_eq!(e.severity, Severity::Error);
+    let span = e.span.clone().expect("mixed-param-forms carries a span");
+    assert!(
+        src[span.clone()].contains("r"),
+        "span {span:?} should cover the offending entry, got {:?}",
+        &src[span.clone()]
+    );
+    assert!(e.msg.contains("compact"), "{}", e.msg);
+}
+
+#[test]
+fn connection_unit_mismatch_warns() {
+    // PDR 3: both endpoints declare units and they differ -> WARNING, not an
+    // error (the model still parses and simulates).
+    let src = r#"
+schema_version = 1
+name = "m"
+
+[[components]]
+name = "a"
+kind = "plant"
+outputs = [{ name = "theta", unit = "rad" }]
+
+[[components]]
+name = "b"
+kind = "controller"
+inputs = [{ name = "theta", unit = "deg" }]
+
+[[connections]]
+from = "a.theta"
+to = "b.theta"
+"#;
+    let (model, diags) = parse_with_diags(src);
+    assert!(model.is_some(), "unit mismatch is a warning, not an error");
+    let w = diags
+        .iter()
+        .find(|d| d.code == "unit-mismatch")
+        .expect("expected a unit-mismatch diag");
+    assert_eq!(w.severity, Severity::Warning);
+    let span = w.span.clone().expect("unit-mismatch carries the connection span");
+    assert!(
+        src[span].contains("a.theta"),
+        "span should cover the connection"
+    );
+    for needle in ["rad", "deg", "a.theta", "b.theta"] {
+        assert!(w.msg.contains(needle), "msg must name `{needle}`: {}", w.msg);
+    }
+    assert!(parse(src).is_ok(), "warnings alone must not fail parse()");
+}
+
+#[test]
+fn connection_without_units_is_silent() {
+    // Units are opt-in: one (or both) ends without a unit -> no diag at all.
+    let src = r#"
+schema_version = 1
+name = "m"
+
+[[components]]
+name = "a"
+kind = "plant"
+outputs = [
+  { name = "o_unitless" },
+  { name = "o_m", unit = "m" },
+]
+
+[[components]]
+name = "b"
+kind = "controller"
+inputs = [
+  { name = "i_rad", unit = "rad" },
+  { name = "i_unitless" },
+  { name = "i_m", unit = "m" },
+]
+
+[[connections]]
+from = "a.o_unitless"
+to = "b.i_rad"
+
+[[connections]]
+from = "a.o_m"
+to = "b.i_unitless"
+
+[[connections]]
+from = "a.o_m"
+to = "b.i_m"
+"#;
+    let (model, diags) = parse_with_diags(src);
+    assert!(model.is_some());
+    assert!(
+        diags.is_empty(),
+        "missing or matching units must stay silent: {diags:#?}"
+    );
+}

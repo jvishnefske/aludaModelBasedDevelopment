@@ -19,7 +19,7 @@ name = "thermostat_hvac"
 name = "setpoint"
 kind = "source"
 outputs = [
-  { name = "target" },
+  { name = "target", unit = "degC" },
   { name = "mode" },   # discrete: OFF / HEAT / COOL
 ]
 
@@ -28,7 +28,7 @@ outputs = [
 name = "sensor"
 kind = "plant"
 outputs = [
-  { name = "temp" },
+  { name = "temp", unit = "degC" },
 ]
 
 # Hysteresis discriminator: the exact thermostat_logic.py predicates
@@ -38,13 +38,13 @@ outputs = [
 name = "hysteresis"
 kind = "discriminator"
 params = [
-  { name = "heat_hysteresis", value = 0.5 },  # degC below target
-  { name = "cool_hysteresis", value = 0.5 },  # degC above target
-  { name = "danger_margin", value = 5.0 },    # degC beyond target
+  { name = "heat_hysteresis", value = 0.5, unit = "degC" },  # below target
+  { name = "cool_hysteresis", value = 0.5, unit = "degC" },  # above target
+  { name = "danger_margin", value = 5.0, unit = "degC" },    # beyond target
 ]
 inputs = [
-  { name = "temp" },
-  { name = "target" },
+  { name = "temp", unit = "degC" },
+  { name = "target", unit = "degC" },
   { name = "mode" },
 ]
 outputs = [

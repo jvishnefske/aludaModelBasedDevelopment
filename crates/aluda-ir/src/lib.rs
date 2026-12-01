@@ -32,6 +32,10 @@ pub struct SignalInfo {
     pub sinks: Vec<(BlockId, String)>,
     /// Whether this signal is recorded (from the source port's log flag).
     pub log: bool,
+    /// Optional unit of measure, propagated from the SOURCE port's declared
+    /// `unit` (PDR 1a/3a) so downstream consumers can label plots and group
+    /// axes by unit. `None` when the source port declares no unit.
+    pub unit: Option<String>,
 }
 
 /// A resolved block in stable topological order.
@@ -69,6 +73,7 @@ struct ResolvedConn {
     dst_port: String,
     name: String,
     log: bool,
+    unit: Option<String>,
 }
 
 /// Lower a parsed model into the flattened IR.
@@ -138,6 +143,7 @@ pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
             dst_port: dp.to_owned(),
             name,
             log: src_port.log,
+            unit: src_port.unit.clone(),
         });
     }
 
@@ -220,6 +226,7 @@ pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
                 source,
                 sinks: vec![sink],
                 log: rc.log,
+                unit: rc.unit.clone(),
             });
         }
     }

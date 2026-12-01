@@ -57,6 +57,12 @@ impl Diag {
 pub struct Param {
     pub name: String,
     pub value: f64,
+    /// Optional unit of measure, e.g. `"m"` or `"rad/s"` (PDR 1a). Units are
+    /// schema *data*, not derived: absent means "no unit declared". Only the
+    /// verbose array-of-tables param form can carry a unit; the compact
+    /// table form (see [`parse_with_diags`]) always leaves it `None`.
+    #[serde(default)]
+    pub unit: Option<String>,
 }
 
 /// An input or output port of a component.
@@ -66,6 +72,11 @@ pub struct Port {
     /// Whether the signal driven by / consumed at this port is recorded.
     #[serde(default = "default_true")]
     pub log: bool,
+    /// Optional unit of measure for the signal at this port (PDR 1a), e.g.
+    /// `"m"`. Units are opt-in: when both ends of a connection declare one
+    /// and they differ, the parser emits a `unit-mismatch` warning.
+    #[serde(default)]
+    pub unit: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -214,14 +225,10 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
     // name (required string)
     let name = req_string(&mut diags, root, "name", &whole, "model root").unwrap_or_default();
 
-    // model-scoped params
+    // model-scoped params (verbose array form or compact table form)
     let mut params = Vec::new();
     if let Some((_, item)) = root.get_key_value("params") {
-        for (t, span) in table_list(&mut diags, item, "params", &whole) {
-            if let Some(p) = parse_param(&mut diags, t, &span) {
-                params.push(p);
-            }
-        }
+        params = parse_params(&mut diags, item, "params", &whole);
     }
 
     // components
@@ -278,7 +285,24 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
                 EndpointDir::Source,
                 from_span,
             );
-            check_endpoint(&mut diags, &components, &to, EndpointDir::Sink, to_span.clone());
+            let dst_port =
+                check_endpoint(&mut diags, &components, &to, EndpointDir::Sink, to_span.clone());
+
+            // Unit mismatch (PDR 3): units are opt-in, so the check fires
+            // only when BOTH ports declare one and they differ.
+            if let (Some(src), Some(dst)) = (src_port, dst_port)
+                && let (Some(su), Some(du)) = (&src.unit, &dst.unit)
+                && su != du
+            {
+                diags.push(Diag::warning(
+                    "unit-mismatch",
+                    Some(span.clone()),
+                    format!(
+                        "connection joins output `{from}` [{su}] to input `{to}` [{du}]: \
+                         declared units differ"
+                    ),
+                ));
+            }
 
             // Signal naming: explicit `signal` wins, else auto-name from the
             // SOURCE port. Two signals with the same name but different
@@ -379,22 +403,97 @@ fn check_endpoint<'a>(
 }
 
 fn parse_param(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> Option<Param> {
-    warn_unknown_keys(diags, t, &["name", "value"], "param");
+    warn_unknown_keys(diags, t, &["name", "value", "unit"], "param");
     let name = req_string(diags, t, "name", span, "param");
     let value = req_f64(diags, t, "value", span, "param");
+    let unit = opt_string(diags, t, "unit", "param");
     if let Some(n) = &name {
         warn_ident(diags, t, "name", n, "param", span);
     }
     Some(Param {
         name: name?,
         value: value?,
+        unit,
     })
 }
 
+/// Parse a `params` item in either of its two accepted forms (PDR 1c):
+///
+/// * **verbose** — an array of tables, each `{ name, value, unit? }`; the
+///   only form that can carry units;
+/// * **compact** — a plain table of `name = value` numeric pairs, e.g.
+///   `params = { kv = 0.8, kw = 3.0 }`; no units expressible.
+///
+/// A compact table whose value is itself a table is the two forms mixed for
+/// one owner: a spanned `mixed-param-forms` error (pick one form per
+/// `params` key). Non-numeric compact values are spanned `type-error`s.
+fn parse_params(
+    diags: &mut Vec<Diag>,
+    item: &Item,
+    ctx: &str,
+    fallback: &Range<usize>,
+) -> Vec<Param> {
+    // Verbose form: `[[...]]` array-of-tables or an inline array of tables.
+    if item.as_array_of_tables().is_some() || item.as_array().is_some() {
+        let mut params = Vec::new();
+        for (t, span) in table_list(diags, item, ctx, fallback) {
+            if let Some(p) = parse_param(diags, t, &span) {
+                params.push(p);
+            }
+        }
+        return params;
+    }
+    // Compact form: a plain (or inline) table of `name = value` pairs.
+    if let Some(t) = item.as_table_like() {
+        let mut params = Vec::new();
+        for (key, val) in t.iter() {
+            let span = t
+                .get_key_value(key)
+                .and_then(|(k, i)| k.span().or_else(|| i.span()))
+                .unwrap_or_else(|| fallback.clone());
+            if val.as_table_like().is_some() {
+                diags.push(Diag::error(
+                    "mixed-param-forms",
+                    Some(span),
+                    format!(
+                        "`{key}` in {ctx} nests a table inside the compact param form; \
+                         use either the compact table form (`params = {{ name = value }}`) \
+                         or the verbose array form (`params = [{{ name = ..., value = ..., \
+                         unit = ... }}]`), not both"
+                    ),
+                ));
+                continue;
+            }
+            let Some(value) = as_f64(val) else {
+                diags.push(Diag::error(
+                    "type-error",
+                    val.span().or(Some(span)),
+                    format!("compact param `{key}` in {ctx} must be a number"),
+                ));
+                continue;
+            };
+            warn_ident(diags, t, key, key, "param", fallback);
+            params.push(Param {
+                name: key.to_owned(),
+                value,
+                unit: None,
+            });
+        }
+        return params;
+    }
+    diags.push(Diag::error(
+        "type-error",
+        item.span().or_else(|| Some(fallback.clone())),
+        format!("`{ctx}` must be an array of tables or a table of name = value pairs"),
+    ));
+    Vec::new()
+}
+
 fn parse_port(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> Option<Port> {
-    warn_unknown_keys(diags, t, &["name", "log"], "port");
+    warn_unknown_keys(diags, t, &["name", "log", "unit"], "port");
     let name = req_string(diags, t, "name", span, "port")?;
     warn_ident(diags, t, "name", &name, "port", span);
+    let unit = opt_string(diags, t, "unit", "port");
     let log = match t.get_key_value("log") {
         None => true,
         Some((_, item)) => match item.as_bool() {
@@ -409,7 +508,7 @@ fn parse_port(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> 
             }
         },
     };
-    Some(Port { name, log })
+    Some(Port { name, log, unit })
 }
 
 fn parse_component(
@@ -430,11 +529,7 @@ fn parse_component(
     }
     let mut params = Vec::new();
     if let Some((_, item)) = t.get_key_value("params") {
-        for (pt, pspan) in table_list(diags, item, "component params", span) {
-            if let Some(p) = parse_param(diags, pt, &pspan) {
-                params.push(p);
-            }
-        }
+        params = parse_params(diags, item, "component params", span);
     }
     let mut inputs = Vec::new();
     if let Some((_, item)) = t.get_key_value("inputs") {

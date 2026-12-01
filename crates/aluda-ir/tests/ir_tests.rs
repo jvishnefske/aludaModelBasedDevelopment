@@ -200,3 +200,61 @@ fn params_are_flattened_with_dotted_paths() {
     assert!((lookup("controller.wmax") - 12.0).abs() < 1e-12);
     assert!((lookup("controller.rho_gate") - 0.05).abs() < 1e-12);
 }
+
+#[test]
+fn signal_unit_propagates_from_port() {
+    // PDR 1a/3a: the SOURCE port's declared unit rides along on the signal
+    // so the app can label plots and group Scope axes by unit.
+    let src = r#"
+schema_version = 1
+name = "m"
+
+[[components]]
+name = "a"
+kind = "plant"
+outputs = [
+  { name = "x", unit = "m" },
+  { name = "flag" },
+]
+
+[[components]]
+name = "b"
+kind = "controller"
+inputs = [{ name = "i1" }, { name = "i2" }]
+
+[[connections]]
+from = "a.x"
+to = "b.i1"
+signal = "pos"
+
+[[connections]]
+from = "a.flag"
+to = "b.i2"
+"#;
+    let ir = lower(&parse(src)).expect("must lower");
+    let pos = ir.signals.iter().find(|s| s.name == "pos").unwrap();
+    assert_eq!(
+        pos.unit.as_deref(),
+        Some("m"),
+        "unit comes from the source port even under an explicit signal name"
+    );
+    let flag = ir.signals.iter().find(|s| s.name == "flag").unwrap();
+    assert_eq!(flag.unit, None, "unitless ports lower to unit = None");
+
+    // The annotated robot model: every signal carries its port's unit, and
+    // the AL-IR-01 name-preservation table is unchanged.
+    let ir = lower(&parse(ROBOT)).expect("robot model must lower");
+    let names: Vec<&str> = ir.signals.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["x", "y", "theta", "w_r", "w_l"]);
+    let unit = |n: &str| {
+        ir.signals
+            .iter()
+            .find(|s| s.name == n)
+            .and_then(|s| s.unit.as_deref())
+    };
+    assert_eq!(unit("x"), Some("m"));
+    assert_eq!(unit("y"), Some("m"));
+    assert_eq!(unit("theta"), Some("rad"));
+    assert_eq!(unit("w_r"), Some("rad/s"));
+    assert_eq!(unit("w_l"), Some("rad/s"));
+}

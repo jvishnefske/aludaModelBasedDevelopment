@@ -27,7 +27,7 @@ The workspace depends on a sibling checkout of [`middleware`](https://github.com
 
 ## Key Features
 
-- **TOML System Models**: Components, ports, connections, and state machines defined declaratively (`models/robot.toml`, `models/thermostat.toml`) with spanned diagnostics on parse
+- **TOML System Models**: Components, ports, connections, and state machines defined declaratively (`models/robot.toml`, `models/thermostat.toml`) with spanned diagnostics on parse. Params and ports take an optional `unit = "m/s^2"` — units are schema data (propagated onto signals for plot labeling, with a warning when connected ports disagree), and params also accept a compact `params = { kv = 0.8 }` table alongside the verbose array-of-tables form (which remains the one that carries units)
 - **Deterministic Simulation**: Fixed-step kernel with bit-identical reruns, validated against normative spec goldens (`golden/`)
 - **State Machines via `state-table`**: Thermostat reference machine executed through the middleware crate's dispatch semantics (parity record in `docs/python-parity.md`)
 - **Reproducible wasm Payloads**: Model lowering and codegen produce bit-reproducible wasm images for the middleware runtime

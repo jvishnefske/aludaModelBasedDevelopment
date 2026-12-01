@@ -12,40 +12,40 @@ name = "plant"
 kind = "plant"
 # States: x, y, theta. Start pose (0, 0, pi/2).
 params = [
-  { name = "r", value = 0.05 },       # wheel radius [m]
-  { name = "track", value = 0.30 },   # track width [m]
-  { name = "x0", value = 0.0 },       # initial x [m]
-  { name = "y0", value = 0.0 },       # initial y [m]
-  { name = "theta0", value = 1.5707963267948966 }, # initial heading [rad] (pi/2)
+  { name = "r", value = 0.05, unit = "m" },          # wheel radius
+  { name = "track", value = 0.30, unit = "m" },      # track width
+  { name = "x0", value = 0.0, unit = "m" },          # initial x
+  { name = "y0", value = 0.0, unit = "m" },          # initial y
+  { name = "theta0", value = 1.5707963267948966, unit = "rad" }, # initial heading (pi/2)
 ]
 inputs = [
-  { name = "w_r" },
-  { name = "w_l" },
+  { name = "w_r", unit = "rad/s" },
+  { name = "w_l", unit = "rad/s" },
 ]
 outputs = [
-  { name = "x" },
-  { name = "y" },
-  { name = "theta" },
+  { name = "x", unit = "m" },
+  { name = "y", unit = "m" },
+  { name = "theta", unit = "rad" },
 ]
 
 [[components]]
 name = "controller"
 kind = "controller"
 params = [
-  { name = "kv", value = 0.8 },       # speed gain [1/s]
-  { name = "kw", value = 3.0 },       # turn-rate gain [1/s]
-  { name = "vmax", value = 0.5 },     # forward-speed limit [m/s]
-  { name = "wmax", value = 12.0 },    # wheel-speed limit, each direction [rad/s]
-  { name = "rho_gate", value = 0.05 }, # steering fade-out distance [m]
+  { name = "kv", value = 0.8, unit = "1/s" },        # speed gain
+  { name = "kw", value = 3.0, unit = "1/s" },        # turn-rate gain
+  { name = "vmax", value = 0.5, unit = "m/s" },      # forward-speed limit
+  { name = "wmax", value = 12.0, unit = "rad/s" },   # wheel-speed limit, each direction
+  { name = "rho_gate", value = 0.05, unit = "m" },   # steering fade-out distance
 ]
 inputs = [
-  { name = "x" },
-  { name = "y" },
-  { name = "theta" },
+  { name = "x", unit = "m" },
+  { name = "y", unit = "m" },
+  { name = "theta", unit = "rad" },
 ]
 outputs = [
-  { name = "w_r" },
-  { name = "w_l" },
+  { name = "w_r", unit = "rad/s" },
+  { name = "w_l", unit = "rad/s" },
 ]
 
 # --------------------------------------------------------------- connections

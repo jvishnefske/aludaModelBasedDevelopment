@@ -109,6 +109,31 @@ impl AppState {
         self.results.iter().find(|r| r.name == name)
     }
 
+    /// Verdict counts over all completed runs:
+    /// `(pass, fail, expected_fail)` (PDR 2a — the honest status line).
+    pub fn run_summary(&self) -> (usize, usize, usize) {
+        let mut pass = 0;
+        let mut fail = 0;
+        let mut expected_fail = 0;
+        for r in &self.results {
+            match crate::verdict::verdict(&r.report) {
+                crate::verdict::Verdict::Pass => pass += 1,
+                crate::verdict::Verdict::ExpectedFail => expected_fail += 1,
+                crate::verdict::Verdict::Fail { .. } => fail += 1,
+            }
+        }
+        (pass, fail, expected_fail)
+    }
+
+    /// Name of the first completed run (in run order) whose verdict is
+    /// FAIL, if any — the run the Scope auto-selects after a batch.
+    pub fn first_failing_run(&self) -> Option<String> {
+        self.results
+            .iter()
+            .find(|r| crate::verdict::verdict(&r.report).is_fail())
+            .map(|r| r.name.clone())
+    }
+
     /// Record a completed run (replacing a previous run of the same
     /// scenario) and focus the Scope pane on it.
     pub fn insert_result(&mut self, result: RunResult) {
@@ -196,5 +221,51 @@ mod tests {
         assert_eq!(line_char_span(src, 0), (0, 2));
         assert_eq!(line_char_span(src, 4), (3, 5));
         assert_eq!(line_char_span(src, 7), (6, 8));
+    }
+
+    /// A synthetic completed run with the given convergence outcome; the
+    /// metrics the verdict never reads are zeroed.
+    fn result(name: &str, t_2cm: Option<f64>, final_error_m: f64) -> RunResult {
+        RunResult {
+            name: name.to_owned(),
+            report: RunReport {
+                scenario: name.to_owned(),
+                final_error_m,
+                time_to_within_2cm_s: t_2cm,
+                path_length_m: 0.0,
+                n_lim: 0,
+                wheel_limit_time_s: 0.0,
+                final_heading_rad: 0.0,
+                min_distance_m: 0.0,
+                digest: 0,
+            },
+            recorder: Recorder::new(),
+        }
+    }
+
+    /// `first_failing_run` — the run the Scope auto-selects when a batch
+    /// drains (PDR 3b) — must pick the FAILing run, not tc3's expected
+    /// failure and not the last-finished run; `run_summary` counts each
+    /// verdict kind once here.
+    #[test]
+    fn first_failing_run_skips_expected_failures() {
+        let mut state = AppState::default();
+        assert_eq!(state.first_failing_run(), None, "no runs, no fail");
+
+        state.insert_result(result("tc1_nominal", Some(5.0), 0.001));
+        state.insert_result(result("tc3_weak_motors", None, 0.4));
+        assert_eq!(
+            state.first_failing_run(),
+            None,
+            "tc3's expected failure is pass-like, not a FAIL"
+        );
+
+        state.insert_result(result("tc4_low_turn_gain", None, 0.5));
+        assert_eq!(state.run_summary(), (1, 1, 1));
+        assert_eq!(
+            state.first_failing_run().as_deref(),
+            Some("tc4_low_turn_gain"),
+            "the contradicting run is the one the Scope should focus"
+        );
     }
 }

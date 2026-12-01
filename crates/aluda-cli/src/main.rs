@@ -65,42 +65,43 @@ fn cmd_check(path: &std::path::Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match aluda_model::parse(&src) {
-        Ok(_) => {
-            println!("{}: ok", path.display());
-            ExitCode::SUCCESS
-        }
-        Err(diags) => {
-            let mut errors = 0usize;
-            let mut warnings = 0usize;
-            for diag in &diags {
-                let severity = match diag.severity {
-                    aluda_model::Severity::Error => {
-                        errors += 1;
-                        "error"
-                    }
-                    aluda_model::Severity::Warning => {
-                        warnings += 1;
-                        "warning"
-                    }
-                };
-                match &diag.span {
-                    Some(span) => println!(
-                        "{severity}[{}] bytes {}..{}: {}",
-                        diag.code, span.start, span.end, diag.msg
-                    ),
-                    None => println!("{severity}[{}]: {}", diag.code, diag.msg),
+    // `parse_with_diags`, not `parse`: the convenience wrapper drops
+    // warning-only diagnostics, and `check` must surface every diagnostic
+    // (PDR 2a -- "ok" must mean no findings, not merely no errors).
+    let (_model, diags) = aluda_model::parse_with_diags(&src);
+    if diags.is_empty() {
+        println!("{}: ok", path.display());
+        ExitCode::SUCCESS
+    } else {
+        let mut errors = 0usize;
+        let mut warnings = 0usize;
+        for diag in &diags {
+            let severity = match diag.severity {
+                aluda_model::Severity::Error => {
+                    errors += 1;
+                    "error"
                 }
+                aluda_model::Severity::Warning => {
+                    warnings += 1;
+                    "warning"
+                }
+            };
+            match &diag.span {
+                Some(span) => println!(
+                    "{severity}[{}] bytes {}..{}: {}",
+                    diag.code, span.start, span.end, diag.msg
+                ),
+                None => println!("{severity}[{}]: {}", diag.code, diag.msg),
             }
-            println!(
-                "{}: {errors} error(s), {warnings} warning(s)",
-                path.display()
-            );
-            if errors > 0 {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            }
+        }
+        println!(
+            "{}: {errors} error(s), {warnings} warning(s)",
+            path.display()
+        );
+        if errors > 0 {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
         }
     }
 }

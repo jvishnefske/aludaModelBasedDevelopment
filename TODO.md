@@ -29,6 +29,9 @@ Post-retirement ideas, to be promoted into `design-rust.md` lines when
 scheduled.
 
 ### Modeling & Simulation
+*   [ ] Dimensional unit algebra (PDR 1a residue). Today units are opaque strings checked for *equality* across connections (`unit-mismatch` warning, `AL-MOD-10`); there is no inference of derived units (`[m]/[s] = [m/s]`) or dimensional checking through component math. See `docs/pdr-dispositions.md` §1a.
+*   [ ] General multi-rate / cyclic execution scheduling (PDR 1b residue). The MVP's ordering is the normative spec §2.5 method (fixed ZOH 10 ms controller / RK4 1 ms plant); arbitrary models need topology-driven scheduling of multiple independent rates and cycle handling. See `docs/pdr-dispositions.md` §1b.
+*   [ ] Parameter sweeps / Monte-Carlo batch runs (PDR 2b). Building blocks exist: per-run transient parameter overrides (`AL-SIM-06`) and the HIL-08 seeded-LCG precedent for reproducible stochastic runs. Sketch: a sweep is a cartesian product over an override table, one scenario run per cell, shown in a batch results table in the app reusing the verdict column; Monte-Carlo draws the overrides from a seeded LCG recorded with the run. See `docs/pdr-dispositions.md` §2b.
 *   [ ] Faster-than-realtime batch simulation for regression sweeps and analysis.
 *   [ ] Additional plant/scenario libraries beyond the robot and thermostat models.
 *   [ ] Formal verification of state-machine properties (reachability, liveness) on the lowered `state_table::Machine`.

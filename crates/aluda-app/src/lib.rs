@@ -15,6 +15,7 @@ pub mod decimate;
 pub mod panes;
 pub mod sim;
 pub mod state;
+pub mod verdict;
 
 use eframe::egui;
 
@@ -41,8 +42,19 @@ impl AludaApp {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         // Collect finished scenario runs first so every pane sees them
         // this frame (on wasm this also pumps one queued run — see `sim`).
-        for result in self.state.runner.poll(ui.ctx()) {
+        let finished = self.state.runner.poll(ui.ctx());
+        let received_any = !finished.is_empty();
+        for result in finished {
             self.state.insert_result(result);
+        }
+        // When a batch just drained and any verdict is FAIL, focus the
+        // Scope on the first failing run (PDR 3b) — the outlier, not
+        // whichever run happened to finish last.
+        if received_any
+            && self.state.runner.in_flight() == 0
+            && let Some(failing) = self.state.first_failing_run()
+        {
+            self.state.selected_run = Some(failing);
         }
         let mut behavior = panes::PaneBehavior {
             state: &mut self.state,

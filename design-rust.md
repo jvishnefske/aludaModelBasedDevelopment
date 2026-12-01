@@ -49,3 +49,13 @@ APP (editor app), SIL / HIL (acceptance spine), TRC (traceability).
 - [x] AL-MOD-05 thermostat model parses clean and lowers to an issue-free state table — thermostat_model_parses_clean
 - [x] AL-MOD-06 state-table check issues mirror as spanned SM diags — sm_check_issue_mirrors_to_diag
 - [x] AL-TRC-02 thermostat dispatch matches the Python reference tables — thermostat_sm_matches_reference_dispatch
+- [x] AL-MOD-07 param and port units parse as optional schema data — param_unit_parses_and_survives
+- [x] AL-MOD-08 compact params form equals the verbose form — compact_params_equivalent_to_verbose
+- [x] AL-MOD-09 mixed param forms in one component are a spanned error — mixed_param_forms_is_spanned_error
+- [x] AL-MOD-10 connection endpoints with differing units warn — connection_unit_mismatch_warns
+- [x] AL-MOD-11 connections with absent units stay silent — connection_without_units_is_silent
+- [x] AL-IR-02 signal units propagate from the source port — signal_unit_propagates_from_port
+- [x] AL-APP-04 scenario verdicts shown, tc3 as spec-expected failure — scenarios_show_verdicts
+- [x] AL-APP-05 status bar scopes model vs run-verdict summaries — status_bar_reports_run_results
+- [x] AL-APP-06 scope groups traces into per-unit labeled plots — scope_groups_by_unit
+- [x] AL-APP-07 scenario row click selects that run in the scope — clicking_scenario_row_selects_scope_run
