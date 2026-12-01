@@ -49,7 +49,7 @@ The generated C++ code SHALL be designed to enable low-jitter execution on embed
 
 The requirements above cover the original Python/C++ generator, which
 coexists with the Rust rewrite until parity (milestone M6; see TODO.md
-for milestone status — M0 through M3 complete). The Rust track's
+for milestone status — M0 through M4 complete). The Rust track's
 requirements are maintained as test-backed traceability lines in
 `design-rust.md`: every `AL-<AREA>-<NN>` requirement names the test that
 demonstrates it, and the CI guard `trace_every_requirement_has_a_test`

@@ -5,9 +5,21 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# M4 seed: tiled editor shell only. Deliberately no aluda-model/aluda-sim
-# deps yet — those crates are in flux; the app grows real panes in M4.
+# M4: the real editor shell. The library target carries all app state and
+# pane UI so the egui_kittest integration tests can drive it; main.rs is a
+# thin native/wasm entry point.
+[lib]
+name = "aluda_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aluda-app"
+path = "src/main.rs"
+
 [dependencies]
+aluda-model = { workspace = true }
+aluda-ir = { workspace = true }
+aluda-sim = { workspace = true }
 eframe = "0.37"
 egui_tiles = "0.18"
 egui_plot = "0.38"
@@ -16,5 +28,10 @@ egui_plot = "0.38"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement"] }
 
-[lints.rust]
-unsafe_code = "forbid"
+# UI tests drive the app through accesskit queries; no wgpu snapshot
+# rendering, so the default (headless) kittest harness is enough.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+egui_kittest = "0.37"
+
+[lints]
+workspace = true

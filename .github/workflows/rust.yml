@@ -43,3 +43,18 @@ jobs:
       - name: Build wasm32 (sim kernel + app)
         working-directory: aluda
         run: cargo build --target wasm32-unknown-unknown -p aluda-sim -p aluda-app
+
+      # Trunk version matches the nix dev shell (trunk 0.21.14); the
+      # action installs a prebuilt binary rather than cargo-installing.
+      - uses: jetli/trunk-action@v0.5.1
+        with:
+          version: "v0.21.14"
+
+      - name: Trunk build (app dist)
+        working-directory: aluda/crates/aluda-app
+        run: trunk build --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aluda-app-dist
+          path: aluda/crates/aluda-app/dist

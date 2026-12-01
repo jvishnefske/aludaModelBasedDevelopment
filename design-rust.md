@@ -41,3 +41,6 @@ APP (editor app), SIL / HIL (acceptance spine), TRC (traceability).
 - [x] AL-SIL-04 TC-3 weak motors fails identically through SIL — sil_tc3_fails_identically
 - [x] AL-SIL-05 TC-4 low gain matches golden through SIL — sil_tc4_matches_golden
 - [x] AL-SIL-06 fuel within RL-019 per-call budget — sil_fuel_within_budget
+- [x] AL-APP-01 app loads the robot model on startup — app_loads_robot_model
+- [x] AL-APP-02 issues pane shows spanned diagnostics — issues_panel_shows_diag
+- [x] AL-APP-03 scenarios pane runs TC-1 with visible metrics — scenarios_run_tc1
