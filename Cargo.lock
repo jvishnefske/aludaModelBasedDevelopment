@@ -246,6 +246,7 @@ name = "aluda-model"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "state-table",
  "toml_edit 0.22.27",
 ]
 
@@ -273,9 +274,11 @@ dependencies = [
 name = "aluda-sim"
 version = "0.1.0"
 dependencies = [
+ "aluda-model",
  "aluda-robot-core",
  "indexmap 2.14.2",
  "libm",
+ "state-table",
  "toml 0.8.23",
 ]
 
@@ -5150,6 +5153,10 @@ dependencies = [
  "psm",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "state-table"
+version = "26.11.21"
 
 [[package]]
 name = "static_assertions"

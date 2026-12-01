@@ -46,3 +46,6 @@ APP (editor app), SIL / HIL (acceptance spine), TRC (traceability).
 - [x] AL-APP-03 scenarios pane runs TC-1 with visible metrics — scenarios_run_tc1
 - [x] AL-HIL-01 TC-1 within §7.5 C5 tolerances on a posix-node — hil_tc1_within_hil_tolerance
 - [x] AL-HIL-02 evidence record carries the HIL-12 required fields — hil_tc1_within_hil_tolerance
+- [x] AL-MOD-05 thermostat model parses clean and lowers to an issue-free state table — thermostat_model_parses_clean
+- [x] AL-MOD-06 state-table check issues mirror as spanned SM diags — sm_check_issue_mirrors_to_diag
+- [x] AL-TRC-02 thermostat dispatch matches the Python reference tables — thermostat_sm_matches_reference_dispatch

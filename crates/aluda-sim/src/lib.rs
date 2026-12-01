@@ -13,6 +13,7 @@
 //! * The library contains no filesystem or clock access.
 
 pub mod robot;
+pub mod sm;
 
 use indexmap::IndexMap;
 

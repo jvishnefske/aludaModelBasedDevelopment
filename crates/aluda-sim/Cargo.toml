@@ -9,8 +9,10 @@ license.workspace = true
 aluda-robot-core = { workspace = true }
 libm = { workspace = true }
 indexmap = { workspace = true, features = ["std"] }
+state-table = { workspace = true }
 
 [dev-dependencies]
+aluda-model = { workspace = true }
 toml = "0.8"
 
 [lints]

@@ -1,65 +1,41 @@
 # Aluda Model-Based Development - Makefile
-# Python project targets for testing, coverage, linting, and cleanup
+# Rust workspace targets (see design-rust.md); cargo runs inside the nix dev shell.
 
-.PHONY: all test coverage lint clean install help rust-test rust-wasm rust-lint
+.PHONY: all test coverage lint wasm clean help
 
 # Default target
-all: lint test rust-lint rust-test
+all: lint test
 
-# Install dependencies
-install:
-	pip install -e .
-	pip install pytest pytest-cov ruff
-
-# Run tests with pytest
+# Run the full Rust test suite (includes the traceability guard).
 test:
-	pytest tests/ -v
+	nix develop -c cargo test --workspace
 
-# Run tests with coverage
+# Coverage lane: no Rust coverage tooling is wired yet, so this runs the
+# test suite. Swap in cargo-llvm-cov here once it is added to the flake.
 coverage:
-	pytest tests/ --cov=src/aluda --cov-report=xml --cov-report=html --cov-report=term-missing
+	nix develop -c cargo test --workspace
 
-# Lint with ruff
+# Clippy with warnings denied.
 lint:
-	ruff check src/ tests/ thermostat_logic.py rk45_solver_logic.py
+	nix develop -c cargo clippy --workspace --all-targets -- -D warnings
 
-# Format code with ruff
-format:
-	ruff format src/ tests/ thermostat_logic.py rk45_solver_logic.py
+# Build the wasm32 targets: sim kernel and the egui app.
+wasm:
+	nix develop -c cargo build --target wasm32-unknown-unknown -p aluda-sim -p aluda-app
 
-# Clean build artifacts and caches
+# Clean build artifacts
 clean:
-	rm -rf __pycache__ .pytest_cache .ruff_cache
-	rm -rf src/**/__pycache__ tests/__pycache__
-	rm -rf .coverage coverage.xml htmlcov/
-	rm -rf *.egg-info build/ dist/
-	rm -rf generated_code/
-	find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-	find . -type f -name "*.pyc" -delete 2>/dev/null || true
+	nix develop -c cargo clean
+	rm -rf crates/aluda-app/dist
 
 # Help target
 help:
 	@echo "Aluda Model-Based Development - Available targets:"
 	@echo ""
-	@echo "  make install   - Install project dependencies"
-	@echo "  make test      - Run pytest test suite"
-	@echo "  make coverage  - Run tests with coverage report"
-	@echo "  make lint      - Run ruff linter"
-	@echo "  make format    - Format code with ruff"
-	@echo "  make clean     - Remove build artifacts and caches"
+	@echo "  make test      - Run cargo test across the workspace"
+	@echo "  make coverage  - Run the test suite (coverage tooling not wired yet)"
+	@echo "  make lint      - Run cargo clippy with warnings denied"
+	@echo "  make wasm      - Build wasm32 targets (aluda-sim, aluda-app)"
+	@echo "  make clean     - Remove build artifacts"
 	@echo "  make all       - Run lint and test (default)"
 	@echo "  make help      - Show this help message"
-
-# --- Rust workspace targets (aluda rewrite; see design-rust.md) ---
-
-# Run the full Rust test suite (includes the traceability guard).
-rust-test:
-	nix develop -c cargo test --workspace
-
-# Build the wasm32 targets: sim kernel and the egui app.
-rust-wasm:
-	nix develop -c cargo build --target wasm32-unknown-unknown -p aluda-sim -p aluda-app
-
-# Clippy with warnings denied.
-rust-lint:
-	nix develop -c cargo clippy --workspace --all-targets -- -D warnings

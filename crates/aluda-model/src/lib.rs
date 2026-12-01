@@ -12,6 +12,8 @@ use core::ops::Range;
 use serde::{Deserialize, Serialize};
 use toml_edit::{ImDocument, Item, TableLike, Value};
 
+pub mod sm;
+
 /// Severity of a [`Diag`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Severity {
@@ -82,6 +84,9 @@ pub struct Component {
     pub inputs: Vec<Port>,
     #[serde(default)]
     pub outputs: Vec<Port>,
+    /// Optional state machine, lowered onto `state_table` (see [`sm`]).
+    #[serde(default)]
+    pub state_machine: Option<sm::StateMachine>,
 }
 
 /// A directed connection between two component ports.
@@ -415,7 +420,7 @@ fn parse_component(
     warn_unknown_keys(
         diags,
         t,
-        &["name", "kind", "params", "inputs", "outputs"],
+        &["name", "kind", "params", "inputs", "outputs", "state_machine"],
         "component",
     );
     let name = req_string(diags, t, "name", span, "component");
@@ -447,12 +452,34 @@ fn parse_component(
             }
         }
     }
+    let mut state_machine = None;
+    if let Some((_, item)) = t.get_key_value("state_machine") {
+        let header = item.span().unwrap_or_else(|| span.clone());
+        match item.as_table_like() {
+            Some(sm_table) => {
+                state_machine = sm::parse_state_machine(
+                    diags,
+                    sm_table,
+                    &header,
+                    name.as_deref(),
+                    &inputs,
+                    &outputs,
+                );
+            }
+            None => diags.push(Diag::error(
+                "type-error",
+                Some(header),
+                "`state_machine` must be a table".to_owned(),
+            )),
+        }
+    }
     Some(Component {
         name: name?,
         kind: kind?,
         params,
         inputs,
         outputs,
+        state_machine,
     })
 }
 

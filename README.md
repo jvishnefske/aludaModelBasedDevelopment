@@ -1,60 +1,74 @@
 # Aluda: Model-Based Development for Robotics and Control Systems
 
-**Define your system in Python. Simulate it. Generate production-ready C++ code.**
+**Define your system in TOML. Simulate it deterministically. Build and deploy wasm payloads through a SIL/HIL spine.**
 
-Aluda is a model-based development (MBD) environment that lets engineers prototype control systems, state machines, and numerical algorithms in Python, then automatically generate optimized, testable C++ code for embedded targets. It features thermostat logic examples and RK45 numerical solver implementations for continuous system simulation.
+Aluda is a model-based development (MBD) environment implemented as a Rust workspace. Engineers describe components, signals, and state machines in a TOML system model, run them through a deterministic simulation kernel, and lower them to reproducible wasm payloads that execute on the middleware runtime — verified lock-step in software-in-the-loop (SIL) and on real nodes in hardware-in-the-loop (HIL).
 
 ## Quick Start
 
 ```bash
-# Install dependencies
-pip install -e .
+# Enter the dev shell (pinned Rust toolchain, wasm32 target, trunk)
+nix develop
 
-# Run tests
-pytest tests/
+# Run the full test suite (includes the requirement-traceability guard)
+make test            # = nix develop -c cargo test --workspace
 
-# Generate C++ from a system model
-python -m aluda generate aluda_system_model.toml --output-dir generated_code
+# Lint with warnings denied
+make lint            # = nix develop -c cargo clippy --workspace --all-targets -- -D warnings
+
+# Run the CLI
+nix develop -c cargo run -p aluda-cli -- --help
+
+# Build the wasm targets (sim kernel + egui app)
+make wasm
 ```
+
+The workspace depends on a sibling checkout of [`middleware`](https://github.com/jvishnefske/middleware) at `../middleware` (path dependencies; compatibility contract in `docs/middleware-pin.md`).
 
 ## Key Features
 
-- **Python-centric Modeling**: Define components using Pydantic models with type-safe interfaces
-- **Python-to-C++ Transpilation**: Embed Python logic blocks that automatically convert to C++
-- **Thermostat State Machine**: Reference implementation demonstrating hysteresis-based HVAC control
-- **RK45 Numerical Solver**: ODE integration for continuous system dynamics simulation
-- **Automated Code Generation**: Complete CMake projects with Google Test unit tests
-- **MISRA-compliant Output**: Generated C++ designed for safety-critical embedded systems
+- **TOML System Models**: Components, ports, connections, and state machines defined declaratively (`models/robot.toml`, `models/thermostat.toml`) with spanned diagnostics on parse
+- **Deterministic Simulation**: Fixed-step kernel with bit-identical reruns, validated against normative spec goldens (`golden/`)
+- **State Machines via `state-table`**: Thermostat reference machine executed through the middleware crate's dispatch semantics (parity record in `docs/python-parity.md`)
+- **Reproducible wasm Payloads**: Model lowering and codegen produce bit-reproducible wasm images for the middleware runtime
+- **SIL/HIL Spine**: Lock-step software-in-the-loop comparison against the reference kernel, and signed deploy/HIL evidence on a posix-node
+- **Requirement Traceability**: Every requirement in `design-rust.md` names a test; a CI guard fails if the test does not exist
 
 ## Architecture
 
 ```
-Python Models (Pydantic) --> Python AST --> C++ AST --> Generated C++ Code
-         |                                                      |
-    Simulation                                              CMake Build
-    & Testing                                              & GTest Suite
+TOML Model --> aluda-model --> aluda-ir --> aluda-sim (reference kernel)
+                                  |
+                             aluda-lower --> wasm payload --> aluda-sil (lock-step)
+                                                                 |
+                                                            aluda-hil (posix-node)
 ```
 
 ## Project Structure
 
 ```
 aluda/
-├── src/aluda/           # Core library
-│   ├── models/          # Pydantic component definitions
-│   ├── parser/          # TOML system model parser
-│   ├── transformer/     # Python-to-C++ AST transpiler
-│   └── codegen/         # C++ code generation templates
-├── tests/               # Pytest test suite
-├── thermostat_logic.py  # Thermostat state machine logic
-├── rk45_solver_logic.py # Numerical ODE solver
-└── aluda_system_model.toml  # Example system definition
+├── crates/
+│   ├── aluda-model/     # TOML system model parser + state machines
+│   ├── aluda-ir/        # Intermediate representation
+│   ├── aluda-sim/       # Deterministic simulation kernel (native + wasm32)
+│   ├── aluda-lower/     # Model lowering to payload programs
+│   ├── aluda-codegen-wasm/  # Reproducible wasm payload generation
+│   ├── aluda-robot-core/    # Shared robot controller core
+│   ├── aluda-sil/       # Lock-step software-in-the-loop harness
+│   ├── aluda-hil/       # Hardware-in-the-loop on posix-node
+│   ├── aluda-app/       # egui editor/scenario app (trunk wasm build)
+│   └── aluda-cli/       # aluda CLI + traceability guard
+├── models/              # System models (robot.toml, thermostat.toml)
+├── golden/              # Golden simulation outputs
+├── docs/                # middleware pin, Python parity record, spec review
+└── design-rust.md       # Requirement -> test traceability
 ```
 
 ## Requirements
 
-- Python 3.9+
-- CMake 3.19+ (for building generated C++)
-- C++17 compatible compiler
+- Nix (flakes enabled) — provides the pinned Rust 1.95.0 toolchain, wasm32 target, and trunk
+- A sibling checkout of `middleware` at `../middleware`
 
 ## License
 
