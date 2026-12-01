@@ -81,3 +81,31 @@ The shared-core payload generator (`aluda_lower::payload_gen` +
   the emitted `payload.wasm` is byte-identical across checkout paths;
   `manifest.json` records the provenance (artifact SHA-256s, `rustc
   -Vv`, baked parameter bit patterns, pinned `libm`).
+
+## What the SIL harness consumes (M3)
+
+The lock-step SIL harness (`aluda-sil`, traceability area `AL-SIL-*`)
+runs the emitted images in-process against the `aluda-sim` plant through
+these `wasm-host` surfaces:
+
+- **`Payload` lifecycle**: `Compiled`/`Payload::instantiate_bound`
+  loads `payload.wasm` with the image's decoded `Binding` and `Limits`;
+  `deliver` pushes `robot/goal` once and then one `robot/pose` per
+  controller sample, collecting the payload's `robot/wheels` publishes
+  (`Pull`); `tick` is driven on the same 10 ms cadence the firmware
+  would use. Every `w_r`/`w_l` sample is bit-compared against the host
+  reference `aluda_robot_core::controller_step` — rung C3.
+- **`FuelStats` semantics**: `fuel_stats()` reports per-run metering —
+  `calls` (payload entries), `max_call` (the most expensive single
+  call), `total`. The budget is **per call**, matching the host's
+  `FUEL_PER_CALL = 1_000_000` (RL-019): SIL fails a run whose
+  `max_call` exceeds `aluda_sil::FUEL_BUDGET` and warns above
+  `FUEL_WARN` (half). `total` is informational.
+- **Shared `Binding` bytes**: the exact `binding.bin` bytes that
+  `instantiate_bound` consumes in SIL are what `mwctl bind` consumes on
+  hardware — one artifact, two loaders — so a SIL pass exercises the
+  same channel→key map and image SHA-256 that deployment will.
+
+Per the build-dependency policy above, `wasm-host` stays SIL-side:
+`aluda-sil` is a dev/test crate and is never linked into
+payload-producing code paths.

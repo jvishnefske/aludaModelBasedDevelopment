@@ -35,3 +35,9 @@ APP (editor app), SIL / HIL (acceptance spine), TRC (traceability).
 - [x] AL-GEN-01 payload bit-equals host controller via wasm-host load — payload_builds_and_loads
 - [x] AL-GEN-02 payload mw.channels section correct — payload_mw_channels_section
 - [x] AL-GEN-03 payload double build is reproducible — payload_build_is_reproducible
+- [x] AL-SIL-01 payload equals reference bit-identically per tick, rung C3 — sil_tc1_payload_equals_reference
+- [x] AL-SIL-02 TC-1 nominal matches golden through SIL — sil_tc1_matches_golden
+- [x] AL-SIL-03 TC-2 goal-behind matches golden through SIL — sil_tc2_matches_golden
+- [x] AL-SIL-04 TC-3 weak motors fails identically through SIL — sil_tc3_fails_identically
+- [x] AL-SIL-05 TC-4 low gain matches golden through SIL — sil_tc4_matches_golden
+- [x] AL-SIL-06 fuel within RL-019 per-call budget — sil_fuel_within_budget

@@ -4,6 +4,25 @@ This document outlines the current Minimum Viable Product (MVP) tasks and future
 
 ---
 
+## 🦀 Rust Rewrite Milestones (Current Focus)
+
+Aluda is being rewritten as a Rust workspace (`crates/aluda-*`) targeting
+WASM payloads on the `../middleware` runtime. Requirement-to-test
+traceability for this track lives in `design-rust.md` (areas `AL-*`,
+enforced by the `trace_every_requirement_has_a_test` CI guard); the
+middleware ABI contract is pinned in `docs/middleware-pin.md`. The
+Python system below coexists until parity (M6).
+
+*   [x] **M0: Spec redlines.** All 19 redlines (RL-001..019) dispositioned; use-case spec at v0.3, our sim method normative, `golden/robot.toml` is the spec's golden copy.
+*   [x] **M1: Model/IR/sim spine.** TOML model → IR → deterministic sim kernel (RK4 1 ms plant, ZOH 10 ms controller, libm-only, FNV-1a digests); rung G round-trips the spec goldens.
+*   [x] **M2: Payload generation.** `aluda-robot-core` no_std shared controller, `aluda_lower::payload_gen` + `aluda-codegen-wasm` emit three reproducible `payload.wasm` images (default/wmax4/kw1) with `binding.bin` + `manifest.json` (`AL-GEN-01..03`). Upstream `Op::Atan2`/`Op::Tanh` landed in parallel (M2b).
+*   [x] **M3: SIL harness.** `aluda-sil` runs the real images lock-step against the `aluda-sim` plant under `wasm-host`: per-tick rung C3 bit-identity vs the host reference, TC-1/2/4 golden equality, TC-3 fails identically, RL-019 fuel budget enforced (`AL-SIL-01..06`).
+*   [ ] **M4: egui editor app MVP** (`aluda-app`).
+*   [ ] **M5: Sign/deploy/HIL** on posix-node (`AL-HIL-*`).
+*   [ ] **M6: Thermostat parity + Python retirement** (legacy `aluda_system_model.toml` fails new `aluda check`).
+
+---
+
 ## 🎯 MVP Tasks (Must Have for Initial Release)
 
 These items are crucial for a functional end-to-end demonstration of Aluda's core promise.
@@ -154,8 +173,7 @@ These are potential features for future releases, prioritized as Aluda matures.
 *   [ ] Mechanisms to run simulations signficantly faster than wall-clock time for rapid regression testing and analysis.
 
 ### Rust Code Generation
-*   [ ] Develop a `PythonToRustTransformer` and Rust code generator module.
-*   [ ] Create Rust-specific Jinja2 templates and Cargo.toml generation.
+*   [x] Superseded by the Rust rewrite (see "Rust Rewrite Milestones" above): the toolchain itself is now Rust and generates WASM payload crates directly (`aluda_lower::payload_gen` + `aluda-codegen-wasm`), rather than transpiling Python to Rust.
 
 ### Web UI (FastAPI)
 *   [x] **API Server Basic Setup:** Implement a basic FastAPI server with a health check endpoint.

@@ -7,6 +7,7 @@ members = [
   "crates/aluda-sim",
   "crates/aluda-lower",
   "crates/aluda-codegen-wasm",
+  "crates/aluda-sil",
   "crates/aluda-app",
   "crates/aluda-cli",
 ]
@@ -24,6 +25,7 @@ aluda-robot-core = { path = "crates/aluda-robot-core" }
 aluda-sim = { path = "crates/aluda-sim" }
 aluda-lower = { path = "crates/aluda-lower" }
 aluda-codegen-wasm = { path = "crates/aluda-codegen-wasm" }
+aluda-sil = { path = "crates/aluda-sil" }
 
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 toml_edit = "0.22"

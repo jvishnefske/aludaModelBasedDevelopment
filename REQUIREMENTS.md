@@ -44,3 +44,16 @@ The entire code generation process, from model definition to buildable C++ proje
 
 ### NFR-003: Low-Jitter Code Generation
 The generated C++ code SHALL be designed to enable low-jitter execution on embedded targets by minimizing dynamic memory allocations, avoiding unbounded loops, and favoring fixed-size data structures in performance-critical paths.
+
+## Rust Rewrite Requirements
+
+The requirements above cover the original Python/C++ generator, which
+coexists with the Rust rewrite until parity (milestone M6; see TODO.md
+for milestone status — M0 through M3 complete). The Rust track's
+requirements are maintained as test-backed traceability lines in
+`design-rust.md`: every `AL-<AREA>-<NN>` requirement names the test that
+demonstrates it, and the CI guard `trace_every_requirement_has_a_test`
+fails if any named test does not exist. The simulation method and golden
+results are normative in the use-case spec v0.3; the middleware ABI
+contract the payloads build against is recorded in
+`docs/middleware-pin.md`.

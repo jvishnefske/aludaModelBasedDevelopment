@@ -180,7 +180,23 @@ pub fn reference_scenarios() -> Vec<Scenario> {
     ]
 }
 
-/// Run one scenario and return its metric report plus the full-rate traces.
+/// Run one scenario with the reference [`GoToGoalController`] and return
+/// its metric report plus the full-rate traces.
+///
+/// Thin wrapper over [`run_scenario_with`]; see there for the engine.
+pub fn run_scenario(s: &Scenario) -> (RunReport, Recorder) {
+    run_scenario_with(s, &mut GoToGoalController)
+}
+
+/// Run one scenario with a caller-supplied controller block and return its
+/// metric report plus the full-rate traces.
+///
+/// This is the scenario engine shared by the pure simulation
+/// ([`run_scenario`], which passes [`GoToGoalController`]) and the SIL
+/// harness (`aluda-sil`, which passes a block that drives the real
+/// `payload.wasm`): one loop, so the two paths stay identical by
+/// construction. `controller` must follow the [`GoToGoalController`]
+/// output contract: `[v, omega, w_r, w_l, saturated]`.
 ///
 /// Engine: the plant integrates with [`Rk4`] at `dt_p = 1 ms`; the
 /// controller runs zero-order-hold every 10 ms at `t_k = k * Ts` for
@@ -193,7 +209,10 @@ pub fn reference_scenarios() -> Vec<Scenario> {
 /// `theta`, `v`, `omega`, `w_r`, `w_l`. `v`/`omega` are the controller's
 /// commanded values after their own limits, held; `w_r`/`w_l` are the
 /// post-clamp wheel commands, held.
-pub fn run_scenario(s: &Scenario) -> (RunReport, Recorder) {
+pub fn run_scenario_with(
+    s: &Scenario,
+    controller: &mut dyn DiscreteBlock,
+) -> (RunReport, Recorder) {
     let base = default_params();
     let mut p = base.clone();
     for (path, value) in &s.overrides {
@@ -203,7 +222,6 @@ pub fn run_scenario(s: &Scenario) -> (RunReport, Recorder) {
     let (xg, yg) = s.goal.unwrap_or(DEFAULT_GOAL);
 
     let plant = DiffDrivePlant;
-    let mut controller = GoToGoalController;
     let rk4 = Rk4;
     let dt = PLANT_DT_S;
     let n_steps = libm::floor(s.t_end_s / dt + 0.5) as usize;

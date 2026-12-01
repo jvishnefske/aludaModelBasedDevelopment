@@ -171,6 +171,7 @@ version = "0.1.0"
 dependencies = [
  "aluda-codegen-wasm",
  "aluda-model",
+ "aluda-sil",
  "aluda-sim",
  "clap",
 ]
@@ -214,6 +215,19 @@ name = "aluda-robot-core"
 version = "0.1.0"
 dependencies = [
  "libm",
+]
+
+[[package]]
+name = "aluda-sil"
+version = "0.1.0"
+dependencies = [
+ "aluda-codegen-wasm",
+ "aluda-lower",
+ "aluda-robot-core",
+ "aluda-sim",
+ "middleware",
+ "toml",
+ "wasm-host",
 ]
 
 [[package]]
