@@ -5,11 +5,19 @@
 //! WASM payload (ABI 10). The ABI contract this crate builds against is
 //! pinned in `docs/middleware-pin.md` — we pin the contract, not a commit.
 //!
-//! Status (M2): blocked. The robot controller model needs `atan2` and
-//! `tanh` blocks, which `wire-core` does not yet expose as ops (RL-009).
-//! Until those land upstream (or `aluda-codegen-wasm` grows the direct
-//! ABI-10 emission fallback), [`lower`] returns an error describing the
-//! blockage.
+//! Status (M2): two routes.
+//!
+//! * [`lower`] — the generic-expression wire-core route — remains blocked
+//!   on upstream `Op::Atan2`/`Op::Tanh` (middleware backlog GAP-12; PR in
+//!   flight), so it returns an error describing the blockage.
+//! * [`payload_gen`] — the shared-core payload generator — is the **plan
+//!   of record for the robot** under the RL-009 fallback clause: it
+//!   generates a detached `no_std` cargo crate that links
+//!   `aluda-robot-core` directly, which `aluda-codegen-wasm` compiles to
+//!   an ABI-10 wasm image. Because payload and reference share the same
+//!   `controller_step`, rung C3 bit-identity holds by construction.
+
+pub mod payload_gen;
 
 // The compilation backend; kept as a dependency so that this crate fails
 // to build loudly if ../middleware/tools/wire-core drifts out from under us.

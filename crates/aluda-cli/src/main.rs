@@ -2,8 +2,8 @@
 //!
 //! Subcommands: `check` (parse a model and report diagnostics), `sim`
 //! (run one robot reference scenario), `batch` (run all reference
-//! scenarios with a determinism self-check), `build` (payload build —
-//! honest stub until aluda-lower lands, M2).
+//! scenarios with a determinism self-check), `build` (generate and build
+//! the three reference wasm payload images with `aluda-codegen-wasm`).
 
 use std::process::ExitCode;
 
@@ -31,10 +31,11 @@ enum Cmd {
     },
     /// Run every reference scenario and print a metric table.
     Batch,
-    /// Build a signed wasm payload from the model.
+    /// Build the three reference wasm payload images (default, wmax4,
+    /// kw1), each with payload.wasm, binding.bin and manifest.json.
     Build {
-        /// Output payload path.
-        #[arg(short, long, default_value = "payload.wasm")]
+        /// Output directory (one subdirectory per parameter set).
+        #[arg(short, long, default_value = "target/aluda-payloads")]
         output: std::path::PathBuf,
     },
 }
@@ -178,7 +179,22 @@ fn cmd_batch() -> ExitCode {
 }
 
 fn cmd_build(output: &std::path::Path) -> ExitCode {
-    let _ = output;
-    eprintln!("payload build arrives with aluda-lower (M2); see docs/middleware-pin.md");
-    ExitCode::from(2)
+    match aluda_codegen_wasm::build_all(output) {
+        Ok(sets) => {
+            for set in &sets {
+                println!(
+                    "{:<8} sha256={} size={} bytes -> {}",
+                    set.name,
+                    set.wasm_sha256,
+                    set.wasm_size,
+                    set.wasm.display()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }

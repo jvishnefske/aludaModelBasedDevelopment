@@ -19,16 +19,19 @@ APP (editor app), SIL / HIL (acceptance spine), TRC (traceability).
 
 ## Requirements
 
-- [ ] AL-MOD-01 robot model parses clean — robot_model_parses_clean
-- [ ] AL-MOD-02 unknown keys produce spanned warnings — unknown_key_yields_spanned_warning
-- [ ] AL-MOD-03 dangling connections rejected — dangling_connection_is_error
-- [ ] AL-IR-01 signal names preserved through lowering — recorder_name_table_preserves_source_signal_names
-- [ ] AL-SIM-01 TC-1 nominal matches golden — tc1_matches_golden
-- [ ] AL-SIM-02 TC-2 goal-behind matches golden — tc2_matches_golden
-- [ ] AL-SIM-03 two runs bit-identical — determinism_two_runs_bitexact
-- [ ] AL-SIM-04 TC-3 weak motors fails per §4.3 v0.3 verdict — tc3_wmax4_fails_to_converge
-- [ ] AL-SIM-05 TC-4 low gain matches golden — tc4_matches_golden
-- [ ] AL-SIM-06 overrides are transient per run — override_does_not_persist_across_runs
+- [x] AL-MOD-01 robot model parses clean — robot_model_parses_clean
+- [x] AL-MOD-02 unknown keys produce spanned warnings — unknown_key_yields_spanned_warning
+- [x] AL-MOD-03 dangling connections rejected — dangling_connection_is_error
+- [x] AL-IR-01 signal names preserved through lowering — recorder_name_table_preserves_source_signal_names
+- [x] AL-SIM-01 TC-1 nominal matches golden — tc1_matches_golden
+- [x] AL-SIM-02 TC-2 goal-behind matches golden — tc2_matches_golden
+- [x] AL-SIM-03 two runs bit-identical — determinism_two_runs_bitexact
+- [x] AL-SIM-04 TC-3 weak motors fails per §4.3 v0.3 verdict — tc3_wmax4_fails_to_converge
+- [x] AL-SIM-05 TC-4 low gain matches golden — tc4_matches_golden
+- [x] AL-SIM-06 overrides are transient per run — override_does_not_persist_across_runs
 - [x] AL-TRC-01 every requirement has a named test — trace_every_requirement_has_a_test
 - [x] AL-SIM-07 rung G against normative spec goldens — rung_g_matches_spec_goldens
 - [x] AL-MOD-04 identifier contract warning — uppercase_signal_name_warns
+- [x] AL-GEN-01 payload bit-equals host controller via wasm-host load — payload_builds_and_loads
+- [x] AL-GEN-02 payload mw.channels section correct — payload_mw_channels_section
+- [x] AL-GEN-03 payload double build is reproducible — payload_build_is_reproducible

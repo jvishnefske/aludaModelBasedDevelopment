@@ -10,6 +10,7 @@ name = "aluda"
 path = "src/main.rs"
 
 [dependencies]
+aluda-codegen-wasm = { workspace = true }
 aluda-model = { workspace = true }
 aluda-sim = { workspace = true }
 clap = { version = "4", features = ["derive"] }

@@ -55,3 +55,29 @@ contract was written down — not a pin.
 ## Spec alignment
 
 Use-case spec v0.3 §7.1 ("What the target is, and the contract it is pinned to", RL-007) now states this same contract normatively — ABI 10 (append-only), `mw.channels` v1 (16 channels, names 1–24 of `a-z0-9_`), 512-byte messages, 1M fuel per call, 10 ms minimum tick — plus the upgrade policy and the clarification that TGT-10's "ABI 5" refers to the `serve` import's introduction revision, not a separate protocol.
+
+## What the payload pipeline consumes (M2a)
+
+The shared-core payload generator (`aluda_lower::payload_gen` +
+`aluda-codegen-wasm`) builds against these middleware surfaces:
+
+- **mw-payload SDK ABI**: generated crates depend on the payload SDK at
+  `../middleware/payloads/sdk` and export the ABI-10 entry points; the
+  runtime's name-and-signature import check is what makes the append-only
+  guarantee usable.
+- **`mw.channels` v1**: each image declares three channels — `pose` (in,
+  24 bytes), `goal` (in, 16 bytes), `wheels` (out, 16 bytes), all
+  `DataKind::Bytes` — bound at load time to the keys `robot/pose`,
+  `robot/goal`, `robot/wheels`.
+- **`Binding` bytes**: `aluda-codegen-wasm` encodes a
+  `middleware::loader::binding::Binding` (channel → key map plus the
+  image's SHA-256) as `binding.bin`; the same bytes drive the in-process
+  `wasm_host::Payload::instantiate_bound` in SIL tests and `mwctl bind`
+  on hardware.
+- **Reproducibility wrapper**: builds reuse the upstream
+  `../middleware/payloads` release recipe (opt-level `z`, lto, abort,
+  strip, fixed memory layout, `--remap-path-prefix`) with the vendored
+  multi-root `scripts/rustc-stable-metadata.sh` as `RUSTC_WRAPPER`, so
+  the emitted `payload.wasm` is byte-identical across checkout paths;
+  `manifest.json` records the provenance (artifact SHA-256s, `rustc
+  -Vv`, baked parameter bit patterns, pinned `libm`).

@@ -54,6 +54,7 @@
 //! * `min_distance_m` — smallest distance to the goal over all plant states.
 
 use crate::{DiscreteBlock, Dynamics, Params, Recorder, Rk4, RunReport, Scenario};
+use aluda_robot_core::{CtrlParams, controller_step};
 use core::f64::consts::PI;
 
 /// Wheel radius `r` in metres (default; param path `plant.r`).
@@ -108,36 +109,28 @@ pub struct GoToGoalController;
 
 impl DiscreteBlock for GoToGoalController {
     fn step(&mut self, _t: f64, inputs: &[f64], outputs: &mut [f64], p: &Params) {
-        let r = p.get("plant.r").unwrap_or(WHEEL_RADIUS_M);
-        let track = p.get("plant.track").unwrap_or(TRACK_M);
-        let kv = p.get("controller.kv").unwrap_or(0.8);
-        let kw = p.get("controller.kw").unwrap_or(3.0);
-        let vmax = p.get("controller.vmax").unwrap_or(0.5);
-        let wmax = p.get("controller.wmax").unwrap_or(12.0);
-        let rho_gate = p.get("controller.rho_gate").unwrap_or(0.05);
+        // Thin adapter over the shared `no_std` controller core: resolve the
+        // parameter paths (same defaults as before), then evaluate the
+        // normative §2.3 arithmetic in `aluda-robot-core` verbatim.
+        let cp = CtrlParams {
+            r: p.get("plant.r").unwrap_or(WHEEL_RADIUS_M),
+            track: p.get("plant.track").unwrap_or(TRACK_M),
+            kv: p.get("controller.kv").unwrap_or(0.8),
+            kw: p.get("controller.kw").unwrap_or(3.0),
+            vmax: p.get("controller.vmax").unwrap_or(0.5),
+            wmax: p.get("controller.wmax").unwrap_or(12.0),
+            rho_gate: p.get("controller.rho_gate").unwrap_or(0.05),
+        };
 
-        let (x, y, theta) = (inputs[0], inputs[1], inputs[2]);
-        let (xg, yg) = (inputs[3], inputs[4]);
-        let dx = xg - x;
-        let dy = yg - y;
-        let rho = libm::sqrt(dx * dx + dy * dy);
-        let beta = libm::atan2(dy, dx);
-        let delta = beta - theta;
-        // Normative formulation (RL-015): alpha = atan2(sin(delta), cos(delta)).
-        let alpha = libm::atan2(libm::sin(delta), libm::cos(delta));
-        let v = (kv * rho).clamp(0.0, vmax);
-        let omega = kw * libm::tanh(rho / rho_gate) * alpha;
+        let pose = [inputs[0], inputs[1], inputs[2]];
+        let goal = [inputs[3], inputs[4]];
+        let out = controller_step(pose, goal, &cp);
 
-        let w_r_raw = (v + omega * track / 2.0) / r;
-        let w_l_raw = (v - omega * track / 2.0) / r;
-        let saturated = libm::fabs(w_r_raw) >= wmax || libm::fabs(w_l_raw) >= wmax;
-
-        outputs[0] = v;
-        outputs[1] = omega;
-        // Clamp each wheel independently to [-wmax, wmax] (§2.3).
-        outputs[2] = w_r_raw.clamp(-wmax, wmax);
-        outputs[3] = w_l_raw.clamp(-wmax, wmax);
-        outputs[4] = if saturated { 1.0 } else { 0.0 };
+        outputs[0] = out.v;
+        outputs[1] = out.omega;
+        outputs[2] = out.w_r;
+        outputs[3] = out.w_l;
+        outputs[4] = if out.saturated { 1.0 } else { 0.0 };
     }
 }
 
