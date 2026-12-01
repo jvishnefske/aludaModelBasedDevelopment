@@ -7,9 +7,13 @@
 //!
 //! Status (M2): two routes.
 //!
-//! * [`lower`] — the generic-expression wire-core route — remains blocked
-//!   on upstream `Op::Atan2`/`Op::Tanh` (middleware backlog GAP-12; PR in
-//!   flight), so it returns an error describing the blockage.
+//! * [`lower`] — the generic-expression wire-core route. The missing ops
+//!   (`Op::Atan2`/`Op::Tanh`, middleware backlog GAP-12) landed on
+//!   middleware `main` (PR jvishnefske/middleware#44, merge `b37359e`),
+//!   so the route is unblocked upstream; wiring the expression lowering
+//!   is future work, and until then [`lower`] returns an error saying so.
+//!   Note the local `../middleware` checkout must include that merge for
+//!   the ops to be visible here.
 //! * [`payload_gen`] — the shared-core payload generator — is the **plan
 //!   of record for the robot** under the RL-009 fallback clause: it
 //!   generates a detached `no_std` cargo crate that links
@@ -27,10 +31,15 @@ use wire_core as _;
 ///
 /// # Errors
 ///
-/// Currently always returns `Err`: lowering is blocked on wire-core
-/// `Op::Atan2` / `Op::Tanh` (RL-009).
+/// Currently always returns `Err`: the wire-core ops this route needs
+/// (`Op::Atan2`/`Op::Tanh`) have landed upstream, but the expression
+/// lowering itself is not implemented yet — the robot ships via
+/// [`payload_gen`] (RL-009 fallback clause, plan of record).
 pub fn lower(_ir: &aluda_ir::Ir) -> Result<Vec<u8>, Vec<String>> {
     Err(vec![
-        "blocked on wire-core Op::Atan2/Op::Tanh (RL-009); see docs/middleware-pin.md".into(),
+        "generic wire-core lowering not implemented yet (ops landed upstream in \
+         jvishnefske/middleware#44); the robot ships via payload_gen — see \
+         docs/middleware-pin.md"
+            .into(),
     ])
 }

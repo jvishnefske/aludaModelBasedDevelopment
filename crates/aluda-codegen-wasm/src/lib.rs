@@ -1,9 +1,10 @@
 //! Build driver for aluda wasm payloads (M2a, shared-core route — the
 //! plan of record for the robot per the RL-009 fallback clause).
 //!
-//! The generic-expression lowering route (`aluda-lower` → wire-core)
-//! stays blocked on upstream `Op::Atan2`/`Op::Tanh` (middleware GAP-12;
-//! PR in flight). The robot ships via `aluda_lower::payload_gen`, which
+//! The generic-expression lowering route (`aluda-lower` → wire-core) is
+//! unblocked upstream — `Op::Atan2`/`Op::Tanh` (middleware GAP-12)
+//! merged via jvishnefske/middleware#44 — but is not implemented yet.
+//! The robot ships via `aluda_lower::payload_gen`, which
 //! emits a detached `no_std` crate linking `aluda-robot-core` — the same
 //! controller the simulator executes, so rung C3 bit-identity holds by
 //! construction — and this crate, which turns that source into
