@@ -11,8 +11,10 @@ Document map: **requirements** live in `REQUIREMENTS.md`;
 backlog** in `TODO.md`; the **middleware ABI contract** in
 `docs/middleware-pin.md`; the **retired Python stack's normative
 capture** in `docs/python-parity.md`; **external review dispositions**
-in `docs/pdr-dispositions.md`. This file describes how the system is
-built and why.
+in `docs/pdr-dispositions.md`; the **agent workflows** that encode this
+repo's build and verification conventions in `.claude/workflows/`
+(`aluda-feature` for an increment, `aluda-gate` for the pre-push sweep).
+This file describes how the system is built and why.
 
 ## System overview
 

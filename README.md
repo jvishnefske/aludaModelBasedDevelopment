@@ -63,8 +63,22 @@ aluda/
 ├── models/              # System models (robot.toml, thermostat.toml)
 ├── golden/              # Golden simulation outputs
 ├── docs/                # middleware pin, Python parity record, spec review
+├── .claude/workflows/   # Agent workflows (see below)
 └── design-rust.md       # Requirement -> test traceability
 ```
+
+## Agent workflows
+
+`.claude/workflows/` holds the repo's multi-agent workflows, invoked by name
+from Claude Code (`Workflow({name: "..."})`). They encode the conventions a
+fresh agent would otherwise have to rediscover — `nix develop -c` for every
+cargo invocation, never running `cargo fmt`, never editing a golden to make a
+test pass, and the sequencing the shared `target/` dir forces.
+
+| Workflow | Use |
+| --- | --- |
+| `aluda-feature` | One increment end to end: scout verified anchors → implement → adversarially verify (mutation-testing the new tests) → sync `design-rust.md` traceability. Pass `args` = a description of the increment and its exit gate. Never commits. |
+| `aluda-gate` | Read-only pre-push sweep: tests, clippy, wasm32, trunk, CLI smoke and the HIL rig in the one order they can safely run, plus a concurrent docs/traceability/hygiene audit, reported as a pass/fail table. |
 
 ## Requirements
 

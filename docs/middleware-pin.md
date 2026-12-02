@@ -52,6 +52,16 @@ above) requires:
 This hash is informational — a record of what was on disk when this
 contract was written down — not a pin.
 
+A local `../middleware` checkout may sit on a feature branch rather than
+`main` (it did when this was written: `fleet/phase1`). The ABI contract
+above is stable across that, but *newly landed* upstream features can be
+absent locally while CI, which checks out the default branch, has them —
+`wire-core`'s `Op::Atan2`/`Op::Tanh` (merged as `b37359e`) is the current
+example, and it is what gates the generic expression-lowering route in
+`aluda-lower`. `.claude/workflows/aluda-gate.js` checks for exactly this
+drift; when a path-dep feature seems missing, check the sibling
+checkout's branch before suspecting the code.
+
 ## Spec alignment
 
 Use-case spec v0.3 §7.1 ("What the target is, and the contract it is pinned to", RL-007) now states this same contract normatively — ABI 10 (append-only), `mw.channels` v1 (16 channels, names 1–24 of `a-z0-9_`), 512-byte messages, 1M fuel per call, 10 ms minimum tick — plus the upgrade policy and the clarification that TGT-10's "ABI 5" refers to the `serve` import's introduction revision, not a separate protocol.
