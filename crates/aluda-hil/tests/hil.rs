@@ -2,8 +2,8 @@
 //!
 //! The run takes about 15 s of wall clock (1500 ticks at Ts = 10 ms) plus
 //! rig bring-up. On a first run the test also builds the middleware
-//! binaries (`nix develop -c cargo build -p mw-posix-node -p mwctl` in
-//! `../middleware` — several minutes cold) and the three payload images
+//! binaries (`cargo build -p mw-posix-node -p mwctl` in `../middleware` —
+//! several minutes cold) and the three payload images
 //! (`aluda-codegen-wasm`, unless `ALUDA_SIL_WASM` points at a build).
 //!
 //! Each rig makes its own scratch run directory with its own PTY pair,

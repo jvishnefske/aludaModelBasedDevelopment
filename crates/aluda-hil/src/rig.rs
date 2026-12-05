@@ -131,10 +131,17 @@ impl MiddlewareTools {
         })
     }
 
-    /// Builds the missing binaries with the middleware repository's own
-    /// dev environment: `nix develop -c cargo build -p mw-posix-node -p
-    /// mwctl` from the repo root. The first build compiles the whole
-    /// middleware tree (several minutes); later calls are no-ops.
+    /// Builds the missing binaries with `cargo build -p mw-posix-node -p
+    /// mwctl` from the middleware repo root. The first build compiles the
+    /// whole middleware tree (several minutes); later calls are no-ops.
+    ///
+    /// Cargo is taken from `$CARGO` (cargo sets it for the processes it
+    /// spawns, so the test runner's own cargo is reused) and falls back to
+    /// `cargo` on `PATH`. It is deliberately *not* `nix develop -c cargo`:
+    /// the dev shell is how cargo gets onto `PATH` here in the first place,
+    /// so by the time a test runs it is already there, and CI runners have
+    /// no `nix` at all. Middleware's own CI builds these two binaries with
+    /// plain cargo on `ubuntu-latest`, so no dev shell is needed for them.
     ///
     /// # Errors
     ///
@@ -143,20 +150,12 @@ impl MiddlewareTools {
         if self.node.is_file() && self.mwctl.is_file() {
             return Ok(());
         }
-        let out = Command::new("nix")
-            .args([
-                "develop",
-                "-c",
-                "cargo",
-                "build",
-                "-p",
-                "mw-posix-node",
-                "-p",
-                "mwctl",
-            ])
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let out = Command::new(&cargo)
+            .args(["build", "-p", "mw-posix-node", "-p", "mwctl"])
             .current_dir(&self.repo)
             .output()
-            .map_err(|e| HilError::Build(format!("nix develop: {e}")))?;
+            .map_err(|e| HilError::Build(format!("{}: {e}", Path::new(&cargo).display())))?;
         if !out.status.success() {
             return Err(HilError::Build(format!(
                 "middleware build failed ({}):\n{}",
