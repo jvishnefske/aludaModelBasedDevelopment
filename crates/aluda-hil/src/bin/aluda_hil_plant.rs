@@ -84,7 +84,8 @@ fn main() -> ExitCode {
             r.name,
             fmt_opt(r.golden),
             fmt_opt(r.measured),
-            r.delta.map_or_else(|| "-".to_string(), |d| format!("{d:+.6}")),
+            r.delta
+                .map_or_else(|| "-".to_string(), |d| format!("{d:+.6}")),
             r.tolerance
                 .map_or_else(|| "info".to_string(), |t| format!("{t}")),
             if r.pass { "pass" } else { "FAIL" },

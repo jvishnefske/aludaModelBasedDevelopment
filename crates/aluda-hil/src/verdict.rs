@@ -77,7 +77,12 @@ pub fn load_golden(path: &Path, name: &str) -> Result<Golden, HilError> {
         table
             .get(field)
             .and_then(toml::Value::as_float)
-            .or_else(|| table.get(field).and_then(toml::Value::as_integer).map(|i| i as f64))
+            .or_else(|| {
+                table
+                    .get(field)
+                    .and_then(toml::Value::as_integer)
+                    .map(|i| i as f64)
+            })
             .ok_or_else(|| HilError::Golden(format!("[{name}] has no float {field}")))
     };
     let n_lim = table

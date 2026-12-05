@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use aluda_model::{parse, parse_with_diags, Severity};
+use aluda_model::{Severity, parse, parse_with_diags};
 
 const ROBOT: &str = include_str!("../../../models/robot.toml");
 
@@ -23,11 +23,11 @@ fn robot_model_parses_clean() {
     assert_eq!(m.scenarios[0].goal, None);
     assert_eq!(m.scenarios[1].goal, Some((-1.5, -1.0)));
     // All ports log by default.
-    assert!(m.components.iter().all(|c| c
-        .inputs
-        .iter()
-        .chain(c.outputs.iter())
-        .all(|p| p.log)));
+    assert!(
+        m.components
+            .iter()
+            .all(|c| c.inputs.iter().chain(c.outputs.iter()).all(|p| p.log))
+    );
     assert!(parse(ROBOT).is_ok());
 }
 
@@ -182,7 +182,10 @@ to = "ctl.i1"
 signal = "Speed"
 "#;
     let (model, diags) = parse_with_diags(src);
-    assert!(model.is_some(), "identifier warnings alone must not fail the parse");
+    assert!(
+        model.is_some(),
+        "identifier warnings alone must not fail the parse"
+    );
     let warns: Vec<_> = diags
         .iter()
         .filter(|d| d.code == "identifier-charset")
@@ -231,13 +234,19 @@ outputs = [
     assert_eq!(m.params[0].unit.as_deref(), Some("m/s^2"));
     let c = &m.components[0];
     assert_eq!(c.params[0].unit.as_deref(), Some("m"));
-    assert_eq!(c.params[1].unit, None, "plain entries stay valid, unit = None");
+    assert_eq!(
+        c.params[1].unit, None,
+        "plain entries stay valid, unit = None"
+    );
     assert_eq!(c.outputs[0].unit.as_deref(), Some("m"));
     assert_eq!(c.outputs[1].unit, None);
 
     // The annotated robot model carries its units as data now.
     let (model, diags) = parse_with_diags(ROBOT);
-    assert!(diags.is_empty(), "robot model must stay diag-free: {diags:#?}");
+    assert!(
+        diags.is_empty(),
+        "robot model must stay diag-free: {diags:#?}"
+    );
     let m = model.expect("robot model must parse");
     let plant = &m.components[0];
     assert_eq!(plant.params[0].name, "r");
@@ -306,7 +315,10 @@ kw = 3.0
     // Non-numeric compact values are spanned type errors.
     let bad = "schema_version = 1\nname = \"m\"\nparams = { kv = \"fast\" }\n";
     let diags = parse(bad).expect_err("string param value must fail");
-    let e = diags.iter().find(|d| d.code == "type-error").expect("type-error");
+    let e = diags
+        .iter()
+        .find(|d| d.code == "type-error")
+        .expect("type-error");
     assert!(e.span.is_some());
     assert!(e.msg.contains("kv"), "msg names the param: {}", e.msg);
 }
@@ -368,13 +380,20 @@ to = "b.theta"
         .find(|d| d.code == "unit-mismatch")
         .expect("expected a unit-mismatch diag");
     assert_eq!(w.severity, Severity::Warning);
-    let span = w.span.clone().expect("unit-mismatch carries the connection span");
+    let span = w
+        .span
+        .clone()
+        .expect("unit-mismatch carries the connection span");
     assert!(
         src[span].contains("a.theta"),
         "span should cover the connection"
     );
     for needle in ["rad", "deg", "a.theta", "b.theta"] {
-        assert!(w.msg.contains(needle), "msg must name `{needle}`: {}", w.msg);
+        assert!(
+            w.msg.contains(needle),
+            "msg must name `{needle}`: {}",
+            w.msg
+        );
     }
     assert!(parse(src).is_ok(), "warnings alone must not fail parse()");
 }

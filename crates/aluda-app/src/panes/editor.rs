@@ -48,8 +48,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
     // before the TextEdit is built so this frame renders the selection.
     if let Some(byte) = state.jump_to.take() {
         let (start, end) = line_char_span(&state.source, byte);
-        let mut st =
-            egui::text_edit::TextEditState::load(ui.ctx(), editor_id).unwrap_or_default();
+        let mut st = egui::text_edit::TextEditState::load(ui.ctx(), editor_id).unwrap_or_default();
         st.cursor.set_char_range(Some(CCursorRange::two(
             CCursor::new(start),
             CCursor::new(end),

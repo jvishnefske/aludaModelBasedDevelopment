@@ -195,8 +195,7 @@ fn pinned_libm(aluda: &Path) -> Result<String, BuildError> {
 fn cargo_build(crate_dir: &Path, aluda: &Path, mw: &Path) -> Result<(), BuildError> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let home = std::env::var("HOME").unwrap_or_default();
-    let cargo_home =
-        std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
+    let cargo_home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
 
     // The payloads link recipe (fixed 64 KiB memory, 16 KiB shadow stack)
     // plus path remapping for every root that can appear in the build.
@@ -354,8 +353,8 @@ pub fn build_set(set: &ParamSet, out_root: &Path) -> Result<BuiltSet, BuildError
     // Absolute paths throughout: the nested cargo runs with the generated
     // crate as its working directory, where a relative `out_root` (and the
     // CARGO_TARGET_DIR derived from it) would resolve wrongly.
-    let out_root = std::path::absolute(out_root)
-        .map_err(|e| BuildError::Io(out_root.to_path_buf(), e))?;
+    let out_root =
+        std::path::absolute(out_root).map_err(|e| BuildError::Io(out_root.to_path_buf(), e))?;
     let set_dir = out_root.join(set.name);
     let crate_dir = set_dir.join("crate");
     payload_gen::generate(

@@ -81,8 +81,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
                         match &diag.span {
                             Some(span) => {
                                 let (line, col) = line_col(&state.source, span.start);
-                                let text =
-                                    format!("{}..{} ({line}:{col})", span.start, span.end);
+                                let text = format!("{}..{} ({line}:{col})", span.start, span.end);
                                 if ui.link(text).clicked() {
                                     jump = Some(span.start);
                                 }

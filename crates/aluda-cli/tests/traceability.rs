@@ -96,7 +96,9 @@ fn trace_every_requirement_has_a_test() {
     let missing: Vec<String> = requirements
         .iter()
         .filter(|(_, test)| !defines_fn(&haystack, test))
-        .map(|(id, test)| format!("  {id} — fn {test} not found under crates/*/src or crates/*/tests"))
+        .map(|(id, test)| {
+            format!("  {id} — fn {test} not found under crates/*/src or crates/*/tests")
+        })
         .collect();
     assert!(
         missing.is_empty(),

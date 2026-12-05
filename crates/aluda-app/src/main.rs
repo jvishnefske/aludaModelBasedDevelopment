@@ -11,9 +11,7 @@ fn main() -> eframe::Result {
         Some(path) => match std::fs::read_to_string(&path) {
             Ok(source) => AludaApp::with_source(source),
             Err(e) => {
-                eprintln!(
-                    "aluda: cannot read `{path}`: {e}; opening the built-in robot model"
-                );
+                eprintln!("aluda: cannot read `{path}`: {e}; opening the built-in robot model");
                 AludaApp::default()
             }
         },

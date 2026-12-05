@@ -378,9 +378,10 @@ impl DiscreteBlock for SilBlock<'_> {
             Ok(wheels) => {
                 // Rung C3, per tick from tick 0: the payload's wheel
                 // command bit patterns must equal the host reference's.
-                for (wheel, got, want) in
-                    [("w_r", wheels[0], outputs[2]), ("w_l", wheels[1], outputs[3])]
-                {
+                for (wheel, got, want) in [
+                    ("w_r", wheels[0], outputs[2]),
+                    ("w_l", wheels[1], outputs[3]),
+                ] {
                     if got.to_bits() != want.to_bits() {
                         self.error = Some(SilError::Divergence {
                             k,
@@ -525,7 +526,6 @@ pub fn ensure_images(out_default: &Path) -> Result<PathBuf, SilError> {
     aluda_codegen_wasm::build_all(out_default).map_err(SilError::Build)?;
     Ok(out_default.to_path_buf())
 }
-
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

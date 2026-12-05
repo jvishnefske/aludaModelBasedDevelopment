@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use aluda_sim::sweep::{
-    expand_grid, run_sweep, summarize, GridAxis, Lcg, McAxis, SweepCell, SweepConfig,
+    GridAxis, Lcg, McAxis, SweepCell, SweepConfig, expand_grid, run_sweep, summarize,
 };
 use aluda_sim::{RunReport, Scenario};
 
@@ -142,8 +142,12 @@ fn monte_carlo_is_seed_reproducible() {
     let c = run_sweep("kv_monte_carlo", &base(8.0), &mc_config(43));
     assert_eq!(c.len(), a.len());
     assert_ne!(
-        a.iter().map(|cell| cell.overrides.clone()).collect::<Vec<_>>(),
-        c.iter().map(|cell| cell.overrides.clone()).collect::<Vec<_>>(),
+        a.iter()
+            .map(|cell| cell.overrides.clone())
+            .collect::<Vec<_>>(),
+        c.iter()
+            .map(|cell| cell.overrides.clone())
+            .collect::<Vec<_>>(),
         "a different seed must draw different overrides"
     );
     assert!(
@@ -211,7 +215,10 @@ fn sweep_summary_picks_true_worst_case() {
     assert_eq!(s.final_error_m.max, 0.900);
     assert!((s.final_error_m.mean - (0.010 + 0.900 + 0.300 + 0.005) / 4.0).abs() < 1e-15);
     // t_2cm present but final error >= 2 cm is NOT converged.
-    assert_eq!(summarize(&[cell(0, 0.05, Some(1.0))]).unwrap().n_converged, 0);
+    assert_eq!(
+        summarize(&[cell(0, 0.05, Some(1.0))]).unwrap().n_converged,
+        0
+    );
     assert!(summarize(&[]).is_none());
 }
 
