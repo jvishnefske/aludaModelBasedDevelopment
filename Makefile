@@ -1,19 +1,41 @@
 # Aluda Model-Based Development - Makefile
 # Rust workspace targets (see design-rust.md); cargo runs inside the nix dev shell.
 
-.PHONY: all test coverage lint wasm clean help
+.PHONY: all test coverage fmt fmt-check lint wasm clean help
 
-# Default target
-all: lint test
+# The ten workspace members, named one by one. `cargo fmt --all` follows
+# the ../middleware path dependencies and would rewrite that sibling
+# checkout, so formatting is always scoped with -p.
+MEMBERS := -p aluda-model -p aluda-ir -p aluda-robot-core -p aluda-sim \
+           -p aluda-lower -p aluda-codegen-wasm -p aluda-sil -p aluda-hil \
+           -p aluda-app -p aluda-cli
+
+# Line-coverage floor, kept in step with the CI Coverage job. A ratchet:
+# raise it as coverage improves, never lower it to get green.
+COVERAGE_FLOOR := 0
+
+# Everything CI gates, in the order it can safely run (one target dir).
+all: fmt-check lint test
 
 # Run the full Rust test suite (includes the traceability guard).
 test:
 	nix develop -c cargo test --workspace
 
-# Coverage lane: no Rust coverage tooling is wired yet, so this runs the
-# test suite. Swap in cargo-llvm-cov here once it is added to the flake.
+# Line coverage, gated on the same floor as CI. ../middleware is a path
+# dependency with its own coverage gate in its own CI, so its tree is not
+# part of this number.
 coverage:
-	nix develop -c cargo test --workspace
+	nix develop -c cargo llvm-cov --workspace --no-report
+	nix develop -c cargo llvm-cov report --summary-only \
+		--ignore-filename-regex '/middleware/' --fail-under-lines $(COVERAGE_FLOOR)
+
+# Format the members in place.
+fmt:
+	nix develop -c cargo fmt $(MEMBERS)
+
+# The CI Format gate.
+fmt-check:
+	nix develop -c cargo fmt --check $(MEMBERS)
 
 # Clippy with warnings denied.
 lint:
@@ -33,9 +55,11 @@ help:
 	@echo "Aluda Model-Based Development - Available targets:"
 	@echo ""
 	@echo "  make test      - Run cargo test across the workspace"
-	@echo "  make coverage  - Run the test suite (coverage tooling not wired yet)"
+	@echo "  make coverage  - Line coverage, gated on the floor CI uses"
+	@echo "  make fmt       - Format the workspace members"
+	@echo "  make fmt-check - The CI Format gate"
 	@echo "  make lint      - Run cargo clippy with warnings denied"
 	@echo "  make wasm      - Build wasm32 targets (aluda-sim, aluda-app)"
 	@echo "  make clean     - Remove build artifacts"
-	@echo "  make all       - Run lint and test (default)"
+	@echo "  make all       - Run fmt-check, lint and test (default)"
 	@echo "  make help      - Show this help message"

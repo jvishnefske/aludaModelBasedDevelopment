@@ -72,8 +72,14 @@ aluda/
 `.claude/workflows/` holds the repo's multi-agent workflows, invoked by name
 from Claude Code (`Workflow({name: "..."})`). They encode the conventions a
 fresh agent would otherwise have to rediscover — `nix develop -c` for every
-cargo invocation, never running `cargo fmt`, never editing a golden to make a
-test pass, and the sequencing the shared `target/` dir forces.
+cargo invocation, never editing a golden to make a test pass, and the
+sequencing the shared `target/` dir forces.
+
+Note that `cargo fmt` is now a merge gate (the `Format` job), so the tree is
+kept rustfmt-clean; the workflow files still carry the older "never run cargo
+fmt" rule and need updating. Always scope it to the ten members with `-p`
+(`make fmt`): `cargo fmt --all` follows the `../middleware` path dependencies
+and rewrites that sibling checkout.
 
 | Workflow | Use |
 | --- | --- |
