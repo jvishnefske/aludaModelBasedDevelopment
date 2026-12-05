@@ -137,7 +137,7 @@ jobs:
 
       - name: Line coverage floor
         working-directory: aluda
-        run: cargo llvm-cov report --ignore-filename-regex '/middleware/' --fail-under-lines 0
+        run: cargo llvm-cov report --ignore-filename-regex '/middleware/' --fail-under-lines 78
 
       - name: Cobertura report
         working-directory: aluda

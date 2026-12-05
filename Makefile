@@ -12,7 +12,7 @@ MEMBERS := -p aluda-model -p aluda-ir -p aluda-robot-core -p aluda-sim \
 
 # Line-coverage floor, kept in step with the CI Coverage job. A ratchet:
 # raise it as coverage improves, never lower it to get green.
-COVERAGE_FLOOR := 0
+COVERAGE_FLOOR := 78
 
 # Everything CI gates, in the order it can safely run (one target dir).
 all: fmt-check lint test
