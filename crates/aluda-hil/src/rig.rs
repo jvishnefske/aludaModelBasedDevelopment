@@ -143,6 +143,14 @@ impl MiddlewareTools {
     /// no `nix` at all. Middleware's own CI builds these two binaries with
     /// plain cargo on `ubuntu-latest`, so no dev shell is needed for them.
     ///
+    /// The test run's own build environment is scrubbed first, the same way
+    /// `aluda_codegen_wasm` scrubs it for the payload build. These two are
+    /// tools the rig *runs*, not code under test: under `cargo llvm-cov`
+    /// the inherited `RUSTFLAGS` would build them with `-C
+    /// instrument-coverage`, which both slows the node enough to threaten
+    /// the §7.5 C5 latency tolerances and merges its counters into this
+    /// repo's coverage report.
+    ///
     /// # Errors
     ///
     /// [`HilError::Build`] when the build fails.
@@ -154,6 +162,12 @@ impl MiddlewareTools {
         let out = Command::new(&cargo)
             .args(["build", "-p", "mw-posix-node", "-p", "mwctl"])
             .current_dir(&self.repo)
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("CARGO_BUILD_TARGET")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("LLVM_PROFILE_FILE")
             .output()
             .map_err(|e| HilError::Build(format!("{}: {e}", Path::new(&cargo).display())))?;
         if !out.status.success() {
