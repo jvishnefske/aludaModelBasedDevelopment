@@ -126,7 +126,10 @@ impl PlantLink {
         let mut got = Vec::new();
         loop {
             let now = Instant::now();
-            let Some(left) = deadline.checked_duration_since(now).filter(|d| !d.is_zero()) else {
+            let Some(left) = deadline
+                .checked_duration_since(now)
+                .filter(|d| !d.is_zero())
+            else {
                 return Ok(got);
             };
             match self.rx.recv_timeout(left) {
@@ -146,7 +149,8 @@ impl PlantLink {
     fn feed(&mut self, at: Instant, chunk: &[u8], got: &mut Vec<WheelsMsg>) {
         for &byte in chunk {
             if let Split::Frame(_) = self.splitter.push(byte)
-                && let Ok(Frame::Publish { key, payload }) = frame::decode_wire(self.splitter.frame())
+                && let Ok(Frame::Publish { key, payload }) =
+                    frame::decode_wire(self.splitter.frame())
                 && key.as_str() == "robot/wheels"
             {
                 if payload.len() == 16 {

@@ -99,7 +99,10 @@ pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
         let Some((sc, sp)) = conn.from.split_once('.') else {
             diags.push(err(
                 "dangling-connection",
-                format!("endpoint `{}` is not of the form `component.port`", conn.from),
+                format!(
+                    "endpoint `{}` is not of the form `component.port`",
+                    conn.from
+                ),
             ));
             continue;
         };
@@ -113,7 +116,10 @@ pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
         let (Some(src), Some(dst)) = (decl_index(sc), decl_index(dc)) else {
             diags.push(err(
                 "dangling-connection",
-                format!("connection `{}` -> `{}` references an unknown component", conn.from, conn.to),
+                format!(
+                    "connection `{}` -> `{}` references an unknown component",
+                    conn.from, conn.to
+                ),
             ));
             continue;
         };
@@ -132,10 +138,7 @@ pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
             continue;
         }
         // Signal-name preservation: explicit name wins, else the source port.
-        let name = conn
-            .signal
-            .clone()
-            .unwrap_or_else(|| src_port.name.clone());
+        let name = conn.signal.clone().unwrap_or_else(|| src_port.name.clone());
         rconns.push(ResolvedConn {
             src,
             src_port: sp.to_owned(),

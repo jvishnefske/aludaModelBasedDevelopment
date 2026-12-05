@@ -168,7 +168,9 @@ fn sweeps_ui(
             let mode = match sweep.mode {
                 aluda_model::SweepMode::Grid => format!("grid · {total} cells"),
                 aluda_model::SweepMode::MonteCarlo => {
-                    let seed = sweep.seed.map_or_else(String::new, |s| format!(" · seed {s}"));
+                    let seed = sweep
+                        .seed
+                        .map_or_else(String::new, |s| format!(" · seed {s}"));
                     format!("monte_carlo · {total} runs{seed}")
                 }
             };
@@ -276,7 +278,11 @@ fn sim_scenario(s: &aluda_model::Scenario) -> aluda_sim::Scenario {
         name: s.name.clone(),
         t_end_s: s.t_end_s,
         goal: s.goal,
-        overrides: s.overrides.iter().map(|o| (o.path.clone(), o.value)).collect(),
+        overrides: s
+            .overrides
+            .iter()
+            .map(|o| (o.path.clone(), o.value))
+            .collect(),
     }
 }
 

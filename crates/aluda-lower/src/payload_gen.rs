@@ -309,7 +309,10 @@ mod tests {
         assert_eq!(sets[0].params, CtrlParams::DEFAULT);
         assert_eq!(sets[1].name, "wmax4");
         assert_eq!(sets[1].params.wmax.to_bits(), 4.0f64.to_bits());
-        assert_eq!(sets[1].params.kw.to_bits(), CtrlParams::DEFAULT.kw.to_bits());
+        assert_eq!(
+            sets[1].params.kw.to_bits(),
+            CtrlParams::DEFAULT.kw.to_bits()
+        );
         assert_eq!(sets[2].name, "kw1");
         assert_eq!(sets[2].params.kw.to_bits(), 1.0f64.to_bits());
     }

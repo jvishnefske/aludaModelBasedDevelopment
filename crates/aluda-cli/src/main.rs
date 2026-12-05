@@ -299,7 +299,11 @@ fn sim_scenario(s: &aluda_model::Scenario) -> aluda_sim::Scenario {
         name: s.name.clone(),
         t_end_s: s.t_end_s,
         goal: s.goal,
-        overrides: s.overrides.iter().map(|o| (o.path.clone(), o.value)).collect(),
+        overrides: s
+            .overrides
+            .iter()
+            .map(|o| (o.path.clone(), o.value))
+            .collect(),
     }
 }
 
@@ -409,7 +413,10 @@ fn cmd_sweep(path: &std::path::Path, name: &str, seed: Option<u32>) -> ExitCode 
         }
     };
     let Some(sweep) = model.sweeps.iter().find(|s| s.name == name) else {
-        eprintln!("error: no sweep named {name:?} in {}; available:", path.display());
+        eprintln!(
+            "error: no sweep named {name:?} in {}; available:",
+            path.display()
+        );
         if model.sweeps.is_empty() {
             eprintln!("  (none — the model declares no [[sweeps]])");
         }
@@ -420,7 +427,10 @@ fn cmd_sweep(path: &std::path::Path, name: &str, seed: Option<u32>) -> ExitCode 
     };
     let Some(base) = model.scenarios.iter().find(|s| s.name == sweep.scenario) else {
         // Unreachable on a parsed model (`sweep-unknown-scenario` is an error).
-        eprintln!("error: sweep `{name}` references unknown scenario `{}`", sweep.scenario);
+        eprintln!(
+            "error: sweep `{name}` references unknown scenario `{}`",
+            sweep.scenario
+        );
         return ExitCode::FAILURE;
     };
     let config = match sweep_config(sweep, seed) {
@@ -442,7 +452,11 @@ fn cmd_sweep(path: &std::path::Path, name: &str, seed: Option<u32>) -> ExitCode 
     // with the run so any cell can be reproduced later.
     match &config {
         aluda_sim::sweep::SweepConfig::Grid(_) => {
-            println!("sweep {name} (grid, {} cells, scenario {})", cells.len(), sweep.scenario);
+            println!(
+                "sweep {name} (grid, {} cells, scenario {})",
+                cells.len(),
+                sweep.scenario
+            );
         }
         aluda_sim::sweep::SweepConfig::MonteCarlo { seed, runs, .. } => {
             println!(
@@ -499,7 +513,12 @@ fn cmd_sweep(path: &std::path::Path, name: &str, seed: Option<u32>) -> ExitCode 
     stat("wheel_limit_time_s", summary.wheel_limit_time_s);
     stat("final_heading_rad", summary.final_heading_rad);
     stat("min_distance_m", summary.min_distance_m);
-    println!("  {:<20} {}/{}", "converged", summary.n_converged, cells.len());
+    println!(
+        "  {:<20} {}/{}",
+        "converged",
+        summary.n_converged,
+        cells.len()
+    );
     if let Some(worst) = cells.iter().find(|c| c.index == summary.worst_cell) {
         let params = worst.overrides[worst.overrides.len() - n_axes..]
             .iter()

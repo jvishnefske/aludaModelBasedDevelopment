@@ -128,8 +128,20 @@ const fn row(
 
 static ROWS: [Row<'static>; 12] = [
     // 1-6: mode-change rows.
-    row("off", "mode_heat", Some(&G_HEAT_REQUIRED), "heating", &LOG_MODE),
-    row("off", "mode_cool", Some(&G_COOL_REQUIRED), "cooling", &LOG_MODE),
+    row(
+        "off",
+        "mode_heat",
+        Some(&G_HEAT_REQUIRED),
+        "heating",
+        &LOG_MODE,
+    ),
+    row(
+        "off",
+        "mode_cool",
+        Some(&G_COOL_REQUIRED),
+        "cooling",
+        &LOG_MODE,
+    ),
     row("heating", "mode_off", None, "off", &LOG_MODE),
     row("cooling", "mode_off", None, "off", &LOG_MODE),
     row("heating", "mode_cool", None, "cooling", &LOG_MODE),
@@ -323,8 +335,7 @@ fn thermostat_sm_matches_reference_dispatch() {
     );
 
     // The trace earns its keep: all 3 states, every event fired a row.
-    let all_states: BTreeSet<String> =
-        ["off", "heating", "cooling"].map(str::to_owned).into();
+    let all_states: BTreeSet<String> = ["off", "heating", "cooling"].map(str::to_owned).into();
     assert_eq!(reference_trace.states_visited, all_states);
     let all_events: BTreeSet<String> = EVENTS.map(|e| e.name.to_owned()).into();
     assert_eq!(

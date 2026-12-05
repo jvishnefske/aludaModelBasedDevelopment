@@ -144,7 +144,16 @@ impl MiddlewareTools {
             return Ok(());
         }
         let out = Command::new("nix")
-            .args(["develop", "-c", "cargo", "build", "-p", "mw-posix-node", "-p", "mwctl"])
+            .args([
+                "develop",
+                "-c",
+                "cargo",
+                "build",
+                "-p",
+                "mw-posix-node",
+                "-p",
+                "mwctl",
+            ])
             .current_dir(&self.repo)
             .output()
             .map_err(|e| HilError::Build(format!("nix develop: {e}")))?;
@@ -158,7 +167,9 @@ impl MiddlewareTools {
         if self.node.is_file() && self.mwctl.is_file() {
             Ok(())
         } else {
-            Err(HilError::Build("build succeeded but binaries missing".into()))
+            Err(HilError::Build(
+                "build succeeded but binaries missing".into(),
+            ))
         }
     }
 
@@ -266,12 +277,9 @@ impl Rig {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
-        let run_dir = std::env::temp_dir().join(format!(
-            "aluda-hil-{}-{nanos:09}",
-            std::process::id()
-        ));
-        fs::create_dir_all(run_dir.join("state"))
-            .map_err(|e| HilError::Io(run_dir.clone(), e))?;
+        let run_dir =
+            std::env::temp_dir().join(format!("aluda-hil-{}-{nanos:09}", std::process::id()));
+        fs::create_dir_all(run_dir.join("state")).map_err(|e| HilError::Io(run_dir.clone(), e))?;
 
         let zenoh = ZenohListener::open()?;
 
@@ -494,8 +502,8 @@ fn parse_info(info: &str) -> Result<NodeInfo, HilError> {
     let node_id = field("node:")
         .ok_or_else(|| HilError::Deploy(format!("no node id in info:\n{info}")))?
         .to_string();
-    let abi_text = field("ABI:")
-        .ok_or_else(|| HilError::Deploy(format!("no ABI in info:\n{info}")))?;
+    let abi_text =
+        field("ABI:").ok_or_else(|| HilError::Deploy(format!("no ABI in info:\n{info}")))?;
     // "v10" or "v10 (mwctl expects vN)".
     let abi_version = abi_text
         .trim_start_matches('v')

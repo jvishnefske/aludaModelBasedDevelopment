@@ -158,11 +158,7 @@ pub struct HilOutcome {
 ///
 /// Any [`HilError`]. The rig is torn down (children killed, run dir
 /// removed unless `keep`) on both paths.
-pub fn run_hil(
-    scenario: &str,
-    images: Option<&Path>,
-    keep: bool,
-) -> Result<HilOutcome, HilError> {
+pub fn run_hil(scenario: &str, images: Option<&Path>, keep: bool) -> Result<HilOutcome, HilError> {
     let s = aluda_sim::robot::reference_scenarios()
         .into_iter()
         .find(|s| s.name == scenario)
@@ -193,13 +189,7 @@ pub fn run_hil(
     let verdict = judge(&run.metrics, &golden, &C5_HIL);
 
     let record = evidence::build(
-        &s.name,
-        &rig,
-        &image,
-        &golden,
-        &C5_HIL,
-        &verdict,
-        &run.stats,
+        &s.name, &rig, &image, &golden, &C5_HIL, &verdict, &run.stats,
     );
     let in_run = rig.run_dir.join(format!("evidence-{}.json", s.name));
     let in_target = root

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use aluda_ir::{lower, BlockId};
+use aluda_ir::{BlockId, lower};
 
 const ROBOT: &str = include_str!("../../../models/robot.toml");
 
@@ -108,7 +108,11 @@ kind = "controller"
     let ir1 = lower(&model).expect("must lower");
     let ir2 = lower(&model).expect("must lower");
     let order: Vec<&str> = ir1.blocks.iter().map(|b| b.name.as_str()).collect();
-    assert_eq!(order, vec!["c", "b", "a"], "ties broken by declaration order");
+    assert_eq!(
+        order,
+        vec!["c", "b", "a"],
+        "ties broken by declaration order"
+    );
     assert_eq!(ir1, ir2, "lowering is deterministic");
 
     // Robot model: plant before controller.
@@ -179,7 +183,10 @@ from = "g.g_out"
 to = "f.in"
 "#;
     let diags = lower(&parse(src)).expect_err("stateless cycle must fail");
-    assert!(diags.iter().any(|d| d.code == "algebraic-loop"), "{diags:#?}");
+    assert!(
+        diags.iter().any(|d| d.code == "algebraic-loop"),
+        "{diags:#?}"
+    );
 }
 
 #[test]

@@ -158,7 +158,8 @@ fn payload_build_is_reproducible() {
     let wasm_b = std::fs::read(&b.wasm).unwrap();
     assert_eq!(a.wasm_sha256, b.wasm_sha256);
     assert_eq!(
-        wasm_a, wasm_b,
+        wasm_a,
+        wasm_b,
         "payload.wasm differs between {} and {}",
         a.wasm.display(),
         b.wasm.display()

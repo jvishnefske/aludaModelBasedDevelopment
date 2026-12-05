@@ -75,10 +75,8 @@ pub fn default_tree() -> egui_tiles::Tree<Pane> {
     let editor = tiles.insert_pane(Pane::Editor);
     let scope = tiles.insert_pane(Pane::Scope);
 
-    let mut row = egui_tiles::Linear::new(
-        egui_tiles::LinearDir::Horizontal,
-        vec![left, editor, scope],
-    );
+    let mut row =
+        egui_tiles::Linear::new(egui_tiles::LinearDir::Horizontal, vec![left, editor, scope]);
     row.shares.set_share(left, 0.22);
     row.shares.set_share(editor, 0.48);
     row.shares.set_share(scope, 0.30);

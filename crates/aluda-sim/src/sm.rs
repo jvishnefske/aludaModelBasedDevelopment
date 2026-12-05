@@ -155,8 +155,16 @@ impl Discriminator {
             now.temp_dangerously_low,
             prev.temp_dangerously_low,
         );
-        rising(EV_TEMP_TOO_LOW_HEAT_MODE, now.heat_required, prev.heat_required);
-        rising(EV_TEMP_TOO_HIGH_COOL_MODE, now.cool_required, prev.cool_required);
+        rising(
+            EV_TEMP_TOO_LOW_HEAT_MODE,
+            now.heat_required,
+            prev.heat_required,
+        );
+        rising(
+            EV_TEMP_TOO_HIGH_COOL_MODE,
+            now.cool_required,
+            prev.cool_required,
+        );
         // Either release predicate rising raises just-right (once).
         let heat_release = now.heat_no_longer_required && !prev.heat_no_longer_required;
         let cool_release = now.cool_no_longer_required && !prev.cool_no_longer_required;
@@ -206,10 +214,7 @@ impl<'a> SmInstance<'a> {
 
     /// The current state's name (empty when out of range).
     pub fn state_name(&self) -> &'a str {
-        self.machine
-            .states
-            .get(self.state)
-            .map_or("", |s| s.name)
+        self.machine.states.get(self.state).map_or("", |s| s.name)
     }
 
     /// Raise event index `event`, reading guard leaves through `read`.

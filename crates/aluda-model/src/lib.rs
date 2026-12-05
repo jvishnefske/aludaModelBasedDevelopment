@@ -364,8 +364,13 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
                 EndpointDir::Source,
                 from_span,
             );
-            let dst_port =
-                check_endpoint(&mut diags, &components, &to, EndpointDir::Sink, to_span.clone());
+            let dst_port = check_endpoint(
+                &mut diags,
+                &components,
+                &to,
+                EndpointDir::Sink,
+                to_span.clone(),
+            );
 
             // Unit mismatch (PDR 3): units are opt-in, so the check fires
             // only when BOTH ports declare one and they differ.
@@ -395,9 +400,7 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
                     Some((_, source)) if *source != from => diags.push(Diag::error(
                         "signal-collision",
                         Some(span.clone()),
-                        format!(
-                            "signal `{sig_name}` driven by both `{source}` and `{from}`"
-                        ),
+                        format!("signal `{sig_name}` driven by both `{source}` and `{from}`"),
                     )),
                     Some(_) => {}
                     None => signal_sources.push((sig_name, from.clone())),
@@ -609,7 +612,14 @@ fn parse_component(
     warn_unknown_keys(
         diags,
         t,
-        &["name", "kind", "params", "inputs", "outputs", "state_machine"],
+        &[
+            "name",
+            "kind",
+            "params",
+            "inputs",
+            "outputs",
+            "state_machine",
+        ],
         "component",
     );
     let name = req_string(diags, t, "name", span, "component");
@@ -673,7 +683,12 @@ fn parse_scenario(
     t: &dyn TableLike,
     span: &Range<usize>,
 ) -> Option<Scenario> {
-    warn_unknown_keys(diags, t, &["name", "t_end_s", "goal", "overrides"], "scenario");
+    warn_unknown_keys(
+        diags,
+        t,
+        &["name", "t_end_s", "goal", "overrides"],
+        "scenario",
+    );
     let name = req_string(diags, t, "name", span, "scenario");
     let t_end_s = req_f64(diags, t, "t_end_s", span, "scenario");
     let goal = parse_goal(diags, t, span);
@@ -698,11 +713,7 @@ fn parse_scenario(
 
 /// Parse the optional scenario `goal` input: a two-element numeric array
 /// `[xg, yg]` (RL-011). A `type-error` diag when present but malformed.
-fn parse_goal(
-    diags: &mut Vec<Diag>,
-    t: &dyn TableLike,
-    span: &Range<usize>,
-) -> Option<(f64, f64)> {
+fn parse_goal(diags: &mut Vec<Diag>, t: &dyn TableLike, span: &Range<usize>) -> Option<(f64, f64)> {
     let (_, item) = t.get_key_value("goal")?;
     let bad = || {
         Diag::error(

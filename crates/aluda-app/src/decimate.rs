@@ -86,10 +86,7 @@ mod tests {
         let mut s: Vec<(f64, f64)> = (0..10_000).map(|i| (i as f64, 0.0)).collect();
         s[7_777].1 = 42.0;
         let out = min_max_decimate(&s, 64);
-        assert!(
-            out.iter().any(|p| p[1] == 42.0),
-            "spike lost by decimation"
-        );
+        assert!(out.iter().any(|p| p[1] == 42.0), "spike lost by decimation");
         // Time order is preserved.
         assert!(out.windows(2).all(|w| w[0][0] <= w[1][0]));
     }

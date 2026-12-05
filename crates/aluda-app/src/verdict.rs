@@ -169,7 +169,13 @@ mod tests {
 
     #[test]
     fn full_saturation_is_flagged() {
-        assert!(saturated_all_run(&report("tc3_weak_motors", 0.4, None, 1500), 15.0));
-        assert!(!saturated_all_run(&report("tc1_nominal", 0.0, Some(5.0), 1499), 15.0));
+        assert!(saturated_all_run(
+            &report("tc3_weak_motors", 0.4, None, 1500),
+            15.0
+        ));
+        assert!(!saturated_all_run(
+            &report("tc1_nominal", 0.0, Some(5.0), 1499),
+            15.0
+        ));
     }
 }

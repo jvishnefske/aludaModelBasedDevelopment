@@ -38,10 +38,7 @@ fn sweep_cli_runs_grid() {
     );
 
     // Exactly the 3 x 2 = 6 cell rows, each starting with its `#<index>`.
-    let cell_rows = stdout
-        .lines()
-        .filter(|l| l.starts_with('#'))
-        .count();
+    let cell_rows = stdout.lines().filter(|l| l.starts_with('#')).count();
     assert_eq!(cell_rows, 6, "expected 6 cell rows:\n{stdout}");
     for i in 0..6 {
         assert!(
@@ -51,11 +48,26 @@ fn sweep_cli_runs_grid() {
     }
 
     // Both axis columns and the summary block are present.
-    assert!(stdout.contains("controller.kv"), "missing kv axis column:\n{stdout}");
-    assert!(stdout.contains("controller.kw"), "missing kw axis column:\n{stdout}");
-    assert!(stdout.contains("summary"), "missing summary block:\n{stdout}");
-    assert!(stdout.contains("worst cell"), "missing worst-cell line:\n{stdout}");
-    assert!(stdout.contains("converged"), "missing converged count:\n{stdout}");
+    assert!(
+        stdout.contains("controller.kv"),
+        "missing kv axis column:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("controller.kw"),
+        "missing kw axis column:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("summary"),
+        "missing summary block:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("worst cell"),
+        "missing worst-cell line:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("converged"),
+        "missing converged count:\n{stdout}"
+    );
     assert!(
         stdout.contains("determinism") && stdout.contains("ok (re-ran cell"),
         "missing determinism self-check line:\n{stdout}"
@@ -66,12 +78,21 @@ fn sweep_cli_runs_grid() {
 fn sweep_cli_unknown_name_fails() {
     let model = robot_model();
     let out = aluda(&["sweep", model.to_str().unwrap(), "--name", "no_such_sweep"]);
-    assert!(!out.status.success(), "unknown sweep name must exit nonzero");
+    assert!(
+        !out.status.success(),
+        "unknown sweep name must exit nonzero"
+    );
     let stderr = String::from_utf8(out.stderr).unwrap();
     // The error names the missing sweep and lists the available ones.
     assert!(stderr.contains("no_such_sweep"), "stderr:\n{stderr}");
-    assert!(stderr.contains("kv_kw_grid"), "stderr must list available sweeps:\n{stderr}");
-    assert!(stderr.contains("kv_monte_carlo"), "stderr must list available sweeps:\n{stderr}");
+    assert!(
+        stderr.contains("kv_kw_grid"),
+        "stderr must list available sweeps:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("kv_monte_carlo"),
+        "stderr must list available sweeps:\n{stderr}"
+    );
 }
 
 /// `--seed` is a monte_carlo knob; on a grid sweep it is refused rather
@@ -87,7 +108,10 @@ fn sweep_cli_seed_on_grid_is_refused() {
         "--seed",
         "7",
     ]);
-    assert!(!out.status.success(), "--seed on a grid sweep must exit nonzero");
+    assert!(
+        !out.status.success(),
+        "--seed on a grid sweep must exit nonzero"
+    );
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("--seed"), "stderr:\n{stderr}");
 }

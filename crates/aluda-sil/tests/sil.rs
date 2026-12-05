@@ -68,11 +68,18 @@ fn assert_matches_golden(name: &str) -> SilRun {
         .get("n_lim")
         .and_then(toml::Value::as_integer)
         .unwrap_or_else(|| panic!("golden {name}.n_lim missing"));
-    assert_eq!(i64::from(report.n_lim), g_n_lim, "n_lim mismatch for {name}");
+    assert_eq!(
+        i64::from(report.n_lim),
+        g_n_lim,
+        "n_lim mismatch for {name}"
+    );
     assert!((report.wheel_limit_time_s - num("wheel_limit_time_s")).abs() <= TOL);
     assert!((report.final_heading_rad - num("final_heading_rad")).abs() <= TOL);
     assert!((report.min_distance_m - num("min_distance_m")).abs() <= TOL);
-    match g.get("time_to_within_2cm_s").and_then(toml::Value::as_float) {
+    match g
+        .get("time_to_within_2cm_s")
+        .and_then(toml::Value::as_float)
+    {
         Some(gt) => {
             let t = report.time_to_within_2cm_s.unwrap();
             assert!((t - gt).abs() <= TOL);
@@ -138,6 +145,10 @@ fn sil_fuel_within_budget() {
         fuel.calls, fuel.max_call, fuel.total
     );
     // 1 goal + 1500 poses, plus any mw_alloc calls the deliveries need.
-    assert!(fuel.calls >= 1501, "expected >= 1501 calls, got {}", fuel.calls);
+    assert!(
+        fuel.calls >= 1501,
+        "expected >= 1501 calls, got {}",
+        fuel.calls
+    );
     assert!(fuel.max_call <= FUEL_BUDGET);
 }

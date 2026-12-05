@@ -595,9 +595,14 @@ pub(crate) fn check_diags(id: &str, sm: &StateMachine, spans: &SmSpans) -> Vec<D
     let mut out = Vec::new();
     lowered.with_machine(|machine, pins| {
         let machines = [machine];
-        check(&machines, pins, |_: &str| Ok::<(), KeyProblem>(()), &mut |issue| {
-            out.push(mirror(&issue, spans));
-        });
+        check(
+            &machines,
+            pins,
+            |_: &str| Ok::<(), KeyProblem>(()),
+            &mut |issue| {
+                out.push(mirror(&issue, spans));
+            },
+        );
     });
     out
 }
@@ -641,7 +646,8 @@ fn guard_error(e: GuardError) -> String {
 }
 
 fn near_hint(near: Option<&str>) -> String {
-    near.map(|n| format!(" (did you mean `{n}`?)")).unwrap_or_default()
+    near.map(|n| format!(" (did you mean `{n}`?)"))
+        .unwrap_or_default()
 }
 
 /// The `SM-<kind>` code and rendered message of a `state_table` issue.
@@ -667,10 +673,9 @@ fn describe(kind: &IssueKind<'_>) -> (String, String) {
         IssueKind::TooManyRows { count } => {
             ("too-many-rows", format!("{count} rows (over the limit)"))
         }
-        IssueKind::NameInvalid { name } => (
-            "name-invalid",
-            format!("`{name}` is not an identifier"),
-        ),
+        IssueKind::NameInvalid { name } => {
+            ("name-invalid", format!("`{name}` is not an identifier"))
+        }
         IssueKind::NameDuplicate { name, other } => (
             "name-duplicate",
             format!("`{name}` duplicates entry {other} (ignoring case)"),
@@ -690,10 +695,7 @@ fn describe(kind: &IssueKind<'_>) -> (String, String) {
         IssueKind::GuardMalformed(e) => ("guard-malformed", guard_error(e)),
         IssueKind::GuardMachineUnknown { machine, near } => (
             "guard-machine-unknown",
-            format!(
-                "guard tests unknown machine `{machine}`{}",
-                near_hint(near)
-            ),
+            format!("guard tests unknown machine `{machine}`{}", near_hint(near)),
         ),
         IssueKind::GuardStateUnknown {
             machine,
@@ -715,15 +717,16 @@ fn describe(kind: &IssueKind<'_>) -> (String, String) {
         ),
         IssueKind::WrongPinUse { label, has, .. } => (
             "wrong-pin-use",
-            format!("`{label}` is {} here, which this use cannot touch", pin_use(has)),
+            format!(
+                "`{label}` is {} here, which this use cannot touch",
+                pin_use(has)
+            ),
         ),
         IssueKind::TooManyActions { count } => (
             "too-many-actions",
             format!("{count} actions (over the limit)"),
         ),
-        IssueKind::BadKey { key, .. } => {
-            ("bad-key", format!("publish key `{key}` is refused"))
-        }
+        IssueKind::BadKey { key, .. } => ("bad-key", format!("publish key `{key}` is refused")),
         IssueKind::TextTooLong { len, .. } => (
             "text-too-long",
             format!("publish/log text is {len} bytes (over the limit)"),
@@ -770,9 +773,7 @@ fn describe(kind: &IssueKind<'_>) -> (String, String) {
             }
             (
                 "guard-overlap",
-                format!(
-                    "this row's guard and row {other}'s can both be true (witness: {levels})"
-                ),
+                format!("this row's guard and row {other}'s can both be true (witness: {levels})"),
             )
         }
         IssueKind::OverlapUnchecked { other, pins } => (
@@ -787,10 +788,9 @@ fn describe(kind: &IssueKind<'_>) -> (String, String) {
             "unreachable",
             format!("state `{name}` is unreachable from the initial state"),
         ),
-        IssueKind::DeadEvent { name } => (
-            "dead-event",
-            format!("event `{name}` is handled by no row"),
-        ),
+        IssueKind::DeadEvent { name } => {
+            ("dead-event", format!("event `{name}` is handled by no row"))
+        }
     };
     (format!("SM-{code}"), msg)
 }
