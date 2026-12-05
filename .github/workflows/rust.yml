@@ -1,9 +1,14 @@
 # Rust CI for the aluda rewrite (crates/*).
 #
-# The middleware checkout below tracks its `main` branch — there is no
-# commit pin here on purpose. The real compatibility contract is
+# Merge gates: Tests, Coverage, Format, Lint. "Wasm + app" keeps the
+# deployable artifact building. Every job needs the middleware checkout
+# below, because the workspace references ../middleware via path
+# dependencies -- even `cargo fmt`, which has to resolve the manifest.
+#
+# The middleware checkout tracks its `main` branch -- there is no commit
+# pin here on purpose. The real compatibility contract is
 # docs/middleware-pin.md (payload ABI 10 and friends); if middleware main
-# drifts past that contract, this job is supposed to break.
+# drifts past that contract, these jobs are supposed to break.
 
 name: rust
 
@@ -13,8 +18,20 @@ on:
   pull_request:
     branches: [ "main" ]
 
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
 jobs:
-  rust:
+  tests:
+    name: Tests
     runs-on: ubuntu-latest
     steps:
       # This repo and middleware as siblings: the workspace references
@@ -27,7 +44,182 @@ jobs:
           repository: jvishnefske/middleware
           path: middleware
 
-      - uses: dtolnay/rust-toolchain@master
+      # Pinned to the commit `@master` resolved to, so a change to the
+      # action cannot silently break the gate. The toolchain itself
+      # matches flake.nix.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.95.0"
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            aluda
+            middleware
+
+      # The aluda-hil rig drives mw-posix-node over a socat PTY pair.
+      - name: Install socat
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends socat
+
+      # The rig would build these itself on demand; doing it here makes
+      # the several-minute cold build a visible step rather than time
+      # spent inside a test, and gets it cached as its own workspace.
+      - name: Build middleware rig tools
+        working-directory: middleware
+        run: cargo build -p mw-posix-node -p mwctl
+
+      - name: Test workspace
+        working-directory: aluda
+        run: cargo test --workspace
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: aluda
+      - uses: actions/checkout@v4
+        with:
+          repository: jvishnefske/middleware
+          path: middleware
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.95.0"
+          targets: wasm32-unknown-unknown
+          components: llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            aluda
+            middleware
+          # Instrumented objects: a cache of their own, apart from the
+          # tests'.
+          key: coverage
+
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-llvm-cov@0.9.3
+
+      - name: Install socat
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends socat
+
+      # Before cargo-llvm-cov sets RUSTFLAGS, so the rig's tools are built
+      # plain: instrumenting mw-posix-node would slow it enough to
+      # threaten the §7.5 C5 latency tolerances the HIL verdict asserts.
+      - name: Build middleware rig tools
+        working-directory: middleware
+        run: cargo build -p mw-posix-node -p mwctl
+
+      # One instrumented run, then two reports from its data: the
+      # per-file table in the job summary, and the gate.
+      #
+      # ../middleware is a path dependency, not code this repo tests or
+      # ships; it has its own coverage gate in its own CI. Without the
+      # filter its tree would dominate the number and this floor would
+      # move with middleware main rather than with aluda.
+      - name: Run tests with coverage
+        working-directory: aluda
+        run: cargo llvm-cov --workspace --no-report
+
+      - name: Summary
+        working-directory: aluda
+        run: |
+          {
+            echo '## Line coverage (aluda crates)'
+            echo '```'
+            cargo llvm-cov report --summary-only --ignore-filename-regex '/middleware/'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Line coverage floor
+        working-directory: aluda
+        run: cargo llvm-cov report --ignore-filename-regex '/middleware/' --fail-under-lines 0
+
+      - name: Cobertura report
+        working-directory: aluda
+        run: cargo llvm-cov report --cobertura --output-path cobertura.xml --ignore-filename-regex '/middleware/'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-cobertura
+          path: aluda/cobertura.xml
+
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: aluda
+      # Not built here, but `cargo fmt` still resolves the manifest's
+      # ../middleware path dependencies.
+      - uses: actions/checkout@v4
+        with:
+          repository: jvishnefske/middleware
+          path: middleware
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.95.0"
+          components: rustfmt
+
+      # Each member by name rather than `--all`: `cargo fmt --all` follows
+      # the path dependencies into ../middleware and would check (and, run
+      # without --check, rewrite) a separate repository's tree.
+      - name: cargo fmt --check
+        working-directory: aluda
+        run: |
+          cargo fmt --check \
+            -p aluda-model -p aluda-ir -p aluda-robot-core -p aluda-sim \
+            -p aluda-lower -p aluda-codegen-wasm -p aluda-sil -p aluda-hil \
+            -p aluda-app -p aluda-cli
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: aluda
+      - uses: actions/checkout@v4
+        with:
+          repository: jvishnefske/middleware
+          path: middleware
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.95.0"
+          targets: wasm32-unknown-unknown
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: aluda
+          key: clippy
+
+      # --all-targets so tests and the CLI/app binaries are linted too,
+      # which is where the workspace's unwrap/expect/panic denials bite.
+      - name: cargo clippy
+        working-directory: aluda
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  wasm:
+    name: Wasm + app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: aluda
+      - uses: actions/checkout@v4
+        with:
+          repository: jvishnefske/middleware
+          path: middleware
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.95.0"
           targets: wasm32-unknown-unknown
@@ -35,10 +227,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: aluda
-
-      - name: Test workspace
-        working-directory: aluda
-        run: cargo test --workspace
+          key: wasm
 
       - name: Build wasm32 (sim kernel + app)
         working-directory: aluda

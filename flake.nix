@@ -39,6 +39,8 @@
         pkgs:
         pkgs.rust-bin.stable."1.95.0".default.override {
           targets = [ "wasm32-unknown-unknown" ];
+          # llvm-profdata/llvm-cov, which cargo-llvm-cov drives.
+          extensions = [ "llvm-tools-preview" ];
         };
 
       # Native link-time dependencies of eframe/winit on Linux (aluda-app).
@@ -62,6 +64,8 @@
             pkgs.trunk # aluda-app wasm build
             pkgs.wasm-bindgen-cli
             pkgs.pkg-config
+            pkgs.cargo-llvm-cov # make coverage
+            pkgs.socat # the aluda-hil rig's PTY pair
           ]
           ++ guiDeps pkgs;
 
