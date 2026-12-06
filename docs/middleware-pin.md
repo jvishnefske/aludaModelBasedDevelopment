@@ -32,6 +32,44 @@ aluda emits against revision 10 (which added the `manifest` import).
 - **`wasm-host` and `payload-sim` are dev/SIL-side only**: they host and
   simulate payloads for acceptance testing and must never be linked into
   payload-producing code paths.
+- **`middleware` itself is admitted for `loader::{binding, sha256,
+  trust}` only** — all always-built, pure, `no_std` modules. Two crates
+  use it: `aluda-codegen-wasm` (the native build driver) and
+  `aluda-payload-image` (the `no_std` crate that produces an image by
+  patching the template, and the only payload-producing code a browser
+  runs). `middleware/trust` appears in `aluda-payload-image`'s
+  **dev**-dependencies alone, so that the P-256 commit-signature
+  contract can be asserted against middleware's own verifier without
+  linking `ed25519-dalek` or `p256` into anything that ships.
+  `image_production_is_pure` is the guard that keeps the browser-side
+  crate's dependency list to those two and keeps `std::fs`,
+  `std::process` and friends out of it; it is `no_std`, so this is
+  structural rather than a convention.
+
+## The parameter block (M8)
+
+The image's seven controller parameters live in one contiguous 56-byte
+block of its own `data` section, little-endian `f64`s in
+`aluda_payload_image::PARAM_NAMES` order, read once at `init` behind
+`core::hint::black_box`. That is what lets a browser produce a payload
+with no compiler: `aluda_payload_image::patch` rewrites those 56 bytes
+of a prebuilt template, and the native build driver calls the same
+function (`docs/payload-image.md`).
+
+**Nothing in the pinned ABI 10 contract changes.** Same three
+`DataKind::Bytes` channels, same `mw.channels` custom section, same
+message-driven shape with no `set_tick`, same fixed 64 KiB linear memory
+and 16 KiB shadow stack, same locked `libm` pin. The image grew 10,453 →
+10,667 bytes (+2.0%) and `aluda build` now compiles one image instead of
+three. Fuel stays inside the RL-019 per-call budget
+(`sil_fuel_within_budget`).
+
+The reason this is recorded here and not only in `docs/payload-image.md`
+is the upgrade policy below: a middleware ABI bump now has to regenerate
+*the template*, and `aluda_codegen_wasm::build_template` refuses to emit
+an artifact whose parameter block it cannot locate exactly once — so an
+ABI or toolchain change that perturbs the layout fails the build rather
+than producing images that silently ignore their parameters.
 
 ## Upgrade policy
 

@@ -1,8 +1,8 @@
 //! aluda editor — M4.
 //!
 //! An eframe/egui app with an `egui_tiles` layout: model tree on the left
-//! (tabbed with scenarios), TOML editor in the center, scope on the right,
-//! issues along the bottom. The library target carries all state
+//! (tabbed with scenarios and deploy), TOML editor in the center, scope on
+//! the right, issues along the bottom. The library target carries all state
 //! ([`state::AppState`]) and pane UI ([`panes`]) so the egui_kittest
 //! integration tests drive exactly the production code; `main.rs` is a
 //! thin native/wasm entry point.
@@ -12,6 +12,7 @@
 //! the same model without filesystem access.
 
 pub mod decimate;
+pub mod deploy;
 pub mod panes;
 pub mod sim;
 pub mod state;
@@ -56,6 +57,10 @@ impl AludaApp {
         {
             self.state.selected_run = Some(failing);
         }
+        // The template load and the deploy's event stream are pumped here
+        // rather than from the Deploy pane, so both keep making progress
+        // while the user is looking at another tab (`crate::deploy`).
+        self.state.deploy.poll(ui.ctx());
         let mut behavior = panes::PaneBehavior {
             state: &mut self.state,
         };

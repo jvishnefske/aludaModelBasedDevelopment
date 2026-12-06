@@ -1,10 +1,16 @@
 //! The editor's panes and their `egui_tiles` layout.
 //!
-//! Layout: left ModelTree (tabbed with Scenarios), center Editor, right
-//! Scope, bottom Issues. Each pane is a plain function over
+//! Layout: left ModelTree (tabbed with Scenarios and Deploy), center
+//! Editor, right Scope, bottom Issues. Each pane is a plain function over
 //! [`AppState`](crate::state::AppState) so the egui_kittest tests exercise
 //! exactly the production UI code.
+//!
+//! New panes join an existing tab tile rather than taking a share of the
+//! layout: the tile geometry is pinned by the kittest tests (see
+//! `scenarios.rs`'s module docs), and a pane the user has to resize the
+//! window to find is not an improvement.
 
+pub mod deploy;
 pub mod editor;
 pub mod issues;
 pub mod model_tree;
@@ -22,6 +28,7 @@ pub enum Pane {
     Editor,
     Scope,
     Scenarios,
+    Deploy,
     Issues,
 }
 
@@ -32,6 +39,7 @@ impl Pane {
             Pane::Editor => "Editor",
             Pane::Scope => "Scope",
             Pane::Scenarios => "Scenarios",
+            Pane::Deploy => "Deploy",
             Pane::Issues => "Issues",
         }
     }
@@ -58,20 +66,26 @@ impl egui_tiles::Behavior<Pane> for PaneBehavior<'_> {
             Pane::Editor => editor::ui(self.state, ui),
             Pane::Scope => scope::ui(self.state, ui),
             Pane::Scenarios => scenarios::ui(self.state, ui),
+            Pane::Deploy => deploy::ui(self.state, ui),
             Pane::Issues => issues::ui(self.state, ui),
         }
         egui_tiles::UiResponse::None
     }
 }
 
-/// Default layout: left ModelTree (tabbed with Scenarios), center Editor,
-/// right Scope, bottom Issues.
+/// Default layout: left ModelTree (tabbed with Scenarios and Deploy),
+/// center Editor, right Scope, bottom Issues.
+///
+/// Deploy is a third tab of the existing left tile, not a new row or
+/// column: the shares below are what the kittest tests pinned, and a new
+/// `Linear` child would reflow every other pane.
 pub fn default_tree() -> egui_tiles::Tree<Pane> {
     let mut tiles = egui_tiles::Tiles::default();
 
     let model_tree = tiles.insert_pane(Pane::ModelTree);
     let scenarios = tiles.insert_pane(Pane::Scenarios);
-    let left = tiles.insert_tab_tile(vec![model_tree, scenarios]);
+    let deploy = tiles.insert_pane(Pane::Deploy);
+    let left = tiles.insert_tab_tile(vec![model_tree, scenarios, deploy]);
     let editor = tiles.insert_pane(Pane::Editor);
     let scope = tiles.insert_pane(Pane::Scope);
 

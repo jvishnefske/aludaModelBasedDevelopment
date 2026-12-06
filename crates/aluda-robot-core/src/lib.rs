@@ -92,6 +92,31 @@ pub struct CtrlOutput {
     pub saturated: bool,
 }
 
+/// `x` held to `[lo, hi]`, bit-identical to [`f64::clamp`] whenever
+/// `lo <= hi` — including for a NaN `x`, which fails both comparisons and
+/// so comes back unchanged, exactly as `clamp` returns it.
+///
+/// Written out rather than calling `clamp` because `clamp` asserts
+/// `lo <= hi`, and that assertion is only discharged at compile time when
+/// the bounds are literals. Once the limits come from the image's own
+/// parameter block (so a browser can produce a payload without a
+/// compiler, `aluda-payload-image`), they are opaque to the optimizer,
+/// the assertion survives, and it drags `core::fmt`'s panic formatting
+/// into the payload: measured at **+24.9 KB and +34 functions** on the
+/// `wasm32-unknown-unknown` image, 10.5 KB to 35.4 KB. This form is the
+/// normative method's own `min(max(..))` shape (§2.3) and costs nothing.
+#[inline]
+#[must_use]
+fn held(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
 /// One discrete go-to-goal controller evaluation (§2.3).
 ///
 /// `pose` is `[x, y, theta]`; `goal` is `[xg, yg]` — the goal is a scenario
@@ -109,7 +134,7 @@ pub fn controller_step(pose: [f64; 3], goal: [f64; 2], p: &CtrlParams) -> CtrlOu
     let delta = beta - theta;
     // Normative formulation (RL-015): alpha = atan2(sin(delta), cos(delta)).
     let alpha = libm::atan2(libm::sin(delta), libm::cos(delta));
-    let v = (p.kv * rho).clamp(0.0, p.vmax);
+    let v = held(p.kv * rho, 0.0, p.vmax);
     let omega = p.kw * libm::tanh(rho / p.rho_gate) * alpha;
 
     let w_r_raw = (v + omega * p.track / 2.0) / p.r;
@@ -120,8 +145,85 @@ pub fn controller_step(pose: [f64; 3], goal: [f64; 2], p: &CtrlParams) -> CtrlOu
         v,
         omega,
         // Clamp each wheel independently to [-wmax, wmax] (§2.3).
-        w_r: w_r_raw.clamp(-p.wmax, p.wmax),
-        w_l: w_l_raw.clamp(-p.wmax, p.wmax),
+        w_r: held(w_r_raw, -p.wmax, p.wmax),
+        w_l: held(w_l_raw, -p.wmax, p.wmax),
         saturated,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `held` replaced `f64::clamp` in the two normative limit sites, so
+    /// the two must agree bit for bit wherever `clamp` is defined
+    /// (`lo <= hi`) — including the cases that distinguish `clamp` from
+    /// `min`/`max`: a NaN input, and the signed zeroes.
+    #[test]
+    fn held_is_bit_identical_to_clamp() {
+        let bounds = [
+            (0.0f64, 0.5f64),
+            (-12.0, 12.0),
+            (-4.0, 4.0),
+            (0.0, 0.0),
+            (-1.0, f64::INFINITY),
+            (f64::NEG_INFINITY, 1.0),
+        ];
+        let xs = [
+            0.0,
+            -0.0,
+            1e-300,
+            -1e-300,
+            0.25,
+            0.5,
+            0.75,
+            -13.0,
+            13.0,
+            12.0,
+            -12.0,
+            f64::MIN_POSITIVE,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for (lo, hi) in bounds {
+            for x in xs {
+                let want = x.clamp(lo, hi);
+                let got = held(x, lo, hi);
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "held({x:?}, {lo:?}, {hi:?}) = {got:?}, clamp = {want:?}"
+                );
+            }
+        }
+    }
+
+    /// The normative §2.3 limits, exercised through the real entry point:
+    /// `v` is held to `[0, vmax]` and each wheel independently to
+    /// `[-wmax, wmax]`, with `saturated` set from the *pre*-clamp values.
+    #[test]
+    fn controller_limits_follow_the_normative_method() {
+        let p = CtrlParams::DEFAULT;
+        // Far from the goal and pointing straight at it: v is held at
+        // vmax, omega is zero, and both wheels run at vmax / r = 10.
+        let out = controller_step([0.0, 0.0, 0.0], [100.0, 0.0], &p);
+        assert_eq!(out.v.to_bits(), p.vmax.to_bits());
+        assert_eq!(out.w_r.to_bits(), 10.0f64.to_bits());
+        assert_eq!(out.w_l.to_bits(), 10.0f64.to_bits());
+        assert!(!out.saturated);
+        // At the goal: zero distance, so zero commanded speed.
+        let at = controller_step([1.0, 1.0, 0.3], [1.0, 1.0], &p);
+        assert_eq!(at.v.to_bits(), 0.0f64.to_bits());
+        assert!(!at.saturated);
+        // A goal square to the left: the right wheel's raw command
+        // exceeds wmax and is held there, the left wheel's does not, and
+        // `saturated` reports the pre-clamp excess. The clamp is
+        // per wheel: the left command keeps its unscaled value.
+        let turn = controller_step([0.0, 0.0, 0.0], [0.0, 1.0], &p);
+        assert!(turn.saturated);
+        assert_eq!(turn.w_r.to_bits(), p.wmax.to_bits());
+        assert_eq!(turn.w_l.to_bits(), (-4.137_166_941_154_069f64).to_bits());
+        assert!(turn.w_l > -p.wmax, "the left wheel is not at its limit");
     }
 }

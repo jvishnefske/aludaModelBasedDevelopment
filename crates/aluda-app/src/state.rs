@@ -9,6 +9,7 @@ use aluda_ir::Ir;
 use aluda_model::{Diag, Model};
 use aluda_sim::{Recorder, RunReport};
 
+use crate::deploy::DeployState;
 use crate::sim::SimRunner;
 
 /// The built-in model source: the reference robot, embedded so the wasm32
@@ -51,6 +52,8 @@ pub struct AppState {
     pub enabled_signals: Vec<String>,
     /// Scenario executor (background thread natively, per-frame on wasm).
     pub runner: SimRunner,
+    /// The Deploy pane's template, payload and backend ([`crate::deploy`]).
+    pub deploy: DeployState,
 }
 
 impl AppState {
@@ -67,6 +70,7 @@ impl AppState {
             selected_run: None,
             enabled_signals: vec!["x".to_owned(), "y".to_owned()],
             runner: SimRunner::new(),
+            deploy: DeployState::new(),
         };
         state.reparse();
         state
