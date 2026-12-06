@@ -107,6 +107,10 @@ fn clean_cargo(root: &Path, target_dir: &Path) -> Command {
     cmd
 }
 
+/// Env var that opts this check in; see
+/// [`payload_image_builds_for_wasm32`].
+const OPT_IN: &str = "ALUDA_WASM32_CHECK";
+
 /// AL-WEB-02. The pure half of the payload pipeline builds for
 /// `wasm32-unknown-unknown`, the target the browser app is compiled to.
 ///
@@ -115,10 +119,31 @@ fn clean_cargo(root: &Path, target_dir: &Path) -> Command {
 /// matters — a dependency that is `no_std` but not portable compiles on
 /// the host and fails here.
 ///
-/// Uses its own target directory, so the nested build neither waits on
-/// the enclosing cargo's lock nor pollutes its artifacts.
+/// **Opt-in, and it says so when it skips.** A nested build needs its own
+/// target directory, and a third dependency tree is what broke the CI
+/// coverage job: that job already holds an instrumented tree beside two
+/// checkouts, and the runner ran out of disk mid-build
+/// (`No space left on device`). Rather than make the check cheaper and
+/// weaker, it runs where a wasm32 build belongs — the `Wasm + app` CI
+/// job, which sets `ALUDA_WASM32_CHECK=1` — and prints why it did
+/// nothing elsewhere. That is the same shape as the C6 mesh tests, which
+/// skip with a printed reason when no container runtime is there rather
+/// than failing a job that could never have passed.
+///
+/// A skip is never silent: the reason goes to stdout, and
+/// `cargo test -- --nocapture` or a CI log shows it.
 #[test]
 fn payload_image_builds_for_wasm32() {
+    if std::env::var_os(OPT_IN).is_none() {
+        println!(
+            "skipping the wasm32 build check: {OPT_IN} is unset. It needs a \
+             third target directory, which does not fit beside an \
+             instrumented coverage tree on a CI runner. The `Wasm + app` \
+             job sets it; locally run \
+             `{OPT_IN}=1 cargo test -p aluda-payload-image --test purity`."
+        );
+        return;
+    }
     let root = aluda_root();
     let target_dir = root.join("target/aluda-wasm32-check");
     let out = clean_cargo(&root, &target_dir)

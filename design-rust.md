@@ -87,7 +87,7 @@ sections from being confused.
 - [x] AL-FLT-10 a `mwctl` built without the zenoh feature is detected before a target is called reachable — fleet_requires_a_zenoh_capable_mwctl
 - [x] AL-FLT-11 the remote rig's node id is discovered, never defaulted — fleet_node_id_is_not_defaulted
 - [x] AL-WEB-01 producing a deployable image runs with no filesystem and no subprocess — image_production_is_pure
-- [x] AL-WEB-02 the pure half of the payload pipeline builds for wasm32-unknown-unknown — payload_image_builds_for_wasm32
+- [x] AL-WEB-02 the pure half of the payload pipeline builds for wasm32-unknown-unknown (opt-in: `ALUDA_WASM32_CHECK=1`, set by the `Wasm + app` job; skips with a printed reason elsewhere) — payload_image_builds_for_wasm32
 - [x] AL-WEB-03 an image produced by patching the template is byte-identical to a compiler build of the same parameters — template_patching_equals_a_baked_build
 - [x] AL-WEB-04 an ECDSA P-256 signature over the 54-byte commit message verifies against middleware's pinned-key path — p256_commit_signature_verifies
 - [x] AL-WEB-07 the app reports a browser without Web Serial or JSPI as unsupported rather than as a failure — unsupported_browser_is_reported
