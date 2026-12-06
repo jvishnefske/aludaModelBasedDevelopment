@@ -222,8 +222,17 @@ jobs:
       # ships; it has its own coverage gate in its own CI. Without the
       # filter its tree would dominate the number and this floor would
       # move with middleware main rather than with aluda.
+      # `line-tables-only` because coverage maps counters to *lines*, so
+      # full DWARF is dead weight here -- and dead weight that filled the
+      # runner's disk. Measured on this workspace: the instrumented tree
+      # goes from 12 GB to 4.8 GB (single test binaries were 300-537 MB
+      # each; the egui ones link everything), and line coverage comes out
+      # at 82.45% either way. Without it the job dies mid-build with
+      # `No space left on device` before it can report anything.
       - name: Run tests with coverage
         working-directory: aluda
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: cargo llvm-cov --workspace --no-report
 
       - name: Summary

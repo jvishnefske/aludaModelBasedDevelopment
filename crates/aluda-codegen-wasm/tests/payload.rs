@@ -37,6 +37,19 @@ fn built_default() -> &'static BuiltSet {
     BUILT.get_or_init(|| build_set(&default_set(), &scratch("shared")).unwrap())
 }
 
+/// The compiled template, built once and shared by every test that only
+/// needs to patch it.
+///
+/// One build, not one per test: each `build_template` call compiles the
+/// whole `wasm32-unknown-unknown` dependency tree into its output root,
+/// and a tree per test is how the CI coverage job ran out of disk. The
+/// tests below are about `patch`, which is pure — they do not each need
+/// their own compiler run to be independent.
+fn shared_template() -> &'static aluda_codegen_wasm::BuiltTemplate {
+    static TEMPLATE: OnceLock<aluda_codegen_wasm::BuiltTemplate> = OnceLock::new();
+    TEMPLATE.get_or_init(|| aluda_codegen_wasm::build_template(&scratch("template")).unwrap())
+}
+
 /// Capture-only device: records every publish.
 #[derive(Default)]
 struct Board {
@@ -162,10 +175,13 @@ fn payload_mw_channels_section() {
 /// exists at all.
 #[test]
 fn template_patching_equals_a_baked_build() {
-    let template = aluda_codegen_wasm::build_template(&scratch("equiv")).unwrap();
+    let template = shared_template();
+    // One output root for all three oracles, so they share the nested
+    // cargo target dir rather than building the dependency tree thrice.
+    let oracles = scratch("baked");
     for set in parameter_sets() {
         let patched = aluda_payload_image::patch(&template.bytes, &set.params).unwrap();
-        let baked = build_baked(&set, &scratch(&format!("equiv-{}", set.name))).unwrap();
+        let baked = build_baked(&set, &oracles).unwrap();
         let baked_bytes = std::fs::read(&baked.wasm).unwrap();
         assert_eq!(
             patched.len(),
@@ -196,7 +212,7 @@ fn template_patching_equals_a_baked_build() {
 /// once, and nothing else in the image may move when it is rewritten.
 #[test]
 fn the_template_carries_one_locatable_parameter_block() {
-    let template = aluda_codegen_wasm::build_template(&scratch("locate")).unwrap();
+    let template = shared_template();
     let at = aluda_payload_image::locate(&template.bytes).unwrap();
     assert_eq!(at, template.param_offset);
     assert_eq!(
@@ -223,7 +239,7 @@ fn the_template_carries_one_locatable_parameter_block() {
 /// here and not only in the SIL rung.
 #[test]
 fn patched_image_runs_the_patched_parameters() {
-    let template = aluda_codegen_wasm::build_template(&scratch("runs")).unwrap();
+    let template = shared_template();
     let goal = [2.0f64, 1.5];
     let pose = [0.0f64, 0.0, std::f64::consts::FRAC_PI_2];
     let mut seen: Vec<(f64, f64)> = Vec::new();
