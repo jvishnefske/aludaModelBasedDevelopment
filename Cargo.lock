@@ -188,6 +188,8 @@ dependencies = [
  "egui_plot",
  "egui_tiles",
  "js-sys",
+ "libm",
+ "middleware",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

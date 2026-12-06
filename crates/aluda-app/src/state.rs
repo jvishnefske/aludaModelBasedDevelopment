@@ -10,6 +10,7 @@ use aluda_model::{Diag, Model};
 use aluda_sim::{Recorder, RunReport};
 
 use crate::deploy::DeployState;
+use crate::live::{self, LiveState};
 use crate::sim::SimRunner;
 
 /// The built-in model source: the reference robot, embedded so the wasm32
@@ -54,6 +55,9 @@ pub struct AppState {
     pub runner: SimRunner,
     /// The Deploy pane's template, payload and backend ([`crate::deploy`]).
     pub deploy: DeployState,
+    /// Live telemetry from a node, in its own [`Recorder`] beside the
+    /// simulated runs ([`crate::live`]).
+    pub live: LiveState,
 }
 
 impl AppState {
@@ -71,9 +75,62 @@ impl AppState {
             enabled_signals: vec!["x".to_owned(), "y".to_owned()],
             runner: SimRunner::new(),
             deploy: DeployState::new(),
+            live: LiveState::new(),
         };
         state.reparse();
         state
+    }
+
+    /// The simulated run a live trace is held against: whichever run the
+    /// Scope has selected, else the first completed one.
+    ///
+    /// Deliberately the *selected* run rather than a fixed scenario: the
+    /// operator decides what the live node is supposed to be doing, and a
+    /// comparison against a run they are not looking at would be a
+    /// verdict about something else.
+    #[must_use]
+    pub fn live_baseline(&self) -> Option<live::Baseline<'_>> {
+        let run = self
+            .selected_run
+            .as_deref()
+            .and_then(|name| self.result_for(name))
+            .or_else(|| self.results.first())?;
+        // `t_end` as the run itself recorded it, not as the scenario
+        // declared it: what the live trace is compared against is the
+        // trace that exists.
+        let span_s = run
+            .recorder
+            .trace("x")
+            .and_then(|t| t.last().map(|&(t, _)| t))
+            .unwrap_or(0.0);
+        Some(live::Baseline {
+            name: &run.name,
+            report: &run.report,
+            span_s,
+        })
+    }
+
+    /// What the live trace is worth against the simulation
+    /// ([`live::compare`]).
+    ///
+    /// The goal and `wmax` come from the same resolution the Deploy pane
+    /// would deploy with ([`crate::deploy::resolved_params`] and the
+    /// selected scenario), so the metrics are computed against the
+    /// parameters the node is actually running rather than the reference
+    /// defaults.
+    #[must_use]
+    pub fn live_comparison(&self) -> live::Comparison {
+        let params = crate::deploy::resolved_params(self);
+        let goal = crate::deploy::selected_scenario(self)
+            .and_then(|s| s.goal)
+            .unwrap_or(aluda_sim::robot::DEFAULT_GOAL);
+        let metrics = self.live.metrics(goal, params.wmax);
+        live::compare(
+            metrics.as_ref(),
+            self.live_baseline(),
+            self.live.covered_s(),
+            &live::LIVE_WATCH,
+        )
     }
 
     /// Re-run `parse_with_diags` and `lower` over [`Self::source`], merging

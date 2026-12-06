@@ -687,19 +687,54 @@ server does neither.
 
 ### M9 — the browser to a remote node
 
-Still rests on a premise that is not in the code (§5.3): there is no
-browser↔mesh path in middleware today. M8 does not change that — a Web
-Serial deploy never touches the mesh — so M9 still decides the transport
-before it builds anything. §10 is that decision, written as a proposal
-with its blast radius, so M9 starts from a design rather than from the
-premise it was proposed with.
+**The transport is decided and built.** It is `mw-wsgw`, a top-level
+middleware service: a server-side terminating endpoint holding a normal
+`tool-*` mesh identity, authenticating a page by an OIDC bearer that buys
+a one-time ticket, and signing nothing. §10 is the proposal it came from
+and §11 is the five places that proposal was wrong; `middleware/docs/wsgw.md`
+is the service itself, and it is authoritative on the protocol, the
+ticket exchange, the bounds, the measured latency and the two silent
+gates. §5.3 ("undecided, on purpose") is superseded by both.
 
-Also still open upstream: the PKI's production ceremony has not been
-run, and nothing is enrolled on the mesh yet.
+What landed on **this** side, with AL-WEB-12/13/15/16/17/18:
 
-Live telemetry into the Scope pane rides on whatever that connection
-turns out to be; it is scheduled with M9 rather than ahead of it, so it
-is not built twice.
+* `deploy::DeployTarget` — `WebSerial` or `RemoteNode { base_url, node }`
+  as data beside the `DeployBackend` seam, modelled on `CtlLink` for the
+  reasons that file gives. The capability question became per target: a
+  remote deploy needs a secure context (`crypto.subtle` signs the commit)
+  and an endpoint, and needs neither Web Serial nor JSPI — so Safari and
+  Firefox, which M8 reports as unable to deploy, can deploy to a node.
+* Live telemetry in the Scope pane: a second `Recorder` on `AppState`,
+  polled from `AludaApp::show` beside the deploy's event stream, drawn as
+  a second line per unit group through the same SIM-09 decimation.
+  Bounded at 15,001 samples per trace, and it says when it stops.
+* A verdict against the **simulated run**, not a golden file: there is no
+  filesystem in a browser. It reuses `verdict.rs`'s row shape and its
+  three rules, judges the §7.5 trajectory rows and reports the timing
+  rows, because the page does not close the loop — the node's payload
+  does, at its own cadence.
+* A measured round trip, summarised by `aluda_sim::stats::Summary` (moved
+  out of `plant.rs`, which re-exports it) so the browser figure uses the
+  **same** nearest-rank p95 rule as the C5 and C6 figures in §4.
+
+**No rung is claimed, and none is reserved.** §7 of
+`middleware/docs/wsgw.md` measures the endpoint at 1.014 ms mean round
+trip, 2.304 ms p99 and 3.261 ms max through a real router and a real
+node, release builds both ends, at a 10 ms cadence — which makes a 10 ms
+`Ts` *look* sustainable with roughly four times the p99 as headroom. It
+has not been run: no closed loop against the goldens has crossed this
+endpoint. §10.4's property 5 already says what a rung claimed without
+that measurement would be worth — "reporting a trajectory pass while the
+latency budget is blown is a failure, not an average" — and §7 upstream
+says the same about its own numbers. What is claimed is a signed deploy
+and read-only telemetry, and the pane says so in those words.
+
+Also still open upstream, and unchanged by this increment: the PKI's
+production ceremony has not been run and nothing is enrolled on the mesh;
+the `mw-deploy.js` bundle has to be rebuilt with the mesh exports before
+a page can reach the endpoint at all (`docs/middleware-pin.md`); and the
+realm, router and ingress deltas in `middleware/docs/wsgw.md` §6 are a
+deployment repository's, not this one's.
 
 ---
 
@@ -860,3 +895,88 @@ pane's `DeployBackend` gains a second implementation that targets the
 endpoint instead of a serial port, and the Scope pane gains a live trace
 source. The payload generation, the signing and the evidence builder are
 unchanged.
+
+---
+
+## 11. What M9 built, and where §10 was wrong
+
+§10 was a proposal. Five things changed when it met the code, and they are
+recorded here rather than edited into §10 silently — a design document whose
+rejected alternatives quietly become the shipped ones teaches nobody anything.
+
+### 11.1 Not `tools/mw-wsgw`, and not a `middleware` feature
+
+`tools/` in middleware holds operator CLIs (`mwctl`, `mw`, `mw-pki`,
+`mw-key`); services are top-level (`service/`, `gateway/`, `posix-node/`,
+`updates/`). `updates/` is the precedent this follows exactly: a top-level
+tokio+rustls network service depending on `middleware` with zenoh features
+and on `mwctl` for its device operations.
+
+So it is a top-level `wsgw/` crate, `mw-wsgw`, with **no new feature on
+`middleware` at all** — which is better than §10's "a `wsgw` cargo feature
+that must stay off by default", because a separate crate cannot be switched
+on by accident.
+
+### 11.2 The protocol is the serial protocol, not a `RequestClient`
+
+§10 proposed the browser client as a `RequestClient` (`request(key, body)`),
+on the grounds that `trustedUpload` would then work over it unchanged. That
+is the right goal and the wrong seam: `trustedUpload` takes a
+`DeviceClient`, which is built over *byte streams*, not over a request
+function.
+
+What actually keeps one implementation of upload is carrying the
+**frame protocol itself** over the socket as binary messages, and giving the
+page a `PortLike` adapter — the shape `deploy({ port })` already injects in
+its tests. `DeviceClient`, `trustedUpload` and the published `deploy()` then
+run over the mesh with nothing forked, which is more than §10 promised.
+
+It also means the endpoint parses a frame only far enough to read a key and
+a correlation id, so the signature bytes pass through opaque. The transport
+property §10.4 asked for is a consequence of the protocol choice rather than
+a discipline someone has to maintain.
+
+### 11.3 A one-time ticket, because a browser cannot set a header
+
+§10 did not say how the bearer token reaches the endpoint, and the obvious
+answer does not exist: `new WebSocket(url)` takes a URL and a subprotocol
+list, and there is no `Authorization`. A token in the query string lands in
+access logs; a token in `Sec-WebSocket-Protocol` lands in the same places.
+
+So the bearer is checked on a `POST /api/session` — where `fetch` *can* set
+a header — and buys a single-use 30-second ticket, bound to the node and to
+the token's own expiry, which is what appears in the WebSocket URL. The
+reasoning is in `middleware/wsgw/src/ticket.rs`; the point is that a leaked
+log line is then worth nothing.
+
+### 11.4 No reconnect
+
+§10's blast-radius table said the browser client would do "reconnect". It
+must not, and this is the same lesson as §6.1: a transport that silently
+reconnects mid-upload resends a signed commit, and the node refuses a replay.
+A dropped connection is reported and the operator reconnects. Retrying a
+non-idempotent signed request behind the caller's back is exactly the class
+of bug that made the C5 rig look flaky.
+
+### 11.5 Telemetry is two changes, not one
+
+§10.4's key allowlist listed `app/**` as the read side. A zenoh ACL rule
+covers a message only if the rule's key expression *includes* it, so a
+router rule granting `app/proc/*/state` does not grant `app/**` — and this
+rig already knows that, because `tests/support/router_config.rs` widens its
+own test router to `app/robot/**` for exactly this reason (§4).
+
+The endpoint's telemetry allowlist is therefore **empty by default**: a
+deployment names the expressions it means *and* the router is changed to
+grant them to the endpoint's certificate. Defaulting it to all of `app/`
+would have made the endpoint's own list wider than the ACL, which is the one
+thing §10.4 property 3 says it must not be.
+
+### 11.6 PKCS#11 for the mesh identity: not possible
+
+`middleware::zenoh::ClientTls` is three PEM file paths and zenoh 1.10 reads
+them from the endpoint's own configuration; rustls has no PKCS#11 provider.
+The endpoint's mesh identity is therefore a file-backed key, as §6's failure
+table already records for `mwctl`. A token key remains right for *payload
+signing* — but this endpoint never signs, so it holds no signing key at all,
+which is a better answer than a token-held one.

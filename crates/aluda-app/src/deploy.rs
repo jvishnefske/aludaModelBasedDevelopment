@@ -34,7 +34,127 @@ use aluda_payload_image::{ImageError, image_sha256, patch, standard_binding};
 use aluda_robot_core::CtrlParams;
 use eframe::egui;
 
+use crate::remote;
 use crate::state::AppState;
+
+/// Where a deploy goes.
+///
+/// An **enum, not a trait**, for the reason `aluda_hil::link::CtlLink`'s
+/// module docs give for the rig's two transports: there are exactly two
+/// destinations, the difference between them is pure data (a port the
+/// browser chooses, or an endpoint address and a node id), and there is no
+/// behaviour here to dispatch — the behaviour lives behind
+/// [`DeployBackend`], which is one implementation either way because the
+/// upload sequence is middleware's and must not be forked. Keeping both
+/// arms in one place also means one test can pin both transports' names
+/// side by side, which is the property that makes the Web Serial path safe
+/// to refactor: a transport name that drifts by one token is a different
+/// line in an evidence record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeployTarget {
+    /// The board on this desk, over `navigator.serial` (M8, AL-WEB-01..11).
+    WebSerial,
+    /// A node on the fleet mesh, through the authenticated `mw-wsgw`
+    /// endpoint (M9). The endpoint terminates the page's connection and
+    /// speaks the mesh on its own behalf; it **never signs anything**, so
+    /// the node still verifies every deploy against the key it pinned
+    /// (`middleware/docs/wsgw.md` §1).
+    RemoteNode {
+        /// The endpoint's base URL, e.g. `https://wsgw.example.com`. The
+        /// page posts its bearer here for a one-time ticket; the socket
+        /// URL is middleware's to build, not this side's.
+        base_url: String,
+        /// The node to reach: 16 lowercase hex digits.
+        node: String,
+    },
+}
+
+impl DeployTarget {
+    /// A remote target for `node` through `base_url`.
+    #[must_use]
+    pub fn remote(base_url: impl Into<String>, node: impl Into<String>) -> Self {
+        DeployTarget::RemoteNode {
+            base_url: base_url.into(),
+            node: node.into(),
+        }
+    }
+
+    /// The transport name the UI shows and any evidence would carry.
+    ///
+    /// Named like `CtlLink::transport`'s `"serial-pty"` / `"zenoh-mtls"`,
+    /// because these are read side by side with those.
+    #[must_use]
+    pub fn transport(&self) -> &'static str {
+        match self {
+            DeployTarget::WebSerial => "web-serial",
+            DeployTarget::RemoteNode { .. } => "wsgw-mesh",
+        }
+    }
+
+    /// The endpoint address, for the target that has one.
+    #[must_use]
+    pub fn base_url(&self) -> Option<&str> {
+        match self {
+            DeployTarget::WebSerial => None,
+            DeployTarget::RemoteNode { base_url, .. } => Some(base_url),
+        }
+    }
+
+    /// The node id this target names, for the target that names one.
+    ///
+    /// Web Serial does not: a port reaches exactly one board, and which
+    /// node it is is something the board reports
+    /// ([`DeployOutcome::node_id`]) rather than something the page picks.
+    #[must_use]
+    pub fn node(&self) -> Option<&str> {
+        match self {
+            DeployTarget::WebSerial => None,
+            DeployTarget::RemoteNode { node, .. } => Some(node),
+        }
+    }
+
+    /// Whether this target goes through the endpoint.
+    #[must_use]
+    pub fn is_remote(&self) -> bool {
+        matches!(self, DeployTarget::RemoteNode { .. })
+    }
+
+    /// Why this target is not usable as configured, or `None`.
+    ///
+    /// Only the address is judged here, with the page's mirror of
+    /// middleware's own checks ([`crate::remote::endpoint_problem`],
+    /// [`crate::remote::node_problem`]): the endpoint re-checks everything
+    /// and is the authority.
+    #[must_use]
+    pub fn configuration_problem(&self) -> Option<String> {
+        match self {
+            DeployTarget::WebSerial => None,
+            DeployTarget::RemoteNode { base_url, node } => {
+                remote::endpoint_problem(base_url).or_else(|| remote::node_problem(node))
+            }
+        }
+    }
+
+    /// One line naming the destination, as the pane and the live trace
+    /// header show it.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            DeployTarget::WebSerial => "web-serial · the board on this desk".to_owned(),
+            DeployTarget::RemoteNode { base_url, node } => {
+                format!("wsgw-mesh · node {node} through {base_url}")
+            }
+        }
+    }
+}
+
+impl Default for DeployTarget {
+    /// Web Serial: what M8 shipped, and what a page with no endpoint
+    /// configured can still do.
+    fn default() -> Self {
+        DeployTarget::WebSerial
+    }
+}
 
 /// What this browser can do.
 ///
@@ -42,6 +162,13 @@ use crate::state::AppState;
 /// Firefox nor any iOS browser has either, and that is a browser decision
 /// rather than a missing feature detection, so the pane reports it as an
 /// unsupported browser and not as a failure (AL-WEB-07).
+///
+/// The questions are **per target**: [`Self::can_deploy`] stays the Web
+/// Serial question it has always been (two tests assert its message
+/// verbatim), and [`Self::can_deploy_to`] asks the one that belongs to the
+/// selected [`DeployTarget`]. A remote deploy needs neither Web Serial nor
+/// JSPI — the frames go over a WebSocket, and the suspending the loader
+/// sequence needs is JavaScript's own, not wasm's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     /// `navigator.serial` exists: the page can open the board's port.
@@ -52,6 +179,12 @@ pub struct Capabilities {
     /// The page is a secure context (https or localhost), without which
     /// `crypto.subtle` — and so commit signing — is unavailable.
     pub secure_context: bool,
+    /// `WebSocket` exists: the page can reach the `mw-wsgw` endpoint.
+    ///
+    /// Universally true in every browser of the last decade, and asked
+    /// anyway — it is the one API the remote target cannot do without, and
+    /// a capability nobody checks is a capability nobody can report.
+    pub web_socket: bool,
 }
 
 impl Capabilities {
@@ -61,6 +194,7 @@ impl Capabilities {
         web_serial: false,
         jspi: false,
         secure_context: false,
+        web_socket: false,
     };
 
     /// Everything available: Chrome or Edge on the desktop, over https.
@@ -68,12 +202,64 @@ impl Capabilities {
         web_serial: true,
         jspi: true,
         secure_context: true,
+        web_socket: true,
     };
 
-    /// Whether an in-page deploy can be attempted at all.
+    /// A browser that has no Web Serial and no JSPI but can still reach an
+    /// endpoint: Safari, Firefox, anything on iOS, over https.
+    ///
+    /// This combination is the reason the capability question became
+    /// per-target: M8 reported it as "cannot deploy", and with an endpoint
+    /// configured it can.
+    pub const REMOTE_ONLY: Self = Self {
+        web_serial: false,
+        jspi: false,
+        secure_context: true,
+        web_socket: true,
+    };
+
+    /// Whether an in-page deploy **over Web Serial** can be attempted at
+    /// all. Unchanged since M8, and deliberately so: it is what
+    /// [`unsupported_message`] explains.
     #[must_use]
     pub fn can_deploy(self) -> bool {
         self.web_serial && self.jspi && self.secure_context
+    }
+
+    /// Whether a deploy to `target` can be attempted.
+    #[must_use]
+    pub fn can_deploy_to(self, target: &DeployTarget) -> bool {
+        match target {
+            DeployTarget::WebSerial => self.can_deploy(),
+            DeployTarget::RemoteNode { .. } => {
+                self.secure_context
+                    && self.web_socket
+                    && target.configuration_problem().is_none()
+            }
+        }
+    }
+
+    /// What `target` is missing, named as the user should read them.
+    #[must_use]
+    pub fn missing_for(self, target: &DeployTarget) -> Vec<String> {
+        match target {
+            DeployTarget::WebSerial => {
+                self.missing().into_iter().map(str::to_owned).collect()
+            }
+            DeployTarget::RemoteNode { .. } => {
+                let mut missing = Vec::new();
+                if !self.secure_context {
+                    missing.push("a secure context (https or localhost)".to_owned());
+                }
+                if !self.web_socket {
+                    missing.push("WebSockets".to_owned());
+                }
+                if let Some(problem) = target.configuration_problem() {
+                    missing.push(problem);
+                }
+                missing
+            }
+        }
     }
 
     /// The missing capabilities, named as the user should read them.
@@ -116,6 +302,38 @@ pub fn unsupported_message(caps: Capabilities) -> String {
     )
 }
 
+/// Why a deploy to `target` is not available, or `""` when it is.
+///
+/// Web Serial keeps [`unsupported_message`] verbatim: it is a browser
+/// limitation with a known shape, and two tests assert its wording word
+/// for word. The remote arm is a different sentence because it is a
+/// different situation — nothing about the browser is wrong, something
+/// about the page's configuration (or its sign-in) is incomplete — and
+/// reading the Web Serial message there would send the operator looking
+/// for Chrome.
+#[must_use]
+pub fn target_refusal(caps: Capabilities, target: &DeployTarget) -> String {
+    match target {
+        DeployTarget::WebSerial => unsupported_message(caps),
+        DeployTarget::RemoteNode { .. } => {
+            let missing = caps.missing_for(target);
+            let (list, verb) = match missing.split_last() {
+                None => return String::new(),
+                Some((last, [])) => (last.clone(), "is"),
+                Some((last, head)) => (format!("{} and {last}", head.join(", ")), "are"),
+            };
+            format!(
+                "this page cannot deploy to a remote node yet: {list} {verb} missing. A \
+                 remote deploy needs neither Web Serial nor JSPI — the frames cross a \
+                 WebSocket — so any browser can do it, given a secure context (the commit \
+                 is signed in the page with `crypto.subtle`) and an endpoint to reach. \
+                 Everything else works as usual: editing, simulation and payload \
+                 generation are all in-page."
+            )
+        }
+    }
+}
+
 /// Lower-case hex of `bytes` — how every digest in this pane is shown.
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
@@ -144,6 +362,14 @@ pub struct DeployRequest {
     /// losing it means a trip to the board with BOOT held. A key
     /// already in the store is used as it is and this is ignored.
     pub passphrase: String,
+    /// Where these bytes go: the board on this desk, or a node through
+    /// the endpoint.
+    ///
+    /// Part of the request rather than backend state because it is part
+    /// of what was asked for — the same image to two destinations is two
+    /// deploys, and a test asserting what the pane deployed has to be
+    /// able to see which one it was.
+    pub target: DeployTarget,
 }
 
 /// What a finished deploy did, as the device and the key store reported it.
@@ -177,6 +403,14 @@ pub enum DeployEvent {
     Done(DeployOutcome),
     /// The deploy did not finish, with the reason as the user should see it.
     Failed(String),
+    /// The sign-in moved on: a prompt to show, a token held, or a
+    /// refusal in the provider's own words.
+    ///
+    /// On the same event stream as a deploy's progress because it comes
+    /// from the same place (one JavaScript boundary, one polled queue),
+    /// and because a sign-in that expires *during* a deploy has to arrive
+    /// in order with the deploy's own events.
+    SignedIn(SignIn),
 }
 
 /// The signing-and-uploading half of a deploy.
@@ -192,6 +426,13 @@ pub trait DeployBackend {
     /// [`Self::poll`]; a backend that cannot deploy at all reports that as
     /// a [`DeployEvent::Failed`] rather than refusing silently.
     fn start(&mut self, req: DeployRequest);
+
+    /// Begin a device-grant sign-in to `issuer` for the remote target.
+    ///
+    /// Progress arrives as [`DeployEvent::SignedIn`]. A backend with no
+    /// provider to talk to reports that the same way — a refusal, not
+    /// silence.
+    fn sign_in(&mut self, issuer: &str);
 
     /// The next event, or `None` when nothing has happened since the last
     /// call.
@@ -411,15 +652,16 @@ impl Generated {
         })
     }
 
-    /// The request this payload would be deployed as, with the
-    /// passphrase a first-use key creation needs.
+    /// The request this payload would be deployed as: the bytes, the
+    /// passphrase a first-use key creation needs, and where it goes.
     #[must_use]
-    pub fn request(&self, passphrase: &str) -> DeployRequest {
+    pub fn request(&self, passphrase: &str, target: DeployTarget) -> DeployRequest {
         DeployRequest {
             image: self.image.clone(),
             binding: self.binding.clone(),
             sha256: self.sha256,
             passphrase: passphrase.to_owned(),
+            target,
         }
     }
 }
@@ -451,6 +693,53 @@ pub struct DeployState {
     /// protects the backup file, and a copy of it beside that file would
     /// make the encryption decorative.
     pub passphrase: String,
+    /// Where the next deploy goes ([`DeployTarget`]).
+    pub target: DeployTarget,
+    /// The endpoint address the remote target is edited through, kept
+    /// even while Web Serial is selected so switching back and forth
+    /// does not lose it.
+    pub endpoint: String,
+    /// The node id, likewise.
+    pub node: String,
+    /// The OIDC issuer the page signs in to for the endpoint.
+    pub issuer: String,
+    /// How the sign-in stands ([`SignIn`]).
+    pub sign_in: SignIn,
+}
+
+/// How the page's sign-in to the endpoint's identity provider stands.
+///
+/// Nothing is persisted: middleware's `OidcSession` keeps the access token
+/// in memory for the life of the page and no refresh token at all (a
+/// credential in web storage is readable by any script on the origin), so
+/// a reload is a new sign-in and this enum is the whole of what aluda
+/// knows about it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SignIn {
+    /// No sign-in has been attempted, or the last one was forgotten.
+    #[default]
+    Out,
+    /// Asked for, and the provider has not answered with a code yet.
+    Starting,
+    /// A device-grant prompt is on screen and the page is polling.
+    Prompt {
+        /// The code the operator types at the provider.
+        user_code: String,
+        /// Where they type it.
+        verification_uri: String,
+    },
+    /// There is a token worth sending.
+    In,
+    /// The sign-in did not complete, in the provider's own words.
+    Failed(String),
+}
+
+impl SignIn {
+    /// Whether a bearer is available for a session.
+    #[must_use]
+    pub fn is_in(&self) -> bool {
+        matches!(self, SignIn::In)
+    }
 }
 
 impl DeployState {
@@ -476,7 +765,43 @@ impl DeployState {
             result: None,
             in_flight: false,
             passphrase: String::new(),
+            target: DeployTarget::default(),
+            endpoint: String::new(),
+            node: String::new(),
+            issuer: String::new(),
+            sign_in: SignIn::Out,
         }
+    }
+
+    /// Select `target`, keeping the remote fields so switching back is
+    /// not a retype.
+    pub fn select_target(&mut self, target: DeployTarget) {
+        if let DeployTarget::RemoteNode { base_url, node } = &target {
+            self.endpoint = base_url.clone();
+            self.node = node.clone();
+        }
+        self.target = target;
+    }
+
+    /// The remote target the endpoint and node fields currently describe.
+    #[must_use]
+    pub fn edited_remote(&self) -> DeployTarget {
+        DeployTarget::remote(self.endpoint.trim(), self.node.trim())
+    }
+
+    /// Start a sign-in to [`Self::issuer`], or refuse an empty one here
+    /// rather than letting the provider refuse it a round trip later.
+    pub fn begin_sign_in(&mut self) {
+        let issuer = self.issuer.trim().to_owned();
+        if let Some(problem) = remote::endpoint_problem(&issuer) {
+            // The issuer is checked with the endpoint's own URL rule:
+            // it is where a token is posted, so it carries the same
+            // requirement.
+            self.sign_in = SignIn::Failed(problem);
+            return;
+        }
+        self.sign_in = SignIn::Starting;
+        self.backend.sign_in(&issuer);
     }
 
     /// Advance the template load and drain the backend's events.
@@ -498,6 +823,7 @@ impl DeployState {
                     self.in_flight = false;
                     self.result = Some(Err(text));
                 }
+                DeployEvent::SignedIn(state) => self.sign_in = state,
             }
         }
         if self.in_flight {
@@ -531,6 +857,20 @@ impl DeployState {
         }
     }
 
+    /// How the last failure should be read: a sign-in to redo, or a
+    /// transport that failed ([`remote::Refusal`]).
+    ///
+    /// `None` when nothing failed. The distinction matters because both
+    /// arrive as the same [`DeployEvent::Failed`] text and they need
+    /// opposite things from the operator (AL-WEB-16).
+    #[must_use]
+    pub fn refusal(&self) -> Option<remote::Refusal> {
+        match &self.result {
+            Some(Err(text)) => Some(remote::classify_refusal(text)),
+            _ => None,
+        }
+    }
+
     /// Hand the generated payload to the backend to sign and upload.
     pub fn deploy(&mut self) {
         let Some(generated) = &self.generated else {
@@ -541,11 +881,33 @@ impl DeployState {
             ));
             return;
         };
+        // Both of these are gated in the pane too; refused here as well
+        // because `deploy()` is public and an upload that starts without
+        // an address or without a bearer fails half way through a
+        // sequence that is not safe to retry.
+        if let Some(problem) = self.target.configuration_problem() {
+            self.result = Some(Err(problem));
+            return;
+        }
+        if self.target.is_remote() && !self.sign_in.is_in() {
+            // Worded as middleware's own `OidcSession::token` refusal
+            // ends, so `remote::classify_refusal` reads it as a sign-in
+            // to redo rather than as a node that is not answering.
+            self.result = Some(Err(format!(
+                "not signed in to the endpoint{}: sign in first",
+                match self.target.base_url() {
+                    Some(url) if !url.is_empty() => format!(" at {url}"),
+                    _ => String::new(),
+                }
+            )));
+            return;
+        }
         self.progress = None;
         self.notes.clear();
         self.result = None;
         self.in_flight = true;
-        self.backend.start(generated.request(&self.passphrase));
+        let request = generated.request(&self.passphrase, self.target.clone());
+        self.backend.start(request);
     }
 }
 
@@ -624,6 +986,16 @@ pub const NATIVE_REFUSAL: &str = "the desktop build has no Web Serial: deploy fr
      Chrome or Edge page, or run `aluda deploy` (rungs C5/C6), which signs and uploads \
      the same bytes over the serial loader or the mTLS mesh";
 
+/// Why the desktop build does not sign in to the endpoint's provider.
+///
+/// Not a stub: the device grant needs a browser to show the prompt in,
+/// and the desktop path to a remote node is `mwctl`'s own sign-in, which
+/// already exists and holds its token where a page cannot.
+#[cfg(not(target_arch = "wasm32"))]
+pub const NATIVE_SIGN_IN_REFUSAL: &str = "the desktop build has no browser sign-in: `mwctl` \
+     signs in with the same device grant and reaches a node over the mTLS mesh directly, \
+     which needs no endpoint at all";
+
 /// The desktop backend: no Web Serial, no JSPI, and a `start` that says
 /// where deploying from the desktop actually happens.
 ///
@@ -635,7 +1007,10 @@ pub const NATIVE_REFUSAL: &str = "the desktop build has no Web Serial: deploy fr
 mod native {
     use std::collections::VecDeque;
 
-    use super::{Capabilities, DeployBackend, DeployEvent, DeployRequest, NATIVE_REFUSAL};
+    use super::{
+        Capabilities, DeployBackend, DeployEvent, DeployRequest, NATIVE_REFUSAL,
+        NATIVE_SIGN_IN_REFUSAL, SignIn,
+    };
 
     /// See the module docs.
     #[derive(Default)]
@@ -651,6 +1026,12 @@ mod native {
         fn start(&mut self, _req: DeployRequest) {
             self.events
                 .push_back(DeployEvent::Failed(NATIVE_REFUSAL.to_owned()));
+        }
+
+        fn sign_in(&mut self, _issuer: &str) {
+            self.events.push_back(DeployEvent::SignedIn(SignIn::Failed(
+                NATIVE_SIGN_IN_REFUSAL.to_owned(),
+            )));
         }
 
         fn poll(&mut self) -> Option<DeployEvent> {
@@ -670,7 +1051,10 @@ mod web {
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::prelude::*;
 
-    use super::{Capabilities, DeployBackend, DeployEvent, DeployOutcome, DeployRequest};
+    use super::{
+        Capabilities, DeployBackend, DeployEvent, DeployOutcome, DeployRequest, DeployTarget,
+        SignIn,
+    };
 
     /// The JavaScript side of the deploy seam.
     ///
@@ -705,6 +1089,40 @@ mod web {
     ///   onEvent: (e: AludaDeployEvent) => void,
     ///   passphrase?: string,
     /// ): Promise<unknown>;
+    ///
+    /// // M9, the endpoint. Same rules, same event shape.
+    /// export function aludaRemoteCapabilities(): {
+    ///   webSocket: boolean;      // typeof WebSocket === "function"
+    ///   secureContext: boolean;  // globalThis.isSecureContext
+    /// };
+    ///
+    /// export function aludaSignIn(
+    ///   issuer: string,
+    ///   onPrompt: (p: { kind: "prompt"; userCode: string; verificationUri: string }
+    ///                 | { kind: "signedIn" }
+    ///                 | { kind: "failed"; text: string }) => void,
+    /// ): Promise<unknown>;
+    ///
+    /// export function aludaDeployRemote(opts: {
+    ///   image: Uint8Array;
+    ///   binding: Uint8Array;
+    ///   onEvent: (e: AludaDeployEvent) => void;
+    ///   passphrase?: string;
+    ///   baseUrl: string;
+    ///   node: string;
+    /// }): Promise<unknown>;
+    ///
+    /// export function aludaMonitor(opts: {
+    ///   baseUrl: string;
+    ///   node: string;
+    ///   onSample: (s: { key: string; payload: Uint8Array; atMs: number }) => void;
+    ///   onReady: (r: { node: string; abi: number; keys: string[]; telemetry: string[] }) => void;
+    ///   onProbe: (ms: number) => void;
+    ///   onClosed: (reason?: string) => void;
+    /// }): { probe(): void; close(): void };
+    ///
+    /// export function aludaMonitorProbe(handle: unknown): void;
+    /// export function aludaMonitorClose(handle: unknown): void;
     /// ```
     ///
     /// The promise's resolved value is ignored: the outcome is the `done`
@@ -758,10 +1176,44 @@ mod web {
     /// `index.html`'s `rel="copy-file"` puts `aluda-deploy.js` — rather
     /// than by wasm-bindgen at build time. One copy of the file, the one
     /// the page ships, and a Rust side that compiles either way.
+    ///
+    /// # The M9 additions, and the rules they inherit
+    ///
+    /// `aludaRemoteCapabilities` is bound by exactly the
+    /// `aludaCapabilities` rules: synchronous, pure, cheap, called every
+    /// frame, and it never throws. It reports what the *browser* has and
+    /// nothing about how the page was built or where it is pointed — so
+    /// neither a missing bundle nor an unconfigured endpoint appears
+    /// there.
+    ///
+    /// `aludaDeployRemote` resolves the same outcome shape and emits
+    /// exactly one terminal event before its promise settles, like
+    /// `aludaDeploy`. It must reach the node through middleware's own
+    /// adapter (`web/src/mesh/wsgw.ts` `wsgwPort`), which presents the
+    /// endpoint as the byte-stream `PortLike` the published `deploy()`
+    /// already injects in its tests — so `trustedUpload` and `deploy()`
+    /// run over the mesh **unchanged** and there stays exactly one
+    /// implementation of the upload sequence. A second one in
+    /// `aluda-deploy.js` would be the one thing this boundary exists to
+    /// prevent.
+    ///
+    /// A bundle that is absent, or present but too old to export the mesh
+    /// adapter, is a terminal `failed` event carrying build instructions —
+    /// never an unsupported-browser report, by the rule above.
+    ///
+    /// `aludaMonitor` returns an opaque handle; `aludaMonitorProbe` and
+    /// `aludaMonitorClose` act on it. The handle is opaque because the
+    /// Rust side has no business reaching into a JS object's methods, and
+    /// `probe` is one attempt with no retry — a resent request would be
+    /// measured inside the same round trip and the figure would be a
+    /// fiction.
     #[wasm_bindgen(raw_module = "./aluda-deploy.js")]
     extern "C" {
         #[wasm_bindgen(js_name = "aludaCapabilities")]
         fn aluda_capabilities() -> JsValue;
+
+        #[wasm_bindgen(js_name = "aludaRemoteCapabilities")]
+        fn aluda_remote_capabilities() -> JsValue;
 
         #[wasm_bindgen(js_name = "aludaDeploy")]
         fn aluda_deploy(
@@ -770,6 +1222,12 @@ mod web {
             on_event: &js_sys::Function,
             passphrase: &str,
         ) -> js_sys::Promise;
+
+        #[wasm_bindgen(js_name = "aludaDeployRemote")]
+        fn aluda_deploy_remote(options: &JsValue) -> js_sys::Promise;
+
+        #[wasm_bindgen(js_name = "aludaSignIn")]
+        fn aluda_sign_in(issuer: &str, on_prompt: &js_sys::Function) -> js_sys::Promise;
     }
 
     /// A field of a JS object, or `JsValue::UNDEFINED`.
@@ -874,11 +1332,51 @@ mod web {
     impl DeployBackend for WebDeploy {
         fn capabilities(&self) -> Capabilities {
             let caps = aluda_capabilities();
+            // Two synchronous, pure calls per frame rather than one
+            // widened object: the Web Serial answer is M8's, unchanged,
+            // and the remote answer is a different question that a
+            // browser without Web Serial still answers yes to.
+            let remote = aluda_remote_capabilities();
             Capabilities {
                 web_serial: field(&caps, "webSerial").as_bool().unwrap_or(false),
                 jspi: field(&caps, "jspi").as_bool().unwrap_or(false),
                 secure_context: field(&caps, "secureContext").as_bool().unwrap_or(false),
+                web_socket: field(&remote, "webSocket").as_bool().unwrap_or(false),
             }
+        }
+
+        fn sign_in(&mut self, issuer: &str) {
+            let sink = Rc::clone(&self.events);
+            let on_prompt = Closure::<dyn FnMut(JsValue)>::new(move |value: JsValue| {
+                let kind = string_field(&value, "kind").unwrap_or_default();
+                let state = match kind.as_str() {
+                    "prompt" => SignIn::Prompt {
+                        user_code: string_field(&value, "userCode").unwrap_or_default(),
+                        verification_uri: string_field(&value, "verificationUri")
+                            .unwrap_or_default(),
+                    },
+                    "signedIn" => SignIn::In,
+                    // Anything else, including contract drift, is a
+                    // refusal: a sign-in whose state is unknown must not
+                    // read as a token in hand.
+                    _ => SignIn::Failed(
+                        string_field(&value, "text")
+                            .unwrap_or_else(|| format!("the sign-in reported `{kind}`")),
+                    ),
+                };
+                sink.borrow_mut().push_back(DeployEvent::SignedIn(state));
+            });
+            let promise = aluda_sign_in(issuer, on_prompt.as_ref().unchecked_ref());
+            let events = Rc::clone(&self.events);
+            wasm_bindgen_futures::spawn_local(async move {
+                let settled = wasm_bindgen_futures::JsFuture::from(promise).await;
+                drop(on_prompt);
+                if let Err(e) = settled {
+                    events
+                        .borrow_mut()
+                        .push_back(DeployEvent::SignedIn(SignIn::Failed(js_error_text(&e))));
+                }
+            });
         }
 
         fn start(&mut self, req: DeployRequest) {
@@ -892,12 +1390,37 @@ mod web {
                 }
                 sink.borrow_mut().push_back(event);
             });
-            let promise = aluda_deploy(
-                js_sys::Uint8Array::from(req.image.as_slice()),
-                js_sys::Uint8Array::from(req.binding.as_slice()),
-                on_event.as_ref().unchecked_ref(),
-                &req.passphrase,
-            );
+            let image = js_sys::Uint8Array::from(req.image.as_slice());
+            let binding = js_sys::Uint8Array::from(req.binding.as_slice());
+            // One upload sequence, two destinations: the only difference
+            // is which `PortLike` middleware's `deploy()` is handed, and
+            // that choice is made in `aluda-deploy.js` from these two
+            // fields. Nothing about the bytes or the signing changes.
+            let promise = match &req.target {
+                DeployTarget::RemoteNode { base_url, node } => {
+                    let options = js_sys::Object::new();
+                    let set = |name: &str, value: &JsValue| {
+                        let _ = js_sys::Reflect::set(
+                            &options,
+                            &JsValue::from_str(name),
+                            value,
+                        );
+                    };
+                    set("image", image.as_ref());
+                    set("binding", binding.as_ref());
+                    set("onEvent", on_event.as_ref());
+                    set("passphrase", &JsValue::from_str(&req.passphrase));
+                    set("baseUrl", &JsValue::from_str(base_url));
+                    set("node", &JsValue::from_str(node));
+                    aluda_deploy_remote(options.as_ref())
+                }
+                DeployTarget::WebSerial => aluda_deploy(
+                    image,
+                    binding,
+                    on_event.as_ref().unchecked_ref(),
+                    &req.passphrase,
+                ),
+            };
             let events = Rc::clone(&self.events);
             let terminal = Rc::clone(&self.terminal);
             wasm_bindgen_futures::spawn_local(async move {
@@ -937,7 +1460,11 @@ pub struct FakeBackend {
     capabilities: Capabilities,
     events: std::collections::VecDeque<DeployEvent>,
     requests: FakeRequests,
+    sign_ins: FakeSignIns,
 }
+
+/// Issuers a [`FakeBackend`] was asked to sign in to.
+pub type FakeSignIns = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
 impl FakeBackend {
     /// A backend with the given capabilities and no scripted events.
@@ -947,6 +1474,7 @@ impl FakeBackend {
             capabilities,
             events: std::collections::VecDeque::new(),
             requests: FakeRequests::default(),
+            sign_ins: FakeSignIns::default(),
         }
     }
 
@@ -964,6 +1492,12 @@ impl FakeBackend {
     pub fn requests(&self) -> FakeRequests {
         std::rc::Rc::clone(&self.requests)
     }
+
+    /// A handle on the issuers this backend is asked to sign in to.
+    #[must_use]
+    pub fn sign_ins(&self) -> FakeSignIns {
+        std::rc::Rc::clone(&self.sign_ins)
+    }
 }
 
 impl DeployBackend for FakeBackend {
@@ -975,10 +1509,14 @@ impl DeployBackend for FakeBackend {
         self.requests.borrow_mut().push(req);
     }
 
+    fn sign_in(&mut self, issuer: &str) {
+        self.sign_ins.borrow_mut().push(issuer.to_owned());
+    }
+
     fn poll(&mut self) -> Option<DeployEvent> {
-        // Events stay queued until a deploy actually starts, so no test
-        // can see progress the pane could not have asked for.
-        if self.requests.borrow().is_empty() {
+        // Events stay queued until a deploy or a sign-in actually starts,
+        // so no test can see progress the pane could not have asked for.
+        if self.requests.borrow().is_empty() && self.sign_ins.borrow().is_empty() {
             return None;
         }
         self.events.pop_front()
@@ -1063,6 +1601,284 @@ mod tests {
 
         // A capable browser has nothing to say.
         assert_eq!(unsupported_message(Capabilities::ALL), "");
+    }
+
+    /// The capability question is asked **per target**. The Web Serial
+    /// answer is M8's, unchanged; the remote answer is a different
+    /// question that a browser with no Web Serial at all answers yes to.
+    #[test]
+    fn the_capability_question_is_per_target() {
+        let remote = DeployTarget::remote("https://wsgw.example.com", "00000000000000a1");
+
+        // Safari, Firefox, anything on iOS: cannot deploy over Web
+        // Serial, can deploy to a node.
+        assert!(!Capabilities::REMOTE_ONLY.can_deploy());
+        assert!(!Capabilities::REMOTE_ONLY.can_deploy_to(&DeployTarget::WebSerial));
+        assert!(
+            Capabilities::REMOTE_ONLY.can_deploy_to(&remote),
+            "a remote deploy needs neither Web Serial nor JSPI"
+        );
+        assert!(Capabilities::REMOTE_ONLY.missing_for(&remote).is_empty());
+        assert_eq!(target_refusal(Capabilities::REMOTE_ONLY, &remote), "");
+
+        // Chrome over https: both.
+        assert!(Capabilities::ALL.can_deploy_to(&DeployTarget::WebSerial));
+        assert!(Capabilities::ALL.can_deploy_to(&remote));
+
+        // No secure context: the commit cannot be signed, so neither.
+        let insecure = Capabilities {
+            secure_context: false,
+            ..Capabilities::ALL
+        };
+        assert!(!insecure.can_deploy_to(&DeployTarget::WebSerial));
+        assert!(!insecure.can_deploy_to(&remote));
+        assert_eq!(
+            insecure.missing_for(&remote),
+            ["a secure context (https or localhost)"]
+        );
+        let text = target_refusal(insecure, &remote);
+        assert!(
+            text.starts_with(
+                "this page cannot deploy to a remote node yet: a secure context \
+                 (https or localhost) is missing"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("neither Web Serial nor JSPI"), "{text}");
+        assert!(text.contains("crypto.subtle"), "{text}");
+        assert!(!text.contains("error"), "not phrased as a failure: {text}");
+        assert!(
+            !text.contains("Chrome or Edge"),
+            "the Web Serial message would send the operator to the wrong place: {text}"
+        );
+
+        // No WebSocket: only the remote target cares.
+        let no_ws = Capabilities {
+            web_socket: false,
+            ..Capabilities::ALL
+        };
+        assert!(no_ws.can_deploy_to(&DeployTarget::WebSerial));
+        assert!(!no_ws.can_deploy_to(&remote));
+        assert_eq!(no_ws.missing_for(&remote), ["WebSockets"]);
+
+        // An unconfigured endpoint is "missing" like an API is, and is
+        // listed with it — two gaps read as two.
+        let empty = DeployTarget::remote("", "");
+        assert!(!Capabilities::ALL.can_deploy_to(&empty));
+        assert_eq!(Capabilities::ALL.missing_for(&empty).len(), 1);
+        let both = Capabilities {
+            web_socket: false,
+            ..Capabilities::ALL
+        }
+        .missing_for(&empty);
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(target_refusal(Capabilities::ALL, &empty).contains("is missing"));
+
+        // The Web Serial arm is M8's message, character for character.
+        assert_eq!(
+            target_refusal(Capabilities::NONE, &DeployTarget::WebSerial),
+            unsupported_message(Capabilities::NONE)
+        );
+    }
+
+    /// The target is data, with the accessors the UI and any evidence
+    /// read it through — and both transport names are pinned side by
+    /// side, because a name that drifts is a different line in a record.
+    #[test]
+    fn a_target_names_its_transport_and_where_it_goes() {
+        let serial = DeployTarget::WebSerial;
+        assert_eq!(serial, DeployTarget::default());
+        assert_eq!(serial.transport(), "web-serial");
+        assert_eq!(serial.base_url(), None);
+        assert_eq!(serial.node(), None);
+        assert!(!serial.is_remote());
+        assert_eq!(serial.configuration_problem(), None);
+        assert_eq!(serial.describe(), "web-serial · the board on this desk");
+
+        let remote = DeployTarget::remote("https://wsgw.example.com", "00000000000000a1");
+        assert_eq!(remote.transport(), "wsgw-mesh");
+        assert_eq!(remote.base_url(), Some("https://wsgw.example.com"));
+        assert_eq!(remote.node(), Some("00000000000000a1"));
+        assert!(remote.is_remote());
+        assert_eq!(remote.configuration_problem(), None);
+        assert_eq!(
+            remote.describe(),
+            "wsgw-mesh · node 00000000000000a1 through https://wsgw.example.com"
+        );
+
+        // The address is judged before anything is spent on it, and the
+        // endpoint's own problem is reported before the node's.
+        let bad_url = DeployTarget::remote("http://wsgw.example.com", "nope");
+        assert!(
+            bad_url
+                .configuration_problem()
+                .is_some_and(|p| p.contains("only to localhost")),
+            "{:?}",
+            bad_url.configuration_problem()
+        );
+        let bad_node = DeployTarget::remote("https://wsgw.example.com", "nope");
+        assert!(
+            bad_node
+                .configuration_problem()
+                .is_some_and(|p| p.contains("not a node id")),
+            "{:?}",
+            bad_node.configuration_problem()
+        );
+    }
+
+    /// Switching target keeps the fields, keeps the image (it is
+    /// target-independent) and clears the previous attempt's result.
+    #[test]
+    fn selecting_a_target_keeps_the_fields_and_the_image() {
+        let ctx = egui::Context::default();
+        let mut state = DeployState::with(
+            Box::new(FakeBackend::new(Capabilities::ALL)),
+            Template::from_bytes("ok", fake_template()),
+        );
+        state.poll(&ctx);
+        state.generate(CtrlParams::DEFAULT);
+        let image = state.generated.as_ref().map(|g| g.image.clone());
+        assert!(image.is_some());
+
+        state.endpoint = "https://wsgw.example.com".to_owned();
+        state.node = "00000000000000a1".to_owned();
+        let edited = state.edited_remote();
+        assert_eq!(edited.base_url(), Some("https://wsgw.example.com"));
+        state.select_target(edited);
+        assert!(state.target.is_remote());
+        assert_eq!(
+            state.generated.as_ref().map(|g| g.image.clone()),
+            image,
+            "the image is target-independent: the binding record is what differs"
+        );
+
+        // Back to Web Serial, and the typed fields survive.
+        state.select_target(DeployTarget::WebSerial);
+        assert_eq!(state.endpoint, "https://wsgw.example.com");
+        assert_eq!(state.node, "00000000000000a1");
+        assert_eq!(state.edited_remote().node(), Some("00000000000000a1"));
+        // Whitespace is trimmed, since these come from text fields.
+        state.endpoint = "  https://wsgw.example.com  ".to_owned();
+        assert_eq!(
+            state.edited_remote().base_url(),
+            Some("https://wsgw.example.com")
+        );
+    }
+
+    /// A remote deploy refuses without a sign-in, and the refusal reads
+    /// as a sign-in to redo rather than as a node that is not answering
+    /// (AL-WEB-16). An unusable address refuses before that.
+    #[test]
+    fn a_remote_deploy_without_a_session_refuses_as_a_sign_in() {
+        let ctx = egui::Context::default();
+        let backend = FakeBackend::new(Capabilities::ALL);
+        let requests = backend.requests();
+        let mut state =
+            DeployState::with(Box::new(backend), Template::from_bytes("ok", fake_template()));
+        state.poll(&ctx);
+        state.generate(CtrlParams::DEFAULT);
+        state.select_target(DeployTarget::remote(
+            "https://wsgw.example.com",
+            "00000000000000a1",
+        ));
+
+        state.deploy();
+        let refusal = state.refusal().expect("a refusal");
+        assert!(refusal.needs_sign_in(), "{refusal:?}");
+        assert!(
+            refusal.text().contains("https://wsgw.example.com"),
+            "the refusal names the endpoint: {}",
+            refusal.text()
+        );
+        assert!(refusal.text().ends_with("sign in first"));
+        assert!(
+            requests.borrow().is_empty(),
+            "nothing may be uploaded without a bearer"
+        );
+        assert!(!state.in_flight);
+
+        // Signed in: the request goes, and carries the target.
+        state.sign_in = SignIn::In;
+        state.deploy();
+        assert!(state.in_flight);
+        assert_eq!(requests.borrow().len(), 1);
+        assert_eq!(
+            requests.borrow()[0].target,
+            DeployTarget::remote("https://wsgw.example.com", "00000000000000a1")
+        );
+
+        // A mistyped node refuses before the sign-in question, and is
+        // not a sign-in problem.
+        state.select_target(DeployTarget::remote("https://wsgw.example.com", "nope"));
+        state.deploy();
+        let refusal = state.refusal().expect("a refusal");
+        assert!(!refusal.needs_sign_in(), "{refusal:?}");
+        assert!(refusal.text().contains("not a node id"));
+        assert_eq!(requests.borrow().len(), 1, "and still one upload");
+    }
+
+    /// The sign-in is asked for through the backend, and an issuer that
+    /// is not an https URL is refused here rather than a round trip
+    /// later. The desktop backend refuses with `mwctl` instead.
+    #[test]
+    fn a_sign_in_goes_through_the_backend_and_a_bad_issuer_does_not() {
+        let ctx = egui::Context::default();
+        let backend = FakeBackend::scripted(
+            Capabilities::ALL,
+            vec![DeployEvent::SignedIn(SignIn::Prompt {
+                user_code: "WDJB-MJHT".to_owned(),
+                verification_uri: "https://idp.example.com/device".to_owned(),
+            })],
+        );
+        let issuers = backend.sign_ins();
+        let mut state =
+            DeployState::with(Box::new(backend), Template::from_bytes("ok", fake_template()));
+
+        // An empty issuer never reaches the backend.
+        state.begin_sign_in();
+        assert!(issuers.borrow().is_empty());
+        let SignIn::Failed(text) = &state.sign_in else {
+            panic!("an empty issuer must refuse: {:?}", state.sign_in);
+        };
+        assert!(text.contains("empty"), "{text}");
+
+        // Nor does a plain-http one: that is where a bearer is posted.
+        state.issuer = "http://idp.example.com".to_owned();
+        state.begin_sign_in();
+        assert!(issuers.borrow().is_empty());
+        assert!(matches!(state.sign_in, SignIn::Failed(_)));
+
+        state.issuer = "  https://idp.example.com/realms/mw  ".to_owned();
+        state.begin_sign_in();
+        assert_eq!(state.sign_in, SignIn::Starting, "no prompt until one comes");
+        assert_eq!(
+            issuers.borrow().as_slice(),
+            ["https://idp.example.com/realms/mw"],
+            "trimmed, and exactly once"
+        );
+        state.poll(&ctx);
+        assert_eq!(
+            state.sign_in,
+            SignIn::Prompt {
+                user_code: "WDJB-MJHT".to_owned(),
+                verification_uri: "https://idp.example.com/device".to_owned(),
+            }
+        );
+        assert!(!state.sign_in.is_in(), "a prompt is not a token");
+
+        // The desktop backend says where signing in actually happens.
+        let mut native = DeployState::with(
+            default_backend(),
+            Template::from_bytes("ok", fake_template()),
+        );
+        native.issuer = "https://idp.example.com".to_owned();
+        native.begin_sign_in();
+        native.poll(&ctx);
+        let SignIn::Failed(text) = &native.sign_in else {
+            panic!("the desktop build must refuse: {:?}", native.sign_in);
+        };
+        assert!(text.contains("mwctl"), "{text}");
+        assert!(!text.contains("C7"), "no rung may be named: {text}");
     }
 
     #[test]
@@ -1184,14 +2000,30 @@ mod tests {
             &generated.image[64..64 + PARAM_BLOCK_LEN],
             &template[64..64 + PARAM_BLOCK_LEN]
         );
-        let request = generated.request("a long enough passphrase");
+        let request = generated.request("a long enough passphrase", DeployTarget::WebSerial);
         assert_eq!(request.image, generated.image);
         assert_eq!(request.binding, generated.binding);
         assert_eq!(request.sha256, generated.sha256);
         assert_eq!(request.passphrase, "a long enough passphrase");
+        assert_eq!(request.target, DeployTarget::WebSerial);
         // An empty passphrase is carried as such: middleware reads it as
         // "do not create a key", and refusing is the right answer.
-        assert_eq!(generated.request("").passphrase, "");
+        assert_eq!(
+            generated.request("", DeployTarget::WebSerial).passphrase,
+            ""
+        );
+        // The same bytes to a remote node are the same bytes: only the
+        // target differs, because the image is target-independent (the
+        // binding record is what differs between rungs).
+        let remote = generated.request(
+            "a long enough passphrase",
+            DeployTarget::remote("https://wsgw.example.com", "00000000000000a1"),
+        );
+        assert_eq!(remote.image, request.image);
+        assert_eq!(remote.sha256, request.sha256);
+        assert_eq!(remote.binding, request.binding);
+        assert_eq!(remote.target.transport(), "wsgw-mesh");
+        assert_eq!(remote.target.node(), Some("00000000000000a1"));
     }
 
     #[test]

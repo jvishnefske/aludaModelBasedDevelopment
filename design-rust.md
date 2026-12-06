@@ -95,6 +95,12 @@ sections from being confused.
 - [x] AL-WEB-09 a patched image runs the parameters it was patched to — patched_image_runs_the_patched_parameters
 - [x] AL-WEB-10 the in-page Deploy pane generates the payload it is about to sign — deploy_pane_generates_the_payload_in_page
 - [x] AL-WEB-11 the written-out limit is bit-identical to `f64::clamp` where `clamp` is defined — held_is_bit_identical_to_clamp
+- [x] AL-WEB-12 the Deploy pane reaches a remote node through the authenticated endpoint and reports its ABI and node id — web_remote_node_answers_through_the_endpoint
+- [x] AL-WEB-13 a payload signed in the page uploads and starts on a remote node through the endpoint — web_signed_upload_starts_remotely
+- [x] AL-WEB-15 the browser-to-endpoint round trip is measured and reported, with the clock's coarseness, before any rung verdict is claimed — web_endpoint_latency_is_measured
+- [x] AL-WEB-16 an expired or absent OIDC session is reported as a sign-in to redo, never as an offline node — web_expired_session_reports_clearly
+- [x] AL-WEB-17 a deploy key the endpoint's session allowlist does not carry is refused in the page, before the first frame — web_endpoint_allowlist_refuses_unlisted_keys
+- [x] AL-WEB-18 the live telemetry trace is plotted beside the simulated one and judged against it on the §7.5 trajectory tolerances, with no simulated run reported as the absence of a verdict rather than a pass — web_live_trace_is_verdicted_against_the_simulation
 
 ## Proven upstream (middleware)
 
@@ -164,9 +170,43 @@ With a design, these planned test names are no longer guesses. They are
 aluda's side of that boundary; the endpoint itself is middleware's
 subsystem and will carry its own tests there.
 
-* AL-WEB-12 the Deploy pane reaches a remote node through the authenticated endpoint and reports its ABI and node id → planned test `web_remote_node_answers_through_the_endpoint`
-* AL-WEB-13 a payload signed in the page uploads and starts on a remote node through the endpoint → planned test `web_signed_upload_starts_remotely`
+M9's first increment has moved `AL-WEB-12`, `AL-WEB-13`, `AL-WEB-15`,
+`AL-WEB-16` and `AL-WEB-17` up into `## Requirements`, and added
+`AL-WEB-18` there for the live trace and its verdict. Two of those lines
+changed shape as the work was done and one cannot be built at all yet;
+all three are recorded here rather than quietly applied:
+
+AL-WEB-15 was planned as "round-trip latency **and tick staleness** are
+measured". Tick staleness is a *closed-loop* statistic: it counts the
+controller intervals a plant loop had to integrate with a held command
+(`aluda_hil::plant::HilStats::stale_ticks`), and the page drives no plant
+loop — the node's own payload closes the loop at its own cadence and the
+page watches. So the shipped line measures the round trip and says so
+with the browser clock's coarseness attached; staleness stays a C5/C6
+figure. An honest browser staleness figure needs a closed loop through
+the endpoint, and that run has not been made — no requirement is
+reserved for it here, because reserving one would read as a rung already
+planned when what exists is a measurement nobody has taken.
+
+AL-WEB-17 was planned as "a key the endpoint's allowlist does not carry
+is refused in the page, **before the socket**". It is refused before the
+first *frame*, which is what is actually possible and what matters: the
+allowlist arrives in the session's own `ready` envelope, so the page
+cannot know it until the socket is open. Refusing earlier would mean
+guessing at a deployment's configuration. The shipped check is therefore
+"this session cannot carry a deploy, and here are the two gates that
+could be withholding the key" (`middleware/docs/wsgw.md` §8).
+
+AL-WEB-14 — the evidence record — **stays planned, and cannot be built
+yet.** Its claim is that the record names the endpoint and the *OIDC
+subject* as transport-asserted. A page never learns the subject: the
+bearer is checked by the endpoint, and the `ready` envelope it sends back
+carries the node id, the ABI, the key allowlist and the telemetry
+expressions — and nothing about who signed in
+(`middleware/web/src/mesh/wsgw.ts` `WsgwReady`). Writing the issuer's
+own idea of the subject down from the page would be inventing a field,
+which is precisely what an evidence record must not do. It needs either
+the subject in the `ready` envelope or the record built where the
+endpoint is, and that is an upstream decision.
+
 * AL-WEB-14 the evidence record names the endpoint and the OIDC subject as transport-asserted, with the payload signing key as the attributable identity → planned test `web_evidence_names_the_endpoint_as_asserted`
-* AL-WEB-15 the browser-to-endpoint round-trip latency and tick staleness are measured and reported before any rung verdict is claimed → planned test `web_endpoint_latency_is_measured`
-* AL-WEB-16 an expired or absent OIDC session is reported as a sign-in prompt, never as an offline node → planned test `web_expired_session_reports_clearly`
-* AL-WEB-17 a key the endpoint's allowlist does not carry is refused in the page, before the socket → planned test `web_endpoint_allowlist_refuses_unlisted_keys`

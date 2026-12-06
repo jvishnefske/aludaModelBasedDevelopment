@@ -14,6 +14,7 @@
 
 pub mod robot;
 pub mod sm;
+pub mod stats;
 pub mod sweep;
 
 use indexmap::IndexMap;
