@@ -35,6 +35,25 @@ The workspace depends on a sibling checkout of [`middleware`](https://github.com
 - **SIL/HIL Spine**: Lock-step software-in-the-loop comparison against the reference kernel, and signed deploy/HIL evidence on a posix-node
 - **Requirement Traceability**: Every requirement in `design-rust.md` names a test; a CI guard fails if the test does not exist
 
+## What's next: Phase 2, the fleet rung
+
+Milestones M0–M6 are complete — the ladder runs from a deterministic
+simulation (rung C1) through lock-step SIL (C3) to a signed deploy and a
+wall-clock verdict on a local node (C5). Phase 2 extends it to
+authenticated remote nodes and into the browser:
+
+| | |
+| --- | --- |
+| **M7** | `aluda deploy` to a *remote* node through a mutual-TLS mesh router, with a C6 verdict and evidence record |
+| **M8** | `aluda-app` in the browser, generating the payload in-page and deploying over Web Serial with a non-extractable WebCrypto key |
+| **M9** | the browser to a remote node over an authenticated mesh endpoint, with live telemetry beside the sim trace |
+| **M10** | a fleet view, or a PIL rung — decided with evidence |
+
+`docs/fleet-rung.md` is the architecture record: the trust model (three
+keys doing three different jobs), what is local and what is remote, the
+failure modes, and the decisions already taken. `TODO.md` tracks status;
+`design-rust.md` holds the planned requirement lines.
+
 ## Architecture
 
 ```
@@ -62,7 +81,7 @@ aluda/
 │   └── aluda-cli/       # aluda CLI + traceability guard
 ├── models/              # System models (robot.toml, thermostat.toml)
 ├── golden/              # Golden simulation outputs
-├── docs/                # middleware pin, Python parity record, spec review
+├── docs/                # middleware pin, fleet rung, Python parity, spec review
 ├── .claude/workflows/   # Agent workflows (see below)
 └── design-rust.md       # Requirement -> test traceability
 ```

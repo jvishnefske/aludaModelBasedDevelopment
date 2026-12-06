@@ -49,6 +49,62 @@ fn defines_fn(haystack: &str, name: &str) -> bool {
     false
 }
 
+/// The heading that opens the planned-requirement section.
+const PLANNED_HEADING: &str = "## Planned";
+
+/// AL-TRC-03. Planned requirements name tests that do not exist yet, so
+/// they must stay out of the checkbox grammar that
+/// [`trace_every_requirement_has_a_test`] enforces — that guard checks
+/// `- [ ]` lines as strictly as `- [x]` ones, so a planned requirement
+/// written as a checkbox would fail CI and invite the wrong fix (ticking
+/// it, or pointing it at an unrelated existing `fn`).
+///
+/// This asserts the two sections cannot be confused: inside the planned
+/// section no line uses the checkbox prefix, and every bullet naming an
+/// `AL-` requirement says which test is planned.
+#[test]
+fn planned_requirements_do_not_use_the_checkbox_grammar() {
+    let root = repo_root();
+    let design = fs::read_to_string(root.join("design-rust.md"))
+        .expect("design-rust.md must exist at the repo root");
+
+    let Some(planned) = design.split_once(PLANNED_HEADING).map(|(_, rest)| rest) else {
+        // No planned section is a legitimate state: every requirement is
+        // demonstrated. Nothing to check.
+        return;
+    };
+
+    let mut offenders: Vec<&str> = Vec::new();
+    let mut planned_ids = 0usize;
+    for line in planned.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("- [ ] ") || trimmed.starts_with("- [x] ") {
+            offenders.push(line);
+            continue;
+        }
+        // A planned bullet: `* AL-<AREA>-<NN> <description> → planned test `name``
+        if let Some(rest) = trimmed.strip_prefix("* AL-") {
+            planned_ids += 1;
+            assert!(
+                rest.contains("→ planned test "),
+                "planned requirement line names no planned test: {line}"
+            );
+        }
+    }
+
+    assert!(
+        offenders.is_empty(),
+        "planned requirements must not use the `- [ ]` / `- [x]` grammar \
+         (the traceability guard requires those tests to exist already); \
+         move them to `* AL-… → planned test `name`` form:\n{}",
+        offenders.join("\n")
+    );
+    assert!(
+        planned_ids > 0,
+        "the `{PLANNED_HEADING}` section exists but names no AL- requirements"
+    );
+}
+
 #[test]
 fn trace_every_requirement_has_a_test() {
     let root = repo_root();

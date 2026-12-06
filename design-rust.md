@@ -15,7 +15,17 @@ Line grammar (checked by the guard):
 ```
 
 Areas: MOD (model), IR, SIM (simulation), LWR (lowering), GEN (codegen),
-APP (editor app), SIL / HIL (acceptance spine), TRC (traceability).
+APP (editor app), SIL / HIL (acceptance spine), FLT (fleet / remote
+deploy), WEB (browser app and browser deploy), TRC (traceability).
+
+A requirement only takes the checkbox grammar above once the test it
+names exists — the guard checks `- [ ]` lines as strictly as `- [x]`
+ones, so a planned requirement written that way fails CI. Phase 2's
+planned requirements therefore live in their own section below, in a
+deliberately different grammar, and move up into `## Requirements` with
+`- [x]` and the em-dash separator as each milestone lands. The guard
+`planned_requirements_do_not_use_the_checkbox_grammar` keeps the two
+sections from being confused.
 
 ## Requirements
 
@@ -64,3 +74,42 @@ APP (editor app), SIL / HIL (acceptance spine), TRC (traceability).
 - [x] AL-SIM-10 Monte-Carlo sweep reproduces from its recorded seed — monte_carlo_is_seed_reproducible
 - [x] AL-SIM-11 sweep LCG pinned to the HIL-08 reference constants — lcg_matches_reference_sequence
 - [x] AL-APP-08 sweeps section runs a batch and lists its cells — sweep_runs_and_lists_cells
+- [x] AL-TRC-03 planned requirements stay out of the checkbox grammar — planned_requirements_do_not_use_the_checkbox_grammar
+
+## Planned (Phase 2 — the fleet rung)
+
+Not yet demonstrated. Each line names the test that will demonstrate it;
+when that test exists and passes, the line moves into `## Requirements`
+above as `- [x] AL-… — <test_name>`. Milestones are in `TODO.md`,
+architecture and trust model in `docs/fleet-rung.md`.
+
+### M7 — remote deploy, rung C6
+
+* AL-FLT-01 `aluda deploy` reaches a remote node through an mTLS mesh router and reports its ABI and node id → planned test `fleet_remote_node_answers_through_the_router`
+* AL-FLT-02 a signed payload uploads and starts on a remote node over the mesh → planned test `fleet_c6_uploads_and_starts_remotely`
+* AL-FLT-03 TC-1 closes the loop on a remote node within the C6 tolerances → planned test `fleet_c6_tc1_within_c6_tolerance`
+* AL-FLT-04 the C6 tolerance profile widens timing and keeps trajectory, and differs from C5 only there → planned test `c6_tolerances_widen_timing_only`
+* AL-FLT-05 the C6 evidence record carries node id, payload digest, router endpoint and the presented operator CN, labelled as tool-asserted → planned test `c6_evidence_record_fields`
+* AL-FLT-06 credentials from the wrong CA are refused with a diagnosable error → planned test `fleet_wrong_ca_is_refused`
+* AL-FLT-07 a certificate CN the router ACL does not list is reported as denied, not as offline → planned test `fleet_unenrolled_operator_is_denied`
+* AL-FLT-08 an absent node fails with a clear timeout naming the node id → planned test `fleet_offline_node_reports_clearly`
+* AL-FLT-09 a credentials dir missing `ca`, `cert` or `key` is reported before any connection attempt → planned test `fleet_incomplete_credentials_are_caught_early`
+* AL-FLT-10 a `mwctl` built without the zenoh feature is detected before a target is called reachable → planned test `fleet_requires_a_zenoh_capable_mwctl`
+* AL-FLT-11 the remote rig's node id is discovered, never defaulted → planned test `fleet_node_id_is_not_defaulted`
+
+### M8 — browser app, Web Serial deploy
+
+* AL-WEB-01 payload source generation runs without a filesystem or a subprocess → planned test `payload_source_generation_is_pure`
+* AL-WEB-02 the payload pipeline's pure half builds for wasm32-unknown-unknown → planned test `payload_gen_builds_for_wasm32`
+* AL-WEB-03 a browser-generated payload is byte-identical to the native build of the same model → planned test `browser_payload_matches_native_build`
+* AL-WEB-04 an ECDSA P-256 signature over the commit message verifies against middleware's pinned-key path → planned test `p256_commit_signature_verifies`
+* AL-WEB-05 the signing key is non-extractable and the store refuses an extractable one → planned test `signing_key_is_non_extractable`
+* AL-WEB-06 a CSR built from the in-page key carries the compressed public point and the `tool-` CN → planned test `browser_csr_is_well_formed`
+* AL-WEB-07 the app reports the browser's lack of Web Serial or JSPI as an unsupported-browser message, not a failure → planned test `unsupported_browser_is_reported`
+
+### M9 — the browser to a remote node
+
+Blocked on a transport decision: no browser↔mesh path exists in
+middleware today (`docs/fleet-rung.md` §5.3). Requirement lines are
+written when that design lands, not before — a planned test name for an
+undesigned subsystem would be a guess.
