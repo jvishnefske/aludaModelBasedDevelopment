@@ -437,8 +437,56 @@ Each of these has a distinct cause and deserves a distinct message.
 | `upload`/`start` `Denied` on a claimed node | signed by a key the node has not pinned | sign with the pinned key, or re-claim with presence |
 | `upload`/`start` `Denied`, right key | **the gateway blocker** — see §7 | needs the middleware change in §7 |
 | commit refused, version not greater | `min_version` monotonic counter | pass a higher `--version` |
+| `commit` reports "CRC-32 mismatch", or `bind` reports `Denied`, on a rig that was working | a deploy step's answer arrived after its attempt's timeout and `mwctl` resent it — see §6.1 | fixed upstream; a middleware checkout older than "mwctl: a resend reuses its request's correlation id" has it |
 | trajectory passes, HIL-04 latency over budget | the network, not the controller | reported as a latency failure; do not widen the tolerance to hide it |
 | PKCS#11 operator key with `--zenoh-tls-dir` | rustls has no PKCS#11 provider, so a token-held key cannot be a TLS client key | use a file-backed P-256 key for the *mesh identity*; a token key is still right for *payload signing* |
+
+### 6.1 The C5 rig's intermittent deploy failure, and why it was not the PTY
+
+`hil_tc1_within_hil_tolerance` failed intermittently with two symptoms
+that both look like a broken link: `sys/loader/commit` rejected with
+"the device rejected the image: CRC-32 mismatch or incomplete
+transfer", and `sys/payload/bind` rejected with `Denied`. Neither was
+the transport. The rig, `socat`, the PTY options and
+`middleware::serial::frame` were all correct, and nothing was lost or
+reordered — a PTY is a byte stream and does neither.
+
+The cause was in `mwctl`'s host-side retry. Every attempt at a request
+took a **fresh** correlation id. A resend exists for a request that
+never arrived, but a request may equally have arrived, been acted on,
+and had only its *answer* delayed past the attempt's timeout (2000 ms
+for `bind`, 5000 ms for `commit` — see `CtlLink::SERIAL_TIMEOUT_MS` and
+middleware's `Pace` floors). The delayed answer then matched no id the
+host was waiting for and was discarded as stale, while the resend —
+being a replay — was refused by the node's own protections, which were
+doing exactly their job:
+
+* `TrustState::accept_binding` requires a binding version above the
+  last accepted, with **no exemption for a local serial port**, so the
+  second `bind` is `Denied`;
+* a second `sys/loader/commit` meets `Loader::Idle` (the transfer
+  completed on the first) and is `InvalidRequest`, which `mwctl`
+  renders as the CRC-32 sentence above.
+
+So the host reported the duplicate's refusal and discarded the real
+success. It went unnoticed for as long as it did because the one key
+that is resent often — `sys/loader/chunk` — is deduplicated by offset
+in the loader, so for chunks the defect was harmless.
+
+Fixed upstream by giving each *request* one id that every attempt
+carries, as `middleware::rpc::Call` already did over ESP-NOW. No
+tolerance was widened and no retry added: the rig is unchanged. The
+evidence is in middleware's CHANGELOG under "A resend reuses its
+request's correlation id"; the diagnosis needed a delay-injecting PTY
+relay, because a quiet machine answers in about a millisecond against
+a 2000 ms budget and never reproduces it.
+
+What this rules out for the fleet rungs: an intermittent `Denied` or
+"CRC-32 mismatch" on a rung that was previously green is a
+*correlation* question before it is a trust question. The attributable
+identity (§3.2) was never in doubt in any of these runs — the node
+verified the signature it was given, accepted the first copy, and
+refused the replay.
 
 ---
 
