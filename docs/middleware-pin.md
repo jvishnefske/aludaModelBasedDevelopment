@@ -191,6 +191,18 @@ middleware surfaces:
   committed `binding.bin` records — the contract SIL already exercised
   in-process is what gets signed into `sys/payload/bind` on the node.
 
+**Retry semantics the rig depends on.** `mwctl` gives each *request*
+one correlation id which every attempt carries, so a reply that arrives
+after its attempt's timeout still settles the request. The rig relies on
+this: both `bind` and `commit` are replay-protected on the node (a
+binding version above the last; a second commit meeting an idle
+loader), so a resend under a fresh id would be refused and the real
+answer thrown away — an intermittent `Denied` or "CRC-32 mismatch" on a
+rig that works. It landed in middleware as "mwctl: a resend reuses its
+request's correlation id"; the diagnosis is `docs/fleet-rung.md` §6.1.
+A middleware checkout older than that commit makes this rig flaky under
+load, and nothing on the aluda side can compensate for it.
+
 **Rung placement.** Out-of-process HIL is rung **C5**: the plant runs on
 a wall clock (Ts = 10 ms real time over a real link), so results are
 judged against the §4.2 goldens within the normative §7.5 HIL tolerances
