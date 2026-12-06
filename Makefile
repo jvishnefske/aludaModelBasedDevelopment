@@ -12,7 +12,13 @@ MEMBERS := -p aluda-model -p aluda-ir -p aluda-robot-core -p aluda-sim \
 
 # Line-coverage floor, kept in step with the CI Coverage job. A ratchet:
 # raise it as coverage improves, never lower it to get green.
-COVERAGE_FLOOR := 78
+#
+# 79 since M7 (measured 79.74%, up from 78.25%). Note the C6 mesh tests
+# need a container runtime: with one, coverage is 79.74%; without one they
+# skip and it falls to about 76%, so `make coverage` on a machine with no
+# docker fails the floor. That is the honest reading -- the uncovered lines
+# really are uncovered there -- and CI's runners always have a daemon.
+COVERAGE_FLOOR := 79
 
 # Everything CI gates, in the order it can safely run (one target dir).
 all: fmt-check lint test
