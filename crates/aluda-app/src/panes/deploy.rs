@@ -236,8 +236,10 @@ fn destination(
             if ui.button("Sign in").clicked() {
                 *action = Some(Action::SignIn);
             }
-            ui.weak("no sign-in yet: the endpoint checks a bearer token on an ordinary HTTPS \
-                 request, so a page cannot reach a node without one");
+            ui.weak(
+                "no sign-in yet: the endpoint checks a bearer token on an ordinary HTTPS \
+                 request, so a page cannot reach a node without one",
+            );
         }
         SignIn::Starting => {
             ui.horizontal(|ui| {
@@ -264,7 +266,10 @@ fn destination(
         }
         SignIn::Failed(text) => {
             let refusal = remote::classify_refusal(text);
-            ui.colored_label(egui::Color32::LIGHT_RED, format!("sign-in failed: {}", refusal.text()));
+            ui.colored_label(
+                egui::Color32::LIGHT_RED,
+                format!("sign-in failed: {}", refusal.text()),
+            );
             ui.weak(refusal.advice());
             if ui.button("Sign in").clicked() {
                 *action = Some(Action::SignIn);

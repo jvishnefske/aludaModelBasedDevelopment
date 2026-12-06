@@ -226,7 +226,9 @@ impl Refusal {
 #[must_use]
 pub fn classify_refusal(text: &str) -> Refusal {
     let lower = text.to_ascii_lowercase();
-    if lower.contains("sign in again") || lower.contains("sign in first") || lower.contains("http 401")
+    if lower.contains("sign in again")
+        || lower.contains("sign in first")
+        || lower.contains("http 401")
     {
         Refusal::SignIn(text.to_owned())
     } else {
@@ -295,11 +297,7 @@ pub fn measured_note() -> String {
          {:.3} ms, p95 {:.3}, p99 {:.3}, max {:.3}; one-way telemetry mean \
          {ONE_WAY_TELEMETRY_MEAN_MS:.3}; the WebSocket hop alone {WS_HOP_MEAN_MS:.3}. Debug \
          builds read about four times worse, which is codegen and not the transport.",
-        ROUND_TRIP.n,
-        ROUND_TRIP.mean_ms,
-        ROUND_TRIP.p95_ms,
-        ROUND_TRIP.p99_ms,
-        ROUND_TRIP.max_ms,
+        ROUND_TRIP.n, ROUND_TRIP.mean_ms, ROUND_TRIP.p95_ms, ROUND_TRIP.p99_ms, ROUND_TRIP.max_ms,
     )
 }
 
@@ -348,12 +346,18 @@ mod tests {
         // Plain http anywhere else: refused, with the reason.
         let e = endpoint_problem("http://wsgw.example.com").expect("plain http is refused");
         assert!(e.contains("only to localhost"), "{e}");
-        assert!(e.contains("header"), "the reason is the token, not a style rule: {e}");
+        assert!(
+            e.contains("header"),
+            "the reason is the token, not a style rule: {e}"
+        );
         // A userinfo component would make `localhost` the password, not the
         // host (middleware's `urlOk` refuses it for the same reason).
         assert!(endpoint_problem("http://evil.example.com@localhost").is_some());
         assert!(endpoint_problem("https://").is_some(), "no host");
-        assert!(endpoint_problem("wss://wsgw.example.com").is_some(), "the page posts to https");
+        assert!(
+            endpoint_problem("wss://wsgw.example.com").is_some(),
+            "the page posts to https"
+        );
     }
 
     #[test]
@@ -369,7 +373,10 @@ mod tests {
             "0000000000000 a1",
         ] {
             let e = node_problem(bad).unwrap_or_else(|| panic!("{bad:?} must be refused"));
-            assert!(e.contains("16 lowercase hex digits") || e.contains("no node id"), "{e}");
+            assert!(
+                e.contains("16 lowercase hex digits") || e.contains("no node id"),
+                "{e}"
+            );
         }
     }
 
@@ -539,7 +546,11 @@ mod tests {
         // Prose wraps and emphasis marks sit mid-phrase, so the phrases
         // below are matched against the document with its whitespace and
         // its `**` collapsed. The figures are in a table and need neither.
-        let doc = raw.replace('*', "").split_whitespace().collect::<Vec<_>>().join(" ");
+        let doc = raw
+            .replace('*', "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         for figure in [
             ROUND_TRIP.min_ms,
             ROUND_TRIP.mean_ms,

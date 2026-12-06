@@ -349,12 +349,18 @@ impl LiveState {
         while let Some(event) = self.source.poll() {
             match event {
                 LiveEvent::Ready(session) => {
-                    self.notes
-                        .push(format!("node {} answered, ABI {}", session.node, session.abi));
+                    self.notes.push(format!(
+                        "node {} answered, ABI {}",
+                        session.node, session.abi
+                    ));
                     self.session = Some(session);
                     self.status = LiveStatus::Streaming;
                 }
-                LiveEvent::Publication { key, payload, at_ms } => {
+                LiveEvent::Publication {
+                    key,
+                    payload,
+                    at_ms,
+                } => {
                     self.record(&key, &payload, at_ms);
                 }
                 LiveEvent::Probe(ms) => {
@@ -793,7 +799,12 @@ pub fn compare(
             live.time_to_within_2cm_s,
             None,
         ),
-        row("n_lim", Some(f64::from(g.n_lim)), Some(f64::from(live.n_lim)), None),
+        row(
+            "n_lim",
+            Some(f64::from(g.n_lim)),
+            Some(f64::from(live.n_lim)),
+            None,
+        ),
         row(
             "wheel_limit_time_s",
             Some(g.wheel_limit_time_s),
@@ -1161,8 +1172,14 @@ mod tests {
                 "{channel} must follow aluda_payload_image::CHANNEL_KEYS"
             );
         }
-        assert_eq!(channel_signals("app/robot/pose"), Some(&["x", "y", "theta"][..]));
-        assert_eq!(channel_signals("app/robot/wheels"), Some(&["w_r", "w_l"][..]));
+        assert_eq!(
+            channel_signals("app/robot/pose"),
+            Some(&["x", "y", "theta"][..])
+        );
+        assert_eq!(
+            channel_signals("app/robot/wheels"),
+            Some(&["w_r", "w_l"][..])
+        );
         // The goal is the operator's publication, and the local (non-mesh)
         // keys never arrive here at all.
         assert_eq!(channel_signals("app/robot/goal"), None);
@@ -1263,7 +1280,10 @@ mod tests {
             // A non-finite arrival stamp would poison every t after it.
             publication("app/robot/pose", pose(1.0, 2.0, 3.0), f64::NAN),
         ])));
-        live.start(DeployTarget::remote("https://e.example.com", "00000000000000a1"));
+        live.start(DeployTarget::remote(
+            "https://e.example.com",
+            "00000000000000a1",
+        ));
         live.poll(&ctx);
         assert_eq!(live.malformed, 3, "two bad lengths and one NaN stamp");
         assert_eq!(live.ignored, 1);
@@ -1291,7 +1311,10 @@ mod tests {
             ));
         }
         let mut live = LiveState::with(Box::new(FakeLive::scripted(events)));
-        live.start(DeployTarget::remote("https://e.example.com", "00000000000000a1"));
+        live.start(DeployTarget::remote(
+            "https://e.example.com",
+            "00000000000000a1",
+        ));
         live.poll(&ctx);
         assert_eq!(
             live.recorder.trace("w_r").map(<[(f64, f64)]>::len),
@@ -1300,7 +1323,10 @@ mod tests {
         assert!(live.full());
         assert_eq!(live.overflowed, 6, "three publications, two traces each");
         assert_eq!(
-            live.notes.iter().filter(|n| n.contains("buffer full")).count(),
+            live.notes
+                .iter()
+                .filter(|n| n.contains("buffer full"))
+                .count(),
             1
         );
         // What it kept is the FIRST samples, as the note says.
@@ -1330,7 +1356,10 @@ mod tests {
         live.poll(&ctx);
 
         let LiveStatus::Closed(Some(reason)) = &live.status else {
-            panic!("the session must end closed with its reason: {:?}", live.status);
+            panic!(
+                "the session must end closed with its reason: {:?}",
+                live.status
+            );
         };
         assert!(reason.contains("code 1006"), "verbatim: {reason}");
         assert!(!live.is_active());
@@ -1360,12 +1389,18 @@ mod tests {
             publication("app/robot/pose", pose(1.0, 1.0, 0.0), 500.0),
             LiveEvent::Probe(2.0),
         ])));
-        live.start(DeployTarget::remote("https://e.example.com", "00000000000000a1"));
+        live.start(DeployTarget::remote(
+            "https://e.example.com",
+            "00000000000000a1",
+        ));
         live.poll(&ctx);
         assert_eq!(live.samples, 3);
         assert_eq!(live.latency.n, 1);
 
-        live.start(DeployTarget::remote("https://e.example.com", "00000000000000a2"));
+        live.start(DeployTarget::remote(
+            "https://e.example.com",
+            "00000000000000a2",
+        ));
         assert_eq!(live.samples, 0);
         assert_eq!(live.latency.n, 0);
         assert!(live.recorder.trace("x").is_none());
@@ -1377,7 +1412,10 @@ mod tests {
     fn the_native_source_refuses_with_the_cli_instead() {
         let ctx = egui::Context::default();
         let mut live = LiveState::new();
-        live.start(DeployTarget::remote("https://e.example.com", "00000000000000a1"));
+        live.start(DeployTarget::remote(
+            "https://e.example.com",
+            "00000000000000a1",
+        ));
         live.poll(&ctx);
         let LiveStatus::Closed(Some(reason)) = &live.status else {
             panic!("the desktop source must refuse: {:?}", live.status);
@@ -1409,7 +1447,10 @@ mod tests {
         let m = metrics(&rec, (0.25, 0.25), 12.0).expect("a pose trace yields metrics");
         assert_eq!(m.final_error_m, 0.0);
         assert_eq!(m.path_length_m.to_bits(), 0.5_f64.to_bits());
-        assert_eq!(m.path_length_m, path_length(rec.trace("x").unwrap(), rec.trace("y").unwrap()));
+        assert_eq!(
+            m.path_length_m,
+            path_length(rec.trace("x").unwrap(), rec.trace("y").unwrap())
+        );
         assert_eq!(m.final_heading_rad, 0.9);
         assert_eq!(m.min_distance_m, 0.0);
         assert_eq!(m.n_lim, 2, "the first and last wheels samples saturate");
@@ -1495,7 +1536,12 @@ mod tests {
         assert!(c.is_pass(), "{:?}", verdict.rows);
         assert!(c.headline().contains("Not a rung"), "{}", c.headline());
         assert!(!c.headline().contains("C7"));
-        for name in ["time_to_within_2cm_s", "n_lim", "wheel_limit_time_s", "min_distance_m"] {
+        for name in [
+            "time_to_within_2cm_s",
+            "n_lim",
+            "wheel_limit_time_s",
+            "min_distance_m",
+        ] {
             let r = verdict.rows.iter().find(|r| r.name == name).expect(name);
             assert_eq!(r.tolerance, None, "{name} must be informative");
             assert!(r.pass, "{name} informative rows always pass");
@@ -1583,7 +1629,10 @@ mod tests {
         assert!(!c.is_pass(), "no baseline must never read as a pass");
         assert!(c.verdict().is_none(), "and there are no rows to misread");
         let text = c.headline();
-        assert!(text.contains("no simulated run to compare against"), "{text}");
+        assert!(
+            text.contains("no simulated run to compare against"),
+            "{text}"
+        );
         assert!(text.contains("run a scenario"), "{text}");
         assert!(text.contains("rather than a pass"), "{text}");
 
@@ -1591,7 +1640,11 @@ mod tests {
         let c = compare(None, None, 0.0, &LIVE_WATCH);
         assert_eq!(c, Comparison::NoTelemetry);
         assert!(!c.is_pass());
-        assert!(c.headline().contains("nothing is claimed"), "{}", c.headline());
+        assert!(
+            c.headline().contains("nothing is claimed"),
+            "{}",
+            c.headline()
+        );
     }
 
     /// A partial trace is reported and not judged: the §4.1 metrics are
@@ -1647,7 +1700,12 @@ mod tests {
         assert!(matches!(c, Comparison::Judged { .. }), "{c:?}");
         assert_eq!(SPAN_SLACK_S, 0.01);
         // Two intervals short is not.
-        let c = compare(Some(&m), Some(baseline), 15.0 - 2.0 * SPAN_SLACK_S, &LIVE_WATCH);
+        let c = compare(
+            Some(&m),
+            Some(baseline),
+            15.0 - 2.0 * SPAN_SLACK_S,
+            &LIVE_WATCH,
+        );
         assert!(matches!(c, Comparison::Partial { .. }), "{c:?}");
     }
 }

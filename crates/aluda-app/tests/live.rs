@@ -77,7 +77,9 @@ fn remote_harness(
         Box::new(backend),
         Template::from_bytes("fixture bytes", fake_template()),
     );
-    app.state.deploy.select_target(DeployTarget::remote(ENDPOINT, NODE));
+    app.state
+        .deploy
+        .select_target(DeployTarget::remote(ENDPOINT, NODE));
     app.state.deploy.issuer = "https://idp.example.com/realms/mw".to_owned();
     if signed_in {
         app.state.deploy.sign_in = SignIn::In;
@@ -140,7 +142,10 @@ fn publication(key: &str, payload: Vec<u8>, at_ms: f64) -> LiveEvent {
 /// The `ready` envelope of a node whose endpoint session carries
 /// everything a deploy needs.
 fn full_session() -> Session {
-    let mut keys: Vec<String> = remote::DEPLOY_KEYS.iter().map(|k| (*k).to_owned()).collect();
+    let mut keys: Vec<String> = remote::DEPLOY_KEYS
+        .iter()
+        .map(|k| (*k).to_owned())
+        .collect();
     keys.extend(remote::READ_KEYS.iter().map(|k| (*k).to_owned()));
     Session {
         node: NODE.to_owned(),
@@ -183,7 +188,9 @@ fn web_remote_node_answers_through_the_endpoint() {
 
     // And the Scope pane reports what answered.
     h.get_by_label_contains("Live telemetry");
-    h.get_by_label_contains(&format!("transport: wsgw-mesh · node {NODE} through {ENDPOINT}"));
+    h.get_by_label_contains(&format!(
+        "transport: wsgw-mesh · node {NODE} through {ENDPOINT}"
+    ));
     h.get_by_label_contains(&format!("node {NODE} · ABI 10"));
     h.get_by_label_contains("10 keys allowed · 1 telemetry expressions");
     h.get_by_label("watching");
@@ -201,7 +208,9 @@ fn web_remote_node_answers_through_the_endpoint() {
         Template::from_bytes("fixture bytes", fake_template()),
     );
     app.state.deploy.sign_in = SignIn::In;
-    app.state.deploy.select_target(DeployTarget::remote(ENDPOINT, "00000000000000A1"));
+    app.state
+        .deploy
+        .select_target(DeployTarget::remote(ENDPOINT, "00000000000000A1"));
     let mut h = harness(app);
     h.run_ok();
     h.get_by_label("Deploy").click();
@@ -227,7 +236,9 @@ fn web_remote_node_answers_through_the_endpoint() {
     // And a plain-http endpoint, for the same reason the bearer is sent
     // as a header: it must not cross an unencrypted hop.
     let mut app = AludaApp::default();
-    app.state.deploy.select_target(DeployTarget::remote("http://wsgw.example.com", NODE));
+    app.state
+        .deploy
+        .select_target(DeployTarget::remote("http://wsgw.example.com", NODE));
     let mut h = harness(app);
     h.run_ok();
     h.get_by_label("Deploy").click();
@@ -260,7 +271,10 @@ fn web_signed_upload_starts_remotely() {
             Capabilities::ALL,
             vec![
                 DeployEvent::Note(format!("endpoint session open to node {NODE}")),
-                DeployEvent::Progress { done: 96, total: 96 },
+                DeployEvent::Progress {
+                    done: 96,
+                    total: 96,
+                },
                 DeployEvent::Done(outcome.clone()),
             ],
         ),
@@ -323,7 +337,11 @@ fn web_signed_upload_starts_remotely() {
         .refusal()
         .expect("deploying without a sign-in must refuse");
     assert!(refusal.needs_sign_in(), "{:?}", refusal);
-    assert!(refusal.text().contains("sign in first"), "{}", refusal.text());
+    assert!(
+        refusal.text().contains("sign in first"),
+        "{}",
+        refusal.text()
+    );
     assert!(requests.borrow().is_empty(), "and nothing was uploaded");
 }
 
@@ -581,7 +599,9 @@ fn web_live_trace_is_verdicted_against_the_simulation() {
     }
 
     let mut app = AludaApp::default();
-    app.state.deploy.select_target(DeployTarget::remote(ENDPOINT, NODE));
+    app.state
+        .deploy
+        .select_target(DeployTarget::remote(ENDPOINT, NODE));
     app.state.deploy.sign_in = SignIn::In;
     app.state.live = LiveState::with(Box::new(FakeLive::scripted(events)));
     app.state.insert_result(RunResult {
@@ -595,7 +615,12 @@ fn web_live_trace_is_verdicted_against_the_simulation() {
 
     // Every sample landed (the cap is exactly the reference length).
     assert_eq!(
-        h.state().state.live.recorder.trace("x").map(<[(f64, f64)]>::len),
+        h.state()
+            .state
+            .live
+            .recorder
+            .trace("x")
+            .map(<[(f64, f64)]>::len),
         Some(15_001)
     );
     assert!(
@@ -623,7 +648,11 @@ fn web_live_trace_is_verdicted_against_the_simulation() {
     // node publishes per plant step here, so a per-publication saturation
     // count is ten times the per-interval golden. A judged row would fail
     // for a reason that has nothing to do with the robot.
-    let n_lim = verdict.rows.iter().find(|r| r.name == "n_lim").expect("n_lim");
+    let n_lim = verdict
+        .rows
+        .iter()
+        .find(|r| r.name == "n_lim")
+        .expect("n_lim");
     assert_eq!(n_lim.tolerance, None, "reported, not judged");
     assert!(n_lim.pass);
     assert_eq!(n_lim.golden, Some(f64::from(report.n_lim)));
@@ -639,7 +668,8 @@ fn web_live_trace_is_verdicted_against_the_simulation() {
     h.get_by_label_contains("Not a rung");
     h.get_by_label_contains("final_error_m");
     assert_eq!(
-        h.query_all_by_label_contains("reported, not judged").count(),
+        h.query_all_by_label_contains("reported, not judged")
+            .count(),
         4,
         "four informative rows: t2cm, n_lim, wheel-limit time and min distance"
     );
