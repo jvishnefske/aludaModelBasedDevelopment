@@ -231,9 +231,14 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # A ratchet, in step with Makefile's COVERAGE_FLOOR: 79 since M7
+      # (measured 79.74%, up from 78.25%). Raise it as coverage improves,
+      # never lower it to get green. The C6 mesh tests contribute to this
+      # figure, which is why the job pulls the router image above; without
+      # a container runtime they skip and the total falls to about 76%.
       - name: Line coverage floor
         working-directory: aluda
-        run: cargo llvm-cov report --ignore-filename-regex '/middleware/' --fail-under-lines 78
+        run: cargo llvm-cov report --ignore-filename-regex '/middleware/' --fail-under-lines 79
 
       - name: Cobertura report
         working-directory: aluda
