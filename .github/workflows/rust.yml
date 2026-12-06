@@ -122,9 +122,14 @@ jobs:
           repository: jvishnefske/middleware
           path: middleware
 
+      # wasm32 because the C6 tests build the payload images: the deploy is
+      # of a real generated `payload.wasm`, not a fixture. Without the
+      # target the rig comes all the way up and then the image build fails
+      # with "can't find crate for `core`".
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.95.0"
+          targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
         with:
