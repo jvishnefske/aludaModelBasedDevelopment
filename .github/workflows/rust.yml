@@ -85,8 +85,21 @@ jobs:
       - name: Pull the mesh router image
         run: docker pull eclipse/zenoh:1.10.1
 
+      # `line-tables-only` for the same reason the Coverage job uses it,
+      # and now for the same symptom: this job builds the aluda workspace
+      # *and* middleware's two rig binaries, and with M9 the middleware
+      # workspace gained a crate whose dependency tree (axum, an async
+      # reqwest, hyper, tower) grew the restored cache enough to tip this
+      # job over. It died with `couldn't create a temp dir: No space left
+      # on device`, and once with `ld terminated with signal 7 [Bus
+      # error]`, which is the same thing arriving through the linker.
+      # Nothing here reads a backtrace's inlined frames, so full DWARF is
+      # dead weight; the Coverage job measured the same tree going from
+      # 12 GB to 4.8 GB.
       - name: Test workspace
         working-directory: aluda
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: cargo test --workspace
 
   # The C6 mesh rung (AL-FLT-*): a real zenohd 1.10.1 router with mutual
