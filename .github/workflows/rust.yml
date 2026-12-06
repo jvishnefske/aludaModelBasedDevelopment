@@ -350,6 +350,17 @@ jobs:
         with:
           version: "v0.21.14"
 
+      # AL-WEB-02, where a wasm32 build belongs. The test spawns a
+      # nested `cargo build --target wasm32-unknown-unknown` into its own
+      # target directory and skips with a printed reason unless opted in:
+      # a third dependency tree does not fit beside the Coverage job's
+      # instrumented one (that combination exhausted the runner's disk).
+      - name: Payload image builds for wasm32 (AL-WEB-02)
+        working-directory: aluda
+        env:
+          ALUDA_WASM32_CHECK: "1"
+        run: cargo test -p aluda-payload-image --test purity -- --nocapture
+
       - name: Trunk build (app dist)
         working-directory: aluda/crates/aluda-app
         run: trunk build --release
