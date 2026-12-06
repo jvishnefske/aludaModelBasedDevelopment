@@ -161,3 +161,97 @@ evidence record per run. Rungs **C3/C4 stay in-process**: per-tick
 bit-identity against the host reference and RL-019 fuel metering live in
 `aluda-sil` under `wasm-host`, because the node does not report fuel over
 the serial protocol and wall-clock scheduling precludes bit-exact traces.
+
+## What the C6 harness consumes (M7)
+
+The remote-deploy harness (`aluda deploy`, `aluda-hil`'s `mesh`/`ctl`/
+`link` modules, traceability area `AL-FLT-*`) puts the same signed image
+on a **remote** `mw-posix-node` through a mutual-TLS Zenoh router. On top
+of everything the M5 section lists, it consumes these middleware
+surfaces:
+
+- **`mwctl --features zenoh`**: the feature is **off by default**, and
+  merely checking that the binary exists is not enough — a `mwctl` built
+  without it fails at the point of use with "this mwctl was built without
+  Zenoh". The harness builds `mwctl` *with* the feature for both rungs
+  (one shared `middleware/target/debug/mwctl`, and the feature changes
+  nothing about `--port`) and then **probes the capability** without
+  dialling anything, by running a `--zenoh` command whose
+  `--zenoh-tls-dir` cannot resolve: with the feature, `mwctl` fails on
+  the missing `ca` before it opens a session. The options consumed are
+  `--zenoh <tls locator>`, `--zenoh-tls-dir <dir>`, `--node <16 hex>` and
+  `--timeout <ms>`, which together are the whole C6 argv prefix. The C5
+  prefix (`--port <PTY> --timeout 2000`) is unchanged and pinned token
+  for token by `c5_argv_is_unchanged`.
+- **`mwctl` verbs over the mesh**: `info`, `bind`, `upload --key
+  --start`, `binding`, and `request sys/node/status`. Two absences are
+  part of the contract. `trust claim` is refused over Zenoh client-side
+  *and* denied by the router ACL, so claiming is out of band
+  (`docs/fleet-rung.md` §4). `trust info` is not served over the mesh by
+  a posix node at all — it is not in the gateway's default allowlist, it
+  is not routed straight to the controller, and `gw/sys` classifies
+  everything under `sys/trust/` as `Never` — so the claim check reads the
+  node's own record on `sys/node/status`
+  (`mw_gateway::provision::NodeRecord`: `key=value` lines, append-only,
+  with `claim=` and `pinned=`).
+- **`MW_ZENOH_TLS_DIR` on the node**, plus `MW_ZENOH_ROUTER=tls/…` and
+  `MW_ZENOH_LISTEN` left unset so the node is a pure client of the
+  router. The credentials layout is middleware's, not ours: exactly `ca`
+  (the root), `cert` (leaf **then** issuing CA, concatenated) and `key`,
+  PEM, in one directory — the layout `mwctl::zlink::tls_from_dir` and
+  `MW_ZENOH_TLS_DIR` both require. `middleware::zenoh` refuses a TLS path
+  containing `#`, `;`, `=`, `|`, `"` or `\` (TLS parameters ride in the
+  endpoint string), and sets `verify_name_on_connect=true` on every
+  `tls/` endpoint, so a router certificate reached at
+  `tls/127.0.0.1:<port>` must carry `IP:127.0.0.1` as a SAN.
+- **`MW_GATEWAY_DOWNLINK` on the node** (`app/robot/pose,app/robot/goal`;
+  at most 8 filters), and the **`app/**` bridging rule** that makes it
+  necessary. `gateway::bridge`'s `uplink` keeps `sys/log`, handles
+  `disc/<kind>` beacons, publishes keys below `app/` to the cluster, and
+  refuses everything else as `NotBridged`. aluda's committed channel keys
+  (`robot/pose`, `robot/goal`, `robot/wheels`) are not under `app/`, so
+  C6 binds the same three channels to `app/robot/pose`,
+  `app/robot/goal` and `app/robot/wheels`; with no namespace configured
+  the device's `app/<rest>` is the cluster's `app/<rest>`
+  (`KeyMap::flat`).
+- **`MW_GATEWAY_SYS_ALLOW` on the node**, optionally extended with
+  `sys/payload/binding`. The router ACL already admits
+  `@mw/node/*/sys/payload/binding` for a `tool-*` subject, but the
+  gateway forwards only what its allowlist names (at most 8 keys).
+  Without it the C6 evidence record's `node.payload_sha256_confirmed` is
+  `null` rather than the digest the node confirmed — honest, but a weaker
+  record.
+- **Pub/sub through `middleware::zenoh` directly** for the plant loop:
+  `SessionConfig::new().client().connect(<tls locator>).client_tls(…)`,
+  then `Publisher::publish` and a `ZenohSubscriber`. Client, not peer:
+  Zenoh 1.10 does not relay between two peers of one router and the node
+  is a peer, so a peer-mode operator session cannot reach it. A client
+  also fails `open` when it cannot reach its endpoint, which is what
+  makes "the router refused these credentials" a diagnosis rather than a
+  timeout. The payload bytes are the Zenoh payload; sender, sequence and
+  stream ride in the attachment, so a 16-byte wheels publication is 16
+  bytes on the wire.
+- **The router's own configuration**,
+  `deploy/zenoh/mtls/zenohd.json5`, consumed as *data*: the C6 test rig
+  derives its router config from that file (substituting its own
+  per-run client CNs and adding two rules for `app/robot/**`, because the
+  shipped ACL lets a tool subscribe but never publish) and fails loudly
+  if the anchors it needs are no longer there. A silent substitution miss
+  would give a router that completes the handshake and then denies every
+  key.
+
+**Prerequisite, landed.** Signed `sys/loader/*` and
+`sys/payload/bind|start|stop` over Zenoh need the middleware change
+"posix-node: a signed deploy straight off the mesh", now on `main`, which
+routes the deploy keys straight to the node's controller and gates them
+on the device's own signature. Before it they were `Denied`, because a
+Zenoh query carries no authenticated principal and the gateway's update
+gate refuses a non-updater caller (`docs/fleet-rung.md` §7). This
+workspace tracks middleware `main` with no commit pin, so the C6 tests
+are what would report a regression here.
+
+**Rung placement.** Remote HIL is rung **C6**: one rung above C5, same
+image bytes, same golden file, same plant loop, with the three *timing*
+tolerances widened by measurement (`C6_MESH` in
+`crates/aluda-hil/src/verdict.rs`; the numbers and what they were
+measured from are in `docs/fleet-rung.md` §4).

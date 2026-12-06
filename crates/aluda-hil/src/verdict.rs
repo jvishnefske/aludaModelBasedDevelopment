@@ -39,6 +39,86 @@ pub const C5_HIL: Tolerances = Tolerances {
     final_heading_rad: 0.03,
 };
 
+/// The rung-C6 profile: C5 with the **timing** tolerances widened and the
+/// **trajectory** ones untouched.
+///
+/// The split is not a convenience. A TLS handshake, a router hop and a
+/// network change *when* the robot arrives, not *where*: the controller
+/// still computes the same wheel commands from the same poses, and the
+/// plant still integrates them with the same RK4 at the same 1 ms step.
+/// What moves is which controller interval a given command lands in when a
+/// reply is late, which shifts the convergence *time* and the count of
+/// saturated intervals. So `final_error_m`, `path_length_m` and
+/// `final_heading_rad` keep their §7.5 values — a C6 run that misses the
+/// goal by more than 5 mm has a real disagreement, not a network problem —
+/// and only the three timing rows widen. `c6_tolerances_widen_timing_only`
+/// asserts exactly that.
+///
+/// # What was measured, and what the widening is for
+///
+/// Measured on the rig of `crates/aluda-hil/tests/mesh.rs` — a real
+/// `zenohd` 1.10.1 container with mutual TLS, a real `mw-posix-node` peer,
+/// both on loopback on one host, both debug builds — TC-1, 1500 ticks at
+/// Ts = 10 ms. Four runs: three with the machine otherwise quiet, and a
+/// fourth with it busy.
+///
+/// | | C5 (PTY) | C6, quiet (three runs) | C6, busy |
+/// | --- | --- | --- | --- |
+/// | pose→wheels latency, mean | 0.448 ms | 0.905 / 1.013 / 1.154 ms | 1.997 ms |
+/// | latency p95 | 0.685 ms | 1.173 / 1.347 / 1.727 ms | 3.194 ms |
+/// | latency max | 0.849 ms | 2.759 / 2.690 / 2.949 ms | **10.119 ms** |
+/// | tick lateness, max | 0.235 ms | 0.174 / 0.161 / 0.175 ms | 2.581 ms |
+/// | tick period, mean | 10.000 ms | 10.000 ms | 10.000 ms |
+/// | stale ticks (command held) | 0 | 0 / 0 / 0 | **1** |
+/// | wheels received | 1500 | 1500 / 1500 / 1500 | 1500 |
+/// | largest judged Δ vs the golden | 0.0 | 0.0 | 5.6e-9 m |
+///
+/// The quiet runs say the mesh is fast: a TLS handshake, a router hop and
+/// a loopback network cost about 0.5 ms of mean latency and about 2 ms of
+/// tail, the round trip stays an order of magnitude inside Ts, no tick
+/// goes stale, and TC-1 comes out bit-identical to the golden at C6 just
+/// as it does at C5. On the quiet rig **no widening is needed at all**,
+/// and saying so is the point: the measurement is the evidence.
+///
+/// The busy run is why the profile is wider anyway. With the machine
+/// loaded, one round trip took 10.12 ms — just past Ts — exactly one tick
+/// went stale, and the judged metrics moved off the golden by 6
+/// nanometres. That is the mechanism the widening budgets for, observed
+/// rather than imagined: a tick goes stale when the pose→wheels round trip
+/// exceeds Ts, and each stale tick holds the previous command for one
+/// 10 ms interval, which shifts a threshold crossing by one interval and
+/// can add one to the saturated-interval count.
+///
+/// So the widening is expressed in intervals — **10 intervals, 0.10 s** —
+/// and the same number drives all three rows:
+///
+/// * `time_to_within_2cm_s` 0.15 s + 0.10 s = **0.25 s**;
+/// * `n_lim` 5 + 10 = **15**;
+/// * `wheel_limit_time_s` = `n_lim` × Ts = **0.15 s**, kept consistent
+///   with `n_lim` exactly as §7.5 keeps 0.05 s consistent with 5.
+///
+/// Ten intervals is ten times the worst staleness observed, and 0.67% of
+/// TC-1's 1500 ticks. Nothing is hidden by it: `stale_ticks` is in the
+/// HIL-04 statistics and in the evidence record of every run, so a C6 run
+/// that spends this budget says so, and
+/// `fleet_c6_tc1_within_c6_tolerance` fails if the staleness it measures
+/// ever exceeds what the widening allows for — at which point the profile
+/// is re-measured rather than relaxed.
+///
+/// These are the numbers `docs/fleet-rung.md` §4 records. A C6 run that
+/// passes on trajectory while blowing its latency budget is reported as
+/// such rather than averaged away.
+pub const C6_MESH: Tolerances = Tolerances {
+    // Trajectory: identical to C5, by design.
+    final_error_m: C5_HIL.final_error_m,
+    path_length_m: C5_HIL.path_length_m,
+    final_heading_rad: C5_HIL.final_heading_rad,
+    // Timing: C5 plus ten controller intervals (0.10 s at Ts = 10 ms).
+    time_to_within_2cm_s: 0.25,
+    n_lim: 15,
+    wheel_limit_time_s: 0.15,
+};
+
 /// One scenario's golden metrics from `golden/robot.toml`.
 #[derive(Debug, Clone)]
 pub struct Golden {

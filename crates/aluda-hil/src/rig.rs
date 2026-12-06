@@ -1,7 +1,10 @@
-//! Rig orchestration: the scratch run directory, the `socat` PTY pair,
+//! The **C5 bench rig**: the scratch run directory, the `socat` PTY pair,
 //! the in-process Zenoh listener the node needs, the `mw-posix-node`
-//! process, and the `mwctl` deploy steps (key, claim, bind, upload,
-//! start), with robust `mwctl info` polling and kill-on-drop cleanup.
+//! process, and the deploy, with kill-on-drop cleanup.
+//!
+//! The deploy itself is not here: it is [`crate::ctl::run_deploy`], shared
+//! with the C6 mesh rung, reached over the [`CtlLink::Serial`] transport.
+//! What is here is everything that makes a *local* node exist.
 //!
 //! One rig owns one run directory with its own PTY pair, so concurrent
 //! rigs never share paths. Drop order (field order below): the node is
@@ -16,13 +19,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use middleware::zenoh::{SessionConfig, ZenohTransport};
 
 use crate::HilError;
+use crate::binding::Binding;
+use crate::ctl::{Ctl, DeployPlan, NodeInfo, path_str, run_deploy};
+use crate::evidence::RunFacts;
+use crate::link::CtlLink;
 
-/// Fixed node id for rig nodes (any 16 hex digits; rigs never share a
-/// Zenoh network, so collisions cannot happen).
+/// Fixed node id for the **local** C5 rig.
+///
+/// Any 16 hex digits will do here, because this rig's node talks to an
+/// in-process Zenoh listener on a loopback port of its own: two C5 rigs
+/// never share a Zenoh network, so two nodes with this id cannot meet.
+///
+/// That reasoning does **not** survive a real router, which is exactly
+/// what the C6 rung introduces — on a shared mesh a node id is a routing
+/// key and a collision reaches the wrong board. So the mesh side never
+/// defaults an id: `crate::mesh::check_node_id` validates one and the C6
+/// rig generates a fresh one per run (`fleet_node_id_is_not_defaulted`).
 pub const NODE_ID: &str = "a1da000000000001";
-
-/// How long deploy steps may poll before giving up.
-const POLL_BUDGET: Duration = Duration::from_secs(30);
 
 /// A child process killed (and reaped) on drop.
 struct ChildGuard {
@@ -158,9 +171,61 @@ impl MiddlewareTools {
         if self.node.is_file() && self.mwctl.is_file() {
             return Ok(());
         }
+        self.build()
+    }
+
+    /// Like [`MiddlewareTools::ensure_built`], but also makes sure the
+    /// `mwctl` on disk is the **Zenoh-capable** build.
+    ///
+    /// `mwctl`'s `zenoh` feature is off by default and `ensure_built` only
+    /// checks that the file exists, so the mesh rung would otherwise
+    /// cheerfully use a binary that fails at the point of use with "built
+    /// without Zenoh" — after the rig has already called the target
+    /// reachable.
+    ///
+    /// Note the shared path: `mwctl` is one file
+    /// (`<repo>/target/debug/mwctl`), so a default build and a
+    /// `--features zenoh` build overwrite each other. Rather than keep two
+    /// target directories, the rig builds **both rungs' `mwctl` with the
+    /// feature**: the feature only adds the `--zenoh` code path and changes
+    /// nothing about `--port`, so a C5 deploy is the same deploy either
+    /// way, and the C5 argv — the thing that would actually matter — is
+    /// pinned by its own test. The capability is then probed rather than
+    /// assumed ([`crate::mesh::probe_zenoh_feature`]).
+    ///
+    /// # Errors
+    ///
+    /// [`HilError::Build`] when the build fails, [`HilError::NoZenoh`] when
+    /// it succeeds and the binary still has no Zenoh.
+    pub fn ensure_zenoh_built(&self) -> Result<(), HilError> {
+        if !(self.node.is_file() && self.mwctl.is_file())
+            || crate::mesh::probe_zenoh_feature(&self.mwctl).is_err()
+        {
+            self.build()?;
+        }
+        crate::mesh::probe_zenoh_feature(&self.mwctl)
+    }
+
+    /// `deploy/zenoh/mtls/zenohd.json5` in this checkout: the mesh
+    /// router's own configuration, which the C6 rig derives its test
+    /// router from rather than writing a fresh one.
+    #[must_use]
+    pub fn zenohd_config(&self) -> PathBuf {
+        self.repo.join("deploy/zenoh/mtls/zenohd.json5")
+    }
+
+    fn build(&self) -> Result<(), HilError> {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let out = Command::new(&cargo)
-            .args(["build", "-p", "mw-posix-node", "-p", "mwctl"])
+            .args([
+                "build",
+                "-p",
+                "mw-posix-node",
+                "-p",
+                "mwctl",
+                "--features",
+                "mwctl/zenoh",
+            ])
             .current_dir(&self.repo)
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
@@ -213,17 +278,6 @@ impl MiddlewareTools {
     }
 }
 
-/// What `mwctl info` reported once the payload was running.
-#[derive(Debug, Clone, Default)]
-pub struct NodeInfo {
-    /// The node id (16 hex digits).
-    pub node_id: String,
-    /// The wasm ABI version (`ABI: vN`).
-    pub abi_version: u32,
-    /// The raw info text (diagnostic).
-    pub raw: String,
-}
-
 /// A deployed rig: node running the uploaded payload, host PTY free for
 /// the plant link.
 pub struct Rig {
@@ -234,6 +288,8 @@ pub struct Rig {
     pub host_pty: PathBuf,
     /// `mwctl info` facts after the payload started.
     pub info: NodeInfo,
+    /// The channel→key map that was bound (C5: the committed one).
+    pub binding: Binding,
     /// The binding version signed into `sys/payload/bind`.
     pub binding_version: u64,
     /// The signed upload version.
@@ -335,6 +391,7 @@ impl Rig {
         let mut rig = Rig {
             host_pty,
             info: NodeInfo::default(),
+            binding: Binding::local(),
             binding_version: unix_time(),
             upload_version: unix_time(),
             tools,
@@ -346,189 +403,67 @@ impl Rig {
         };
 
         let key = rig.run_dir.join("dev.key");
-        rig.mwctl_global(&["key", "new", &path_str(&key)])?;
+        let ctl = rig.ctl();
+        ctl.run_global(&["key", "new", &path_str(&key)])?;
 
-        // The node answers `sys/info` once its device thread serves the
-        // local link; the gateway and Zenoh session come up first.
-        rig.poll_info()?;
-        let key_s = path_str(&key);
-        rig.mwctl(&["trust", "claim", "--key", &key_s])?;
-
-        // Bind the three channels exactly as the committed `binding.bin`
-        // maps them; the record applies at the payload's next start.
-        let wasm = image_dir.join("payload.wasm");
-        let wasm_s = path_str(&wasm);
-        let bind_version = rig.binding_version.to_string();
-        let mut bind_args = vec!["bind", wasm_s.as_str()];
-        let specs: Vec<String> = aluda_lower::payload_gen::CHANNEL_KEYS
-            .iter()
-            .map(|(channel, key)| format!("{channel}=key:{key}"))
-            .collect();
-        for s in &specs {
-            bind_args.push(s);
-        }
-        bind_args.extend_from_slice(&["--key", &key_s, "--version", &bind_version]);
-        rig.mwctl(&bind_args)?;
-
-        let upload_version = rig.upload_version.to_string();
-        rig.mwctl(&[
-            "upload",
-            &wasm_s,
-            "--key",
-            &key_s,
-            "--version",
-            &upload_version,
-            "--start",
-        ])?;
-
-        let info = rig.poll_status("running")?;
-        rig.info = parse_info(&info)?;
+        let plan = DeployPlan {
+            image_dir,
+            binding: &rig.binding,
+            key: &key,
+            binding_version: rig.binding_version,
+            upload_version: rig.upload_version,
+            // The PTY is this rig's physical presence: claiming over it is
+            // what pins the dev key the rest of the deploy signs with.
+            claim: true,
+        };
+        // Only `rig.node` is borrowed by the health check (edition 2024
+        // closures capture fields, not the whole binding), so the plan's
+        // borrow of `rig.binding` coexists with it.
+        let info = {
+            let node = &mut rig.node;
+            let mut health = || node.exited();
+            run_deploy(&ctl, &plan, &mut health)?
+        };
+        rig.info = info;
         Ok(rig)
     }
 
-    /// One `mwctl` invocation against the host PTY; stdout on success,
-    /// the full output in the error otherwise.
-    fn mwctl(&mut self, args: &[&str]) -> Result<String, HilError> {
-        let port = path_str(&self.host_pty);
-        let mut all = vec!["--port", port.as_str(), "--timeout", "2000"];
-        all.extend_from_slice(args);
-        self.mwctl_run(&all)
-    }
-
-    /// `mwctl` without a port (`key new`).
-    fn mwctl_global(&mut self, args: &[&str]) -> Result<String, HilError> {
-        self.mwctl_run(args)
-    }
-
-    fn mwctl_run(&mut self, args: &[&str]) -> Result<String, HilError> {
-        let out = Command::new(&self.tools.mwctl)
-            .args(args)
-            .output()
-            .map_err(|e| HilError::Spawn("mwctl", e.to_string()))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        } else {
-            Err(HilError::Mwctl {
-                args: args.join(" "),
-                status: out.status.to_string(),
-                output: format!(
-                    "{}{}\n--- node.log tail ---\n{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr),
-                    self.node_log_tail(),
-                ),
-            })
-        }
-    }
-
-    /// Polls `mwctl info` until it answers (device thread up).
-    fn poll_info(&mut self) -> Result<String, HilError> {
-        self.poll(|info| Some(info.to_string()), "sys/info answer")
-    }
-
-    /// Polls `mwctl info` until `payload status:` equals `want`.
-    fn poll_status(&mut self, want: &str) -> Result<String, HilError> {
-        self.poll(
-            |info| {
-                let status = info
-                    .lines()
-                    .find_map(|l| l.strip_prefix("payload status:"))
-                    .map(str::trim)?;
-                if status == want {
-                    Some(info.to_string())
-                } else if status == "trapped" {
-                    // A trapped payload never recovers by waiting.
-                    Some(format!("TRAPPED\n{info}"))
-                } else {
-                    None
-                }
-            },
-            "payload running",
+    /// This rig's `mwctl` over its PTY, with the node log for context.
+    #[must_use]
+    pub fn ctl(&self) -> Ctl {
+        Ctl::new(
+            self.tools.mwctl.clone(),
+            CtlLink::serial(&self.host_pty),
+            Some(self.run_dir.join("node.log")),
         )
-        .and_then(|info| {
-            if let Some(rest) = info.strip_prefix("TRAPPED\n") {
-                Err(HilError::Deploy(format!(
-                    "payload trapped after start:\n{rest}\n--- node.log tail ---\n{}",
-                    self.node_log_tail()
-                )))
-            } else {
-                Ok(info)
-            }
-        })
     }
 
-    fn poll<T>(
-        &mut self,
-        accept: impl Fn(&str) -> Option<T>,
-        what: &'static str,
-    ) -> Result<T, HilError> {
-        let deadline = Instant::now() + POLL_BUDGET;
-        let mut last;
-        loop {
-            if let Some(exit) = self.node.exited() {
-                return Err(HilError::Deploy(format!(
-                    "mw-posix-node exited ({exit}) while waiting for {what}\n--- node.log tail ---\n{}",
-                    self.node_log_tail()
-                )));
-            }
-            match self.mwctl(&["info"]) {
-                Ok(info) => {
-                    if let Some(t) = accept(&info) {
-                        return Ok(t);
-                    }
-                    last = info;
-                }
-                Err(e) => last = e.to_string(),
-            }
-            if Instant::now() >= deadline {
-                return Err(HilError::Deploy(format!(
-                    "timed out waiting for {what}; last:\n{last}\n--- node.log tail ---\n{}",
-                    self.node_log_tail()
-                )));
-            }
-            std::thread::sleep(Duration::from_millis(200));
+    /// What this rig's run contributes to an evidence record.
+    ///
+    /// A method rather than public fields: the fields below `tools` are
+    /// the Drop order (module docs) and must not be reachable from
+    /// outside, so the record is assembled from facts instead.
+    #[must_use]
+    pub fn facts(&self) -> RunFacts {
+        let link = CtlLink::serial(&self.host_pty);
+        RunFacts {
+            rung: link.rung(),
+            transport: link.transport(),
+            router_endpoint: None,
+            node_id: self.info.node_id.clone(),
+            abi_version: self.info.abi_version,
+            // C5 does not read the binding back: the serial deploy already
+            // failed loudly if the node disagreed about the image, and
+            // adding a query would change the M5 argv this rung pins.
+            payload_sha256_confirmed: None,
+            trust: None,
+            binding_version: self.binding_version,
+            upload_version: self.upload_version,
+            binding: self.binding.clone(),
+            operator: None,
+            tools: self.tools.clone(),
         }
     }
-
-    /// The last lines of the node's log (for error context).
-    fn node_log_tail(&self) -> String {
-        fs::read_to_string(self.run_dir.join("node.log"))
-            .map(|s| {
-                let lines: Vec<&str> = s.lines().rev().take(15).collect();
-                lines.into_iter().rev().collect::<Vec<_>>().join("\n")
-            })
-            .unwrap_or_default()
-    }
-}
-
-fn path_str(p: &Path) -> String {
-    p.display().to_string()
-}
-
-/// Parses `node:` and `ABI:` out of `mwctl info` text.
-fn parse_info(info: &str) -> Result<NodeInfo, HilError> {
-    let field = |prefix: &str| {
-        info.lines()
-            .find_map(|l| l.strip_prefix(prefix))
-            .map(str::trim)
-    };
-    let node_id = field("node:")
-        .ok_or_else(|| HilError::Deploy(format!("no node id in info:\n{info}")))?
-        .to_string();
-    let abi_text =
-        field("ABI:").ok_or_else(|| HilError::Deploy(format!("no ABI in info:\n{info}")))?;
-    // "v10" or "v10 (mwctl expects vN)".
-    let abi_version = abi_text
-        .trim_start_matches('v')
-        .split_whitespace()
-        .next()
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| HilError::Deploy(format!("unparseable ABI {abi_text:?}")))?;
-    Ok(NodeInfo {
-        node_id,
-        abi_version,
-        raw: info.to_string(),
-    })
 }
 
 /// Waits (polling) until `ready` or the timeout.

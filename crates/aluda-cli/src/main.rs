@@ -6,7 +6,19 @@
 //! the `aluda-sil` harness with the real payload.wasm in the loop),
 //! `sweep` (run every cell of a named `[[sweeps]]` batch from a model
 //! file — PDR 2b), `build` (generate and build the three reference wasm
-//! payload images with `aluda-codegen-wasm`).
+//! payload images with `aluda-codegen-wasm`), `deploy` (send a signed
+//! payload to a *remote* `mw-posix-node` through a mutual-TLS mesh router,
+//! run a reference scenario against it and write a rung-C6 evidence
+//! record — the `deploy` feature, on by default).
+//!
+//! `deploy` is behind a cargo feature because it is the one subcommand
+//! that pulls the Zenoh stack (tokio, rustls, quinn) into this binary
+//! through `aluda-hil`. It is **on by default** so that the documented
+//! `aluda deploy` works out of the box and so the repository's gates —
+//! tests, clippy `-D warnings`, rustfmt — cover it without a special
+//! invocation; `--no-default-features` gives the small deterministic tool
+//! that `docs/middleware-pin.md`'s build-dependency policy describes, and
+//! CI checks that configuration still compiles.
 
 use std::process::ExitCode;
 
@@ -64,6 +76,44 @@ enum Cmd {
         #[arg(short, long, default_value = "target/aluda-payloads")]
         output: std::path::PathBuf,
     },
+    /// Deploy a signed payload to a remote mw-posix-node through a
+    /// mutual-TLS mesh router, run a reference scenario against it and
+    /// write a rung-C6 evidence record.
+    ///
+    /// No address is built in: --router defaults to $MW_ZENOH_ROUTER.
+    /// The node must already have pinned the signing key — claiming is out
+    /// of band by design (docs/fleet-rung.md §4), and this command reports
+    /// an unclaimed node with the remedy rather than trying.
+    #[cfg(feature = "deploy")]
+    Deploy {
+        /// The node's id: 16 lowercase hex digits, as `mwctl info`
+        /// reports it and as its certificate CN names it. Never defaulted.
+        #[arg(long)]
+        node: String,
+        /// The mesh router, a `tls/host:port` locator. Defaults to
+        /// $MW_ZENOH_ROUTER.
+        #[arg(long)]
+        router: Option<String>,
+        /// The mesh identity directory: `ca`, `cert` (leaf then issuing
+        /// CA) and `key`, PEM.
+        #[arg(long)]
+        creds: std::path::PathBuf,
+        /// The payload signing key (`mwctl key new`), which is NOT the
+        /// mesh identity key.
+        #[arg(long)]
+        key: std::path::PathBuf,
+        /// Reference scenario to run against the node.
+        #[arg(long, default_value = "tc1_nominal")]
+        scenario: String,
+        /// A prebuilt `aluda build -o` root; omitted, the images are
+        /// built.
+        #[arg(long)]
+        images: Option<std::path::PathBuf>,
+        /// Where to write the evidence record, beyond the standard
+        /// `target/aluda-hil/evidence-c6-<tc>.json`.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -74,6 +124,32 @@ fn main() -> ExitCode {
         Cmd::Batch { sil: true } => cmd_batch_sil(),
         Cmd::Sweep { model, name, seed } => cmd_sweep(&model, &name, seed),
         Cmd::Build { output } => cmd_build(&output),
+        #[cfg(feature = "deploy")]
+        Cmd::Deploy {
+            node,
+            router,
+            creds,
+            key,
+            scenario,
+            images,
+            out,
+        } => match router_from(router) {
+            Some(router) => cmd_deploy(&aluda_hil::RemoteDeploy {
+                node_id: node,
+                router,
+                creds,
+                key,
+                scenario,
+                images,
+                evidence_out: out,
+            }),
+            None => {
+                eprintln!(
+                    "error: no router: pass --router tls/<host>:<port> or set MW_ZENOH_ROUTER"
+                );
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 
@@ -560,6 +636,87 @@ fn cmd_sweep(path: &std::path::Path, name: &str, seed: Option<u32>) -> ExitCode 
     let noun = if recheck.len() == 1 { "cell" } else { "cells" };
     println!("  {:<20} ok (re-ran {noun} {rechecked})", "determinism");
     ExitCode::SUCCESS
+}
+
+/// `aluda deploy`. Returns FAILURE with the diagnosed cause on stderr.
+///
+/// Note on lints: `crates/aluda-cli/Cargo.toml` carries a bare
+/// `[lints.rust] unsafe_code = "forbid"`, which **overrides** rather than
+/// extends the workspace lint table, so clippy's `unwrap_used`,
+/// `expect_used` and `panic` denials are not in force in this crate. This
+/// function therefore does not rely on them: every fallible step is an
+/// explicit match.
+/// `--router`, else `$MW_ZENOH_ROUTER`, else `None`.
+///
+/// No address is built into this repository: a deployment site is named by
+/// the environment or the flag, never by the source.
+#[cfg(feature = "deploy")]
+fn router_from(flag: Option<String>) -> Option<String> {
+    flag.or_else(|| {
+        std::env::var("MW_ZENOH_ROUTER")
+            .ok()
+            .filter(|v| !v.is_empty())
+    })
+}
+
+#[cfg(feature = "deploy")]
+fn cmd_deploy(opts: &aluda_hil::RemoteDeploy) -> ExitCode {
+    let outcome = match aluda_hil::deploy_remote(opts) {
+        Ok(o) => o,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!(
+        "rung {} verdict — {} on node {} through {} (image set {}, sha256 {})",
+        outcome.rung,
+        outcome.scenario,
+        opts.node_id,
+        opts.router,
+        outcome.image.set,
+        outcome.image.sha256
+    );
+    println!(
+        "{:<22} {:>14} {:>14} {:>12} {:>10}  verdict",
+        "metric", "golden", "measured", "delta", "tolerance"
+    );
+    let fmt_opt = |v: Option<f64>| v.map_or_else(|| "-".to_string(), |x| format!("{x:.6}"));
+    for r in &outcome.verdict.rows {
+        println!(
+            "{:<22} {:>14} {:>14} {:>12} {:>10}  {}",
+            r.name,
+            fmt_opt(r.golden),
+            fmt_opt(r.measured),
+            r.delta
+                .map_or_else(|| "-".to_string(), |d| format!("{d:+.6}")),
+            r.tolerance
+                .map_or_else(|| "info".to_string(), |t| format!("{t}")),
+            if r.pass { "pass" } else { "FAIL" },
+        );
+    }
+    let s = &outcome.run.stats;
+    println!(
+        "HIL-04: latency mean {:.3} ms p95 {:.3} ms max {:.3} ms; lateness max {:.3} ms; \
+         period mean {:.3} ms; stale {}; wheels {}; malformed {}",
+        s.latency.mean_ms,
+        s.latency.p95_ms,
+        s.latency.max_ms,
+        s.lateness.max_ms,
+        s.period.mean_ms,
+        s.stale_ticks,
+        s.wheels_received,
+        s.malformed_wheels
+    );
+    println!("evidence: {}", outcome.evidence_paths[1].display());
+    if outcome.verdict.pass {
+        println!("overall: PASS");
+        ExitCode::SUCCESS
+    } else {
+        println!("overall: FAIL");
+        ExitCode::FAILURE
+    }
 }
 
 fn cmd_build(output: &std::path::Path) -> ExitCode {

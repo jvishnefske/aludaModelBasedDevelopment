@@ -71,8 +71,8 @@ fn main() -> ExitCode {
     };
 
     println!(
-        "HIL rung C5 verdict — {} (image set {}, sha256 {})",
-        outcome.scenario, outcome.image.set, outcome.image.sha256
+        "HIL rung {} verdict — {} (image set {}, sha256 {})",
+        outcome.rung, outcome.scenario, outcome.image.set, outcome.image.sha256
     );
     println!(
         "{:<22} {:>14} {:>14} {:>12} {:>10}  verdict",
