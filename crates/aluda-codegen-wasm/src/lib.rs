@@ -62,6 +62,10 @@ const TEMPLATE_LOCK: &str = include_str!("../template/Cargo.lock");
 /// File name of the compiled template image under `<out>/template/`.
 pub const TEMPLATE_WASM: &str = "payload-template.wasm";
 
+/// The one nested `CARGO_TARGET_DIR` every build under an output root
+/// shares (see [`compile`]).
+const CARGO_TARGET_SUBDIR: &str = "cargo-target";
+
 /// Everything [`build_set`] produced for one parameter set.
 #[derive(Debug, Clone)]
 pub struct BuiltSet {
@@ -214,7 +218,12 @@ fn pinned_libm(aluda: &Path) -> Result<String, BuildError> {
 
 /// Runs the locked, reproducible `cargo build` for the generated crate at
 /// `crate_dir`.
-fn cargo_build(crate_dir: &Path, aluda: &Path, mw: &Path) -> Result<(), BuildError> {
+fn cargo_build(
+    crate_dir: &Path,
+    target_dir: &Path,
+    aluda: &Path,
+    mw: &Path,
+) -> Result<(), BuildError> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let home = std::env::var("HOME").unwrap_or_default();
     let cargo_home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
@@ -260,7 +269,7 @@ fn cargo_build(crate_dir: &Path, aluda: &Path, mw: &Path) -> Result<(), BuildErr
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("CARGO_BUILD_TARGET")
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .env("CARGO_TARGET_DIR", crate_dir.join("target"))
+        .env("CARGO_TARGET_DIR", target_dir)
         .env("RUSTFLAGS", rustflags)
         .env("RUSTC_WRAPPER", &wrapper)
         .env("ALUDA_META_ROOTS", meta_roots)
@@ -387,6 +396,20 @@ impl Roots {
 
 /// Generates `set`'s crate under `dir` and compiles it, returning the
 /// image bytes. This is the only function in the crate that runs `cargo`.
+///
+/// Every build under one `out_root` shares **one** nested
+/// `CARGO_TARGET_DIR`, so the `wasm32-unknown-unknown` dependency tree
+/// (`middleware`, `mw-payload`, `libm`, `aluda-robot-core`) is compiled
+/// once and reused. It used to be `<crate_dir>/target`, a fresh tree per
+/// generated crate; with a template plus three baked oracles that became
+/// four trees per output root, and on a CI runner holding an
+/// instrumented coverage tree as well the disk ran out
+/// (`No space left on device`). Sharing is also simply faster.
+///
+/// Safe because the builds are sequential and each artifact is read
+/// immediately: every generated crate has the same package and artifact
+/// name, so a later build overwrites the earlier one's output, and the
+/// source differs, so cargo really does rebuild.
 fn compile(set: &ParamSet, dir: &Path, roots: &Roots) -> Result<Vec<u8>, BuildError> {
     payload_gen::generate(
         set,
@@ -399,9 +422,10 @@ fn compile(set: &ParamSet, dir: &Path, roots: &Roots) -> Result<Vec<u8>, BuildEr
     )
     .map_err(|e| BuildError::Io(dir.to_path_buf(), e))?;
     write(&dir.join("Cargo.lock"), TEMPLATE_LOCK.as_bytes())?;
-    cargo_build(dir, &roots.aluda, &roots.mw)?;
+    let target_dir = roots.out.join(CARGO_TARGET_SUBDIR);
+    cargo_build(dir, &target_dir, &roots.aluda, &roots.mw)?;
     read(
-        &dir.join("target")
+        &target_dir
             .join("wasm32-unknown-unknown")
             .join("release")
             .join(WASM_FILE),

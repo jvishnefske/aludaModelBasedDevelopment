@@ -30,8 +30,11 @@ test:
 # Line coverage, gated on the same floor as CI. ../middleware is a path
 # dependency with its own coverage gate in its own CI, so its tree is not
 # part of this number.
+# CARGO_PROFILE_DEV_DEBUG=line-tables-only, as CI sets: coverage maps
+# counters to lines, so full DWARF is dead weight. Measured: 12 GB of
+# instrumented artifacts become 4.8 GB, with the same 82.4% line figure.
 coverage:
-	nix develop -c cargo llvm-cov --workspace --no-report
+	CARGO_PROFILE_DEV_DEBUG=line-tables-only nix develop -c cargo llvm-cov --workspace --no-report
 	nix develop -c cargo llvm-cov report --summary-only \
 		--ignore-filename-regex '/middleware/' --fail-under-lines $(COVERAGE_FLOOR)
 
