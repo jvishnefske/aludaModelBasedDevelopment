@@ -12,6 +12,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use aluda_hil::ctl::{
     self, Ctl, DeployPlan, NODE_STATUS_KEY, parse_binding, parse_info, parse_node_status,
@@ -19,6 +20,34 @@ use aluda_hil::ctl::{
 };
 use aluda_hil::link::CtlLink;
 use aluda_hil::{Binding, HilError};
+
+/// Serialises every test that writes an executable stand-in and then runs
+/// it. Each such test has its own scratch directory, so this is not about
+/// path collisions — it is `ETXTBSY`.
+///
+/// Linux refuses to `exec` a file that any process holds open for
+/// writing. `cargo test` runs these tests on parallel threads of one
+/// process, and a spawn is `fork` + `exec`: if thread A is inside
+/// `fs::write` on its stand-in while thread B forks, B's child inherits
+/// A's write descriptor, and the `exec` of A's stand-in then fails with
+/// "Text file busy" — even though the two touch different files, and even
+/// though A closed its descriptor before spawning. Writing to a temporary
+/// name and renaming does not help: the inherited descriptor refers to the
+/// inode, which `rename` preserves.
+///
+/// It is a race, so it is intermittent: it first appeared only when the
+/// suite was run against a different middleware checkout, not in dozens of
+/// runs before that. Holding this lock across each test's whole body — the
+/// write *and* every spawn — is what removes the overlap. These tests
+/// finish in about ten milliseconds in total, so serialising them costs
+/// nothing. Do not narrow it to just the write: the forking side has to
+/// hold it too, or the overlap comes back.
+fn exec_stub_lock() -> MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// What a real `mwctl info` prints (`mwctl::report::format_info`), with
 /// `payload status:` set to `status`.
@@ -95,6 +124,7 @@ fn recorded(dir: &Path) -> Vec<String> {
 /// difference from it must be the claim and the keys, nothing else.
 #[test]
 fn deploy_sequence_is_key_claim_bind_upload_then_running() {
+    let _exec = exec_stub_lock();
     let dir = scratch("sequence");
     let mwctl = fake_mwctl(&dir, "running", "a1da000000000001");
     let image_dir = dir.join("images/default");
@@ -185,6 +215,7 @@ fn deploy_sequence_is_key_claim_bind_upload_then_running() {
 /// A trapped payload ends the wait at once rather than at the poll budget.
 #[test]
 fn a_trapped_payload_is_reported_without_waiting_out_the_budget() {
+    let _exec = exec_stub_lock();
     let dir = scratch("trapped");
     let mwctl = fake_mwctl(&dir, "trapped", "a1da000000000001");
     let ctl = Ctl::new(mwctl, CtlLink::serial(Path::new("/tmp/host.pty")), None);
@@ -212,6 +243,7 @@ fn a_trapped_payload_is_reported_without_waiting_out_the_budget() {
 /// The health check ends the wait, and names what it said.
 #[test]
 fn a_node_that_is_gone_ends_the_wait() {
+    let _exec = exec_stub_lock();
     let dir = scratch("gone");
     let mwctl = fake_mwctl(&dir, "stopped", "a1da000000000001");
     let ctl = Ctl::new(mwctl, CtlLink::serial(Path::new("/tmp/host.pty")), None);
@@ -227,6 +259,7 @@ fn a_node_that_is_gone_ends_the_wait() {
 /// node log tail when the rig has one.
 #[test]
 fn a_failed_mwctl_step_carries_its_output_and_the_node_log() {
+    let _exec = exec_stub_lock();
     let dir = scratch("failed");
     let mwctl = dir.join("mwctl");
     std::fs::write(
@@ -513,6 +546,7 @@ fn every_error_names_a_remedy() {
 /// decides its path.
 #[test]
 fn an_evidence_record_is_written_where_its_rung_says() {
+    let _exec = exec_stub_lock();
     let dir = scratch("evidence");
     let value = serde_json::json!({ "record": "aluda HIL-12 evidence", "rung": "C6" });
     let path = dir
