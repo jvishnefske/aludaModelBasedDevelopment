@@ -236,14 +236,16 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # A ratchet, in step with Makefile's COVERAGE_FLOOR: 79 since M7
-      # (measured 79.74%, up from 78.25%). Raise it as coverage improves,
-      # never lower it to get green. The C6 mesh tests contribute to this
-      # figure, which is why the job pulls the router image above; without
-      # a container runtime they skip and the total falls to about 76%.
+      # A ratchet, in step with Makefile's COVERAGE_FLOOR: 82 since M8
+      # (measured 82.43%, up from 79.74% -- the browser deploy path's new
+      # crates are tested well above the floor). Raise it as coverage
+      # improves, never lower it to get green. The C6 mesh tests
+      # contribute to this figure, which is why the job pulls the router
+      # image above; without a container runtime they skip and the total
+      # falls by several points.
       - name: Line coverage floor
         working-directory: aluda
-        run: cargo llvm-cov report --ignore-filename-regex '/middleware/' --fail-under-lines 79
+        run: cargo llvm-cov report --ignore-filename-regex '/middleware/' --fail-under-lines 82
 
       - name: Cobertura report
         working-directory: aluda
@@ -281,8 +283,8 @@ jobs:
         run: |
           cargo fmt --check \
             -p aluda-model -p aluda-ir -p aluda-robot-core -p aluda-sim \
-            -p aluda-lower -p aluda-codegen-wasm -p aluda-sil -p aluda-hil \
-            -p aluda-app -p aluda-cli
+            -p aluda-lower -p aluda-payload-image -p aluda-codegen-wasm \
+            -p aluda-sil -p aluda-hil -p aluda-app -p aluda-cli
 
   lint:
     name: Lint
@@ -335,9 +337,12 @@ jobs:
           workspaces: aluda
           key: wasm
 
-      - name: Build wasm32 (sim kernel + app)
+      # aluda-payload-image is named explicitly even though the app pulls
+      # it in: it is the crate that runs in the page, and a build failure
+      # there should say so rather than arriving as an app link error.
+      - name: Build wasm32 (sim kernel + payload image + app)
         working-directory: aluda
-        run: cargo build --target wasm32-unknown-unknown -p aluda-sim -p aluda-app
+        run: cargo build --target wasm32-unknown-unknown -p aluda-sim -p aluda-payload-image -p aluda-app
 
       # Trunk version matches the nix dev shell (trunk 0.21.14); the
       # action installs a prebuilt binary rather than cargo-installing.

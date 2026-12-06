@@ -6,7 +6,9 @@
 //! the `aluda-sil` harness with the real payload.wasm in the loop),
 //! `sweep` (run every cell of a named `[[sweeps]]` batch from a model
 //! file — PDR 2b), `build` (generate and build the three reference wasm
-//! payload images with `aluda-codegen-wasm`), `deploy` (send a signed
+//! payload images with `aluda-codegen-wasm`), `template` (build only the
+//! template image, the one compiled artifact the browser app patches),
+//! `deploy` (send a signed
 //! payload to a *remote* `mw-posix-node` through a mutual-TLS mesh router,
 //! run a reference scenario against it and write a rung-C6 evidence
 //! record — the `deploy` feature, on by default).
@@ -76,6 +78,20 @@ enum Cmd {
         #[arg(short, long, default_value = "target/aluda-payloads")]
         output: std::path::PathBuf,
     },
+    /// Build only the template image, the one compiled artifact every
+    /// deployable image is patched from.
+    ///
+    /// This is what the browser app ships: with the template beside the
+    /// page, `aluda-app`'s Deploy pane produces an image for any
+    /// parameter set with no compiler, by rewriting the template's
+    /// 56-byte parameter block (`aluda_payload_image::patch`). The
+    /// native build driver patches the same template with the same
+    /// function, which is why the two paths agree byte for byte.
+    Template {
+        /// Where to write `payload-template.wasm`.
+        #[arg(short, long, default_value = "target/aluda-payloads")]
+        output: std::path::PathBuf,
+    },
     /// Deploy a signed payload to a remote mw-posix-node through a
     /// mutual-TLS mesh router, run a reference scenario against it and
     /// write a rung-C6 evidence record.
@@ -124,6 +140,7 @@ fn main() -> ExitCode {
         Cmd::Batch { sil: true } => cmd_batch_sil(),
         Cmd::Sweep { model, name, seed } => cmd_sweep(&model, &name, seed),
         Cmd::Build { output } => cmd_build(&output),
+        Cmd::Template { output } => cmd_template(&output),
         #[cfg(feature = "deploy")]
         Cmd::Deploy {
             node,
@@ -716,6 +733,31 @@ fn cmd_deploy(opts: &aluda_hil::RemoteDeploy) -> ExitCode {
     } else {
         println!("overall: FAIL");
         ExitCode::FAILURE
+    }
+}
+
+/// `aluda template -o DIR`: compile the one template image.
+///
+/// Prints the path, size and SHA-256, and the offset of the parameter
+/// block within it, so a page that fetches the image can be checked
+/// against what was built.
+fn cmd_template(output: &std::path::Path) -> ExitCode {
+    match aluda_codegen_wasm::build_template(output) {
+        Ok(t) => {
+            println!(
+                "template sha256={} size={} param_block=[{}..{}) -> {}",
+                t.sha256,
+                t.bytes.len(),
+                t.param_offset,
+                t.param_offset + aluda_payload_image::PARAM_BLOCK_LEN,
+                t.wasm.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
     }
 }
 

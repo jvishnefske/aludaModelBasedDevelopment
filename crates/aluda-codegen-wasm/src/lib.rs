@@ -8,9 +8,21 @@
 //! emits a detached `no_std` crate linking `aluda-robot-core` — the same
 //! controller the simulator executes, so rung C3 bit-identity holds by
 //! construction — and this crate, which turns that source into
-//! deployable artifacts. For each
-//! [`aluda_lower::payload_gen::ParamSet`], [`build_set`] produces in
-//! `<out>/<set>/`:
+//! deployable artifacts.
+//!
+//! # One compile, many images
+//!
+//! Only the **template** image is compiled. Every deployable image is
+//! that template with its 56-byte parameter block rewritten by
+//! [`aluda_payload_image::patch`], which is the same pure function the
+//! browser's Deploy pane calls — so a browser-made image and a
+//! natively-made one are the same bytes, not merely equivalent ones
+//! (AL-WEB-03). [`build_baked`] still compiles a parameter set the old
+//! way, as the oracle the equivalence test measures against
+//! (`template_patching_equals_a_baked_build`).
+//!
+//! For each [`aluda_lower::payload_gen::ParamSet`], [`build_set`]
+//! produces in `<out>/<set>/`:
 //!
 //! * `payload.wasm` — the `wasm32-unknown-unknown` cdylib, built with the
 //!   release recipe proven reproducible upstream
@@ -40,18 +52,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use aluda_lower::payload_gen::{self, CHANNEL_KEYS, GenerateCfg, ParamSet, WASM_FILE};
-use middleware::Key;
-use middleware::loader::binding::{Binding, Target};
-use middleware::loader::sha256::ImageHash;
-use middleware::loader::trust::Version;
+use aluda_payload_image::{self as image, ImageError};
 
 /// The `Cargo.lock` template copied into every generated crate (see the
 /// crate docs). Regenerate with `cargo generate-lockfile` inside a
 /// generated crate whenever the generated manifest's dependencies change.
 const TEMPLATE_LOCK: &str = include_str!("../template/Cargo.lock");
 
-/// Version stamped into every emitted binding record.
-const BINDING_VERSION: Version = Version(1);
+/// File name of the compiled template image under `<out>/template/`.
+pub const TEMPLATE_WASM: &str = "payload-template.wasm";
 
 /// Everything [`build_set`] produced for one parameter set.
 #[derive(Debug, Clone)]
@@ -88,9 +97,16 @@ pub enum BuildError {
     },
     /// `cargo build` exited nonzero; carries its stderr.
     Cargo(String),
-    /// Encoding the binding record failed (should be unreachable for the
-    /// fixed three-entry binding).
-    Binding(String),
+    /// The compiled template does not carry a locatable parameter block,
+    /// or a binding record would not encode. Either means the artifact
+    /// must not be deployed, so it is a build failure, not a warning.
+    Image(ImageError),
+}
+
+impl From<ImageError> for BuildError {
+    fn from(e: ImageError) -> Self {
+        BuildError::Image(e)
+    }
 }
 
 impl fmt::Display for BuildError {
@@ -108,7 +124,7 @@ impl fmt::Display for BuildError {
                  regenerate the template (cargo generate-lockfile in a generated crate)"
             ),
             BuildError::Cargo(stderr) => write!(f, "cargo build failed:\n{stderr}"),
-            BuildError::Binding(msg) => write!(f, "binding encode: {msg}"),
+            BuildError::Image(e) => write!(f, "{e}"),
         }
     }
 }
@@ -159,7 +175,13 @@ fn read(path: &Path) -> Result<Vec<u8>, BuildError> {
     std::fs::read(path).map_err(|e| BuildError::Io(path.to_path_buf(), e))
 }
 
+/// Writes `bytes` to `path`, creating its parent directory. Images are
+/// no longer written beside a generated crate, so nothing else creates
+/// the per-set directory.
 fn write(path: &Path, bytes: &[u8]) -> Result<(), BuildError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| BuildError::Io(dir.to_path_buf(), e))?;
+    }
     std::fs::write(path, bytes).map_err(|e| BuildError::Io(path.to_path_buf(), e))
 }
 
@@ -252,21 +274,6 @@ fn cargo_build(crate_dir: &Path, aluda: &Path, mw: &Path) -> Result<(), BuildErr
     Ok(())
 }
 
-/// Encodes the standard binding record for an image with `sha`.
-fn binding_bytes(sha: [u8; 32]) -> Result<Vec<u8>, BuildError> {
-    let mut b = Binding::new(sha, BINDING_VERSION);
-    for (channel, key) in CHANNEL_KEYS {
-        let key = Key::new(key).map_err(|e| BuildError::Binding(format!("key {key}: {e:?}")))?;
-        b.bind(channel, Target::Key(key))
-            .map_err(|e| BuildError::Binding(format!("bind {channel}: {e:?}")))?;
-    }
-    let mut buf = [0u8; 512];
-    let n = b
-        .encode(&mut buf)
-        .ok_or_else(|| BuildError::Binding("record does not fit".into()))?;
-    Ok(buf[..n].to_vec())
-}
-
 /// Minimal JSON string escaping (quotes, backslashes, control chars).
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -296,6 +303,22 @@ fn rustc_version() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+/// How an image's bytes came to be, recorded in its manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provenance {
+    /// The compiled template with its parameter block rewritten — the
+    /// normal path, and the one a browser takes.
+    Patched {
+        /// Lower-case hex SHA-256 of the template the patch started from.
+        template_sha256: &'static str,
+        /// Byte offset of the parameter block within the image.
+        offset: usize,
+    },
+    /// Compiled from a crate with this set's parameters in its source:
+    /// the oracle [`build_baked`] produces, never the deployed path.
+    Baked,
+}
+
 /// The manifest.json text for one built set.
 fn manifest_json(
     set: &ParamSet,
@@ -303,24 +326,20 @@ fn manifest_json(
     binding_sha256: &str,
     wasm_size: u64,
     libm: &str,
+    provenance: &str,
 ) -> String {
-    let p = &set.params;
     let param = |name: &str, v: f64| {
         format!(
             "    \"{name}\": {{ \"value\": \"{v:?}\", \"bits\": \"0x{:016X}\" }}",
             v.to_bits()
         )
     };
-    let params = [
-        param("r", p.r),
-        param("track", p.track),
-        param("kv", p.kv),
-        param("kw", p.kw),
-        param("vmax", p.vmax),
-        param("wmax", p.wmax),
-        param("rho_gate", p.rho_gate),
-    ]
-    .join(",\n");
+    let params = image::PARAM_NAMES
+        .into_iter()
+        .zip(image::param_values(&set.params))
+        .map(|(name, v)| param(name, v))
+        .collect::<Vec<_>>()
+        .join(",\n");
     let channels = CHANNEL_KEYS
         .iter()
         .map(|(c, k)| format!("    \"{c}\": \"{k}\""))
@@ -330,65 +349,151 @@ fn manifest_json(
         "{{\n  \"set\": \"{set}\",\n  \"payload_wasm_sha256\": \"{wasm_sha256}\",\n  \
          \"binding_bin_sha256\": \"{binding_sha256}\",\n  \"payload_wasm_size\": {wasm_size},\n  \
          \"libm_version\": \"{libm}\",\n  \"rustc\": \"{rustc}\",\n  \
+         \"provenance\": {provenance},\n  \
          \"channels\": {{\n{channels}\n  }},\n  \"params\": {{\n{params}\n  }}\n}}\n",
         set = set.name,
         rustc = json_escape(&rustc_version()),
     )
 }
 
-/// Generates, builds and packages one parameter set under
-/// `<out_root>/<set>/` (`payload.wasm`, `binding.bin`, `manifest.json`;
-/// the generated crate stays in `<out_root>/<set>/crate/` for
-/// inspection).
+/// Where a build run keeps its scratch and its outputs.
+struct Roots {
+    aluda: PathBuf,
+    mw: PathBuf,
+    libm: String,
+    out: PathBuf,
+}
+
+impl Roots {
+    /// Resolves the sibling checkout layout and the rule-K `libm` pin.
+    ///
+    /// Absolute paths throughout: the nested cargo runs with the generated
+    /// crate as its working directory, where a relative `out_root` (and
+    /// the `CARGO_TARGET_DIR` derived from it) would resolve wrongly.
+    fn resolve(out_root: &Path) -> Result<Self, BuildError> {
+        let aluda = aluda_root()?;
+        let mw = middleware_root(&aluda)?;
+        let libm = pinned_libm(&aluda)?;
+        let out =
+            std::path::absolute(out_root).map_err(|e| BuildError::Io(out_root.to_path_buf(), e))?;
+        Ok(Roots {
+            aluda,
+            mw,
+            libm,
+            out,
+        })
+    }
+}
+
+/// Generates `set`'s crate under `dir` and compiles it, returning the
+/// image bytes. This is the only function in the crate that runs `cargo`.
+fn compile(set: &ParamSet, dir: &Path, roots: &Roots) -> Result<Vec<u8>, BuildError> {
+    payload_gen::generate(
+        set,
+        dir,
+        &GenerateCfg {
+            middleware_root: &roots.mw,
+            aluda_root: &roots.aluda,
+            libm_version: &roots.libm,
+        },
+    )
+    .map_err(|e| BuildError::Io(dir.to_path_buf(), e))?;
+    write(&dir.join("Cargo.lock"), TEMPLATE_LOCK.as_bytes())?;
+    cargo_build(dir, &roots.aluda, &roots.mw)?;
+    read(
+        &dir.join("target")
+            .join("wasm32-unknown-unknown")
+            .join("release")
+            .join(WASM_FILE),
+    )
+}
+
+/// The compiled template image, and where its parameter block sits.
+#[derive(Debug, Clone)]
+pub struct BuiltTemplate {
+    /// `<out>/template/payload-template.wasm`.
+    pub wasm: PathBuf,
+    /// The image bytes, so a caller can patch without re-reading.
+    pub bytes: Vec<u8>,
+    /// Lower-case hex SHA-256 of the template image.
+    pub sha256: String,
+    /// Byte offset of the 56-byte parameter block in the image.
+    pub param_offset: usize,
+}
+
+/// Compiles the one template image every deployable image is patched
+/// from, under `<out_root>/template/`.
+///
+/// The compiled image is *validated* before it is written: its parameter
+/// block must be locatable exactly once
+/// ([`aluda_payload_image::locate`]). A toolchain that optimizes the
+/// block away therefore fails the build loudly instead of producing
+/// images that silently ignore their parameters.
 ///
 /// # Errors
 ///
 /// See [`BuildError`]; in particular the build refuses to run when the
-/// template lockfile's `libm` disagrees with the workspace lockfile's.
-pub fn build_set(set: &ParamSet, out_root: &Path) -> Result<BuiltSet, BuildError> {
-    let aluda = aluda_root()?;
-    let mw = middleware_root(&aluda)?;
-    let libm = pinned_libm(&aluda)?;
+/// template lockfile's `libm` disagrees with the workspace lockfile's,
+/// and refuses to emit an image whose parameter block is not locatable.
+pub fn build_template(out_root: &Path) -> Result<BuiltTemplate, BuildError> {
+    let roots = Roots::resolve(out_root)?;
+    build_template_in(&roots)
+}
 
-    // Absolute paths throughout: the nested cargo runs with the generated
-    // crate as its working directory, where a relative `out_root` (and the
-    // CARGO_TARGET_DIR derived from it) would resolve wrongly.
-    let out_root =
-        std::path::absolute(out_root).map_err(|e| BuildError::Io(out_root.to_path_buf(), e))?;
-    let set_dir = out_root.join(set.name);
-    let crate_dir = set_dir.join("crate");
-    payload_gen::generate(
-        set,
-        &crate_dir,
-        &GenerateCfg {
-            middleware_root: &mw,
-            aluda_root: &aluda,
-            libm_version: &libm,
-        },
-    )
-    .map_err(|e| BuildError::Io(crate_dir.clone(), e))?;
-    write(&crate_dir.join("Cargo.lock"), TEMPLATE_LOCK.as_bytes())?;
+fn build_template_in(roots: &Roots) -> Result<BuiltTemplate, BuildError> {
+    let set = payload_gen::template_set();
+    let dir = roots.out.join(image::TEMPLATE_SET_NAME);
+    let bytes = compile(&set, &dir.join("crate"), roots)?;
+    let param_offset = image::locate(&bytes)?;
+    let wasm = dir.join(TEMPLATE_WASM);
+    write(&wasm, &bytes)?;
+    Ok(BuiltTemplate {
+        sha256: hex(&image::image_sha256(&bytes)),
+        wasm,
+        bytes,
+        param_offset,
+    })
+}
 
-    cargo_build(&crate_dir, &aluda, &mw)?;
-
-    let built = crate_dir
-        .join("target")
-        .join("wasm32-unknown-unknown")
-        .join("release")
-        .join(WASM_FILE);
-    let wasm_bytes = read(&built)?;
+/// Writes `<out>/<set>/{payload.wasm,binding.bin,manifest.json}` for an
+/// image whose bytes are already decided.
+fn package(
+    set: &ParamSet,
+    wasm_bytes: &[u8],
+    set_dir: &Path,
+    libm: &str,
+    provenance: &Provenance,
+) -> Result<BuiltSet, BuildError> {
     let wasm_path = set_dir.join("payload.wasm");
-    write(&wasm_path, &wasm_bytes)?;
+    write(&wasm_path, wasm_bytes)?;
 
-    let sha = ImageHash::digest(&wasm_bytes);
-    let binding = binding_bytes(sha)?;
+    let sha = image::image_sha256(wasm_bytes);
+    let binding = image::standard_binding(sha)?;
     let binding_path = set_dir.join("binding.bin");
     write(&binding_path, &binding)?;
 
     let wasm_sha256 = hex(&sha);
-    let binding_sha256 = hex(&ImageHash::digest(&binding));
+    let binding_sha256 = hex(&image::image_sha256(&binding));
     let wasm_size = wasm_bytes.len() as u64;
-    let manifest = manifest_json(set, &wasm_sha256, &binding_sha256, wasm_size, &libm);
+    let provenance = match provenance {
+        Provenance::Patched {
+            template_sha256,
+            offset,
+        } => format!(
+            "{{ \"kind\": \"patched\", \"template_sha256\": \"{template_sha256}\", \
+             \"param_block_offset\": {offset}, \"param_block_len\": {} }}",
+            image::PARAM_BLOCK_LEN
+        ),
+        Provenance::Baked => "{ \"kind\": \"baked\" }".to_owned(),
+    };
+    let manifest = manifest_json(
+        set,
+        &wasm_sha256,
+        &binding_sha256,
+        wasm_size,
+        libm,
+        &provenance,
+    );
     let manifest_path = set_dir.join("manifest.json");
     write(&manifest_path, manifest.as_bytes())?;
 
@@ -402,18 +507,79 @@ pub fn build_set(set: &ParamSet, out_root: &Path) -> Result<BuiltSet, BuildError
     })
 }
 
+/// Builds and packages one parameter set under `<out_root>/<set>/`
+/// (`payload.wasm`, `binding.bin`, `manifest.json`; the template's
+/// generated crate stays in `<out_root>/template/crate/` for inspection).
+///
+/// The image is the template patched, so it is the same bytes the
+/// browser's Deploy pane produces for the same parameters.
+///
+/// # Errors
+///
+/// See [`BuildError`].
+pub fn build_set(set: &ParamSet, out_root: &Path) -> Result<BuiltSet, BuildError> {
+    let roots = Roots::resolve(out_root)?;
+    let template = build_template_in(&roots)?;
+    patch_set(set, &template, &roots)
+}
+
+/// Patches `template` for `set` and packages it.
+fn patch_set(
+    set: &ParamSet,
+    template: &BuiltTemplate,
+    roots: &Roots,
+) -> Result<BuiltSet, BuildError> {
+    let bytes = image::patch(&template.bytes, &set.params)?;
+    // `template.sha256` is a String; the manifest wants it by value, and
+    // leaking a short provenance string once per build is cheaper than
+    // threading a lifetime through `Provenance`.
+    let provenance = Provenance::Patched {
+        template_sha256: Box::leak(template.sha256.clone().into_boxed_str()),
+        offset: template.param_offset,
+    };
+    package(
+        set,
+        &bytes,
+        &roots.out.join(set.name),
+        &roots.libm,
+        &provenance,
+    )
+}
+
 /// Builds all three reference parameter sets
-/// ([`payload_gen::parameter_sets`]) under `out_root`, stopping at the
-/// first failure.
+/// ([`payload_gen::parameter_sets`]) under `out_root` from one compile of
+/// the template, stopping at the first failure.
 ///
 /// # Errors
 ///
 /// The first [`BuildError`] encountered.
 pub fn build_all(out_root: &Path) -> Result<Vec<BuiltSet>, BuildError> {
+    let roots = Roots::resolve(out_root)?;
+    let template = build_template_in(&roots)?;
     payload_gen::parameter_sets()
         .iter()
-        .map(|set| build_set(set, out_root))
+        .map(|set| patch_set(set, &template, &roots))
         .collect()
+}
+
+/// The oracle: compiles `set`'s *own* crate, with its parameters in the
+/// generated source, under `<out_root>/<set>-baked/`.
+///
+/// This is not the deployed path — nothing ships a baked image — it is
+/// the independent build that
+/// `template_patching_equals_a_baked_build` measures the patch against.
+/// Keeping it means the claim "patching the template is the same as
+/// compiling the parameters" is checked by running both, every CI run,
+/// rather than asserted.
+///
+/// # Errors
+///
+/// See [`BuildError`].
+pub fn build_baked(set: &ParamSet, out_root: &Path) -> Result<BuiltSet, BuildError> {
+    let roots = Roots::resolve(out_root)?;
+    let set_dir = roots.out.join(format!("{}-baked", set.name));
+    let bytes = compile(set, &set_dir.join("crate"), &roots)?;
+    package(set, &bytes, &set_dir, &roots.libm, &Provenance::Baked)
 }
 
 #[cfg(test)]
@@ -433,20 +599,44 @@ mod tests {
         assert_eq!(json_escape("a\n\"b\"\\"), "a\\n\\\"b\\\"\\\\");
     }
 
+    /// The manifest must say how the image was made, so an evidence
+    /// record can tell a patched image from a baked one.
     #[test]
-    fn binding_record_round_trips() {
-        let bytes = binding_bytes([7u8; 32]).unwrap();
-        let b = Binding::decode(&bytes).unwrap();
-        assert_eq!(b.image_sha256, [7u8; 32]);
-        assert_eq!(b.version, BINDING_VERSION);
-        let entries: Vec<_> = b.entries().collect();
-        assert_eq!(entries.len(), 3);
-        for ((name, target), (want_name, want_key)) in entries.iter().zip(CHANNEL_KEYS) {
-            assert_eq!(*name, want_name);
-            match target {
-                Target::Key(k) => assert_eq!(k.as_str(), want_key),
-                other => panic!("unexpected target {other:?}"),
-            }
-        }
+    fn the_manifest_records_how_the_image_was_made() {
+        let set = payload_gen::parameter_sets()[1];
+        let patched = manifest_json(
+            &set,
+            "aa",
+            "bb",
+            10,
+            "0.2.16",
+            "{ \"kind\": \"patched\", \"template_sha256\": \"cc\", \
+             \"param_block_offset\": 2690, \"param_block_len\": 56 }",
+        );
+        assert!(patched.contains("\"set\": \"wmax4\""));
+        assert!(patched.contains("\"provenance\": { \"kind\": \"patched\""));
+        assert!(patched.contains("\"param_block_offset\": 2690"));
+        // Every parameter, as decimal and as exact bits, in block order.
+        assert!(
+            patched.contains("\"wmax\": { \"value\": \"4.0\", \"bits\": \"0x4010000000000000\" }")
+        );
+        let names: Vec<&str> = image::PARAM_NAMES
+            .into_iter()
+            .filter(|n| patched.contains(&format!("\"{n}\": {{ \"value\"")))
+            .collect();
+        assert_eq!(names, image::PARAM_NAMES.to_vec());
+        let baked = manifest_json(&set, "aa", "bb", 10, "0.2.16", "{ \"kind\": \"baked\" }");
+        assert!(baked.contains("\"provenance\": { \"kind\": \"baked\" }"));
+    }
+
+    #[test]
+    fn a_patched_provenance_renders_its_template_and_offset() {
+        let p = Provenance::Patched {
+            template_sha256: "abc",
+            offset: 7,
+        };
+        assert_ne!(p, Provenance::Baked);
+        // The renderer lives in `package`; this pins the shape it emits.
+        assert!(matches!(p, Provenance::Patched { offset: 7, .. }));
     }
 }

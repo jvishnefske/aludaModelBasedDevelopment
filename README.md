@@ -85,18 +85,80 @@ node with the remedy rather than trying. The trust model, the failure
 modes with their remedies, and the C6 tolerance measurements are in
 `docs/fleet-rung.md`.
 
+## Deploying from a browser
+
+`aluda-app` runs in a browser and can deploy to a board on a USB cable,
+with the payload generated **in the page** and signed by a key that
+cannot leave it.
+
+**Chrome or Edge, on the desktop.** Web Serial exists in neither Safari
+nor Firefox nor on iOS, and neither does JSPI. The app says so when it
+is opened in a browser that cannot do it, rather than failing later.
+
+```bash
+# the app, with the template payload image beside it
+cd crates/aluda-app
+nix develop ../.. -c trunk serve     # http://127.0.0.1:8080
+```
+
+A page needs no compiler, because it does not compile anything. The one
+compiled artifact is the **template image**, built by the pre-build hook
+(or by hand with `aluda template -o DIR`); a deployable image for any
+parameter set is that template with its 56-byte parameter block
+rewritten, which is a pure function the native build driver calls too.
+That is why a browser-made image and `aluda build`'s are the same bytes
+rather than merely similar ones — `template_patching_equals_a_baked_build`
+builds both and compares them. The reasoning and the measurements are in
+`docs/payload-image.md`.
+
+Signing and uploading are **middleware's** code, not a copy of it. The
+page imports middleware's signed browser upload
+(`web/src/device/upload.ts` `trustedUpload`), which drives Web Serial
+and the loader's begin/chunk/commit sequence; `crates/aluda-app/aluda-deploy.js`
+is the whole of aluda's side of that boundary and contains no protocol.
+To have it available, build the bundle from the sibling checkout and put
+it beside the page:
+
+```bash
+cd ../middleware/web && npm ci && npm run build:deploy
+cp dist-deploy/mw-deploy.js ../../aludaModelBasedDevelopment/crates/aluda-app/dist/
+```
+
+Without the bundle the page still runs: the Deploy pane generates and
+hashes the payload and says that signing and uploading are unavailable.
+
+The signing key is an ECDSA P-256 `CryptoKey` generated in the page with
+`extractable = false` and kept in IndexedDB. The node accepts it with no
+protocol change — P-256 over the 54-byte commit message, raw `r ‖ s`, is
+already a verification path on every node, and
+`p256_commit_signature_verifies` asserts that against middleware's own
+verifier. Read `docs/fleet-rung.md` §3.5 before relying on it: the key
+cannot be exported, but **any script running in the page's origin can
+use it**, there is no backup, and re-pinning a board needs physical
+presence.
+
+Enrolling that key as a `tool-*` operator certificate (for the mesh, and
+for fleet records — a Web Serial deploy needs no certificate at all) goes
+through `$MW_ADMIN_URL/api/enroll` with an OIDC bearer obtained in the
+page. What a live deployment must provide for that to work — a `tool-*`
+CN the admin server accepts, CORS plus an `OPTIONS` handler on it, and
+the page's origin as a web origin in the realm — is written down in
+middleware's `web/docs/browser-enrolment.md`. None of it is guessed at
+here.
+
 ## What's next: Phase 2, the fleet rung
 
-Milestones M0–M7 are complete — the ladder runs from a deterministic
+Milestones M0–M8 are complete — the ladder runs from a deterministic
 simulation (rung C1) through lock-step SIL (C3) and a signed deploy with
 a wall-clock verdict on a local node (C5) to the same on a remote node
-over an authenticated mesh (C6). Phase 2 continues into the browser:
+over an authenticated mesh (C6), and the app now generates and deploys a
+payload from a browser. Phase 2 continues:
 
 | | |
 | --- | --- |
 | **M7** ✅ | `aluda deploy` to a *remote* node through a mutual-TLS mesh router, with a C6 verdict and evidence record |
-| **M8** | `aluda-app` in the browser, generating the payload in-page and deploying over Web Serial with a non-extractable WebCrypto key |
-| **M9** | the browser to a remote node over an authenticated mesh endpoint, with live telemetry beside the sim trace |
+| **M8** ✅ | `aluda-app` in the browser, generating the payload in-page and deploying over Web Serial with a non-extractable WebCrypto key |
+| **M9** | the browser to a remote node over an authenticated mesh endpoint, with live telemetry beside the sim trace — designed in `docs/fleet-rung.md` §10, not yet built |
 | **M10** | a fleet view, or a PIL rung — decided with evidence |
 
 `docs/fleet-rung.md` is the architecture record: the trust model (three

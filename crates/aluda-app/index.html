@@ -5,6 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>aluda</title>
     <link data-trunk rel="rust" data-bin="aluda-app" />
+    <!-- The JS boundary the Deploy pane imports (see aluda-deploy.js). It
+         contains no protocol: it lazily loads middleware's deploy bundle,
+         `mw-deploy.js`, which the pre-build hook copies here when the
+         sibling ../middleware checkout has one built. -->
+    <link data-trunk rel="copy-file" href="aluda-deploy.js" />
+    <!-- The one compiled payload artifact. Every deployable image is this
+         template with its 56-byte parameter block rewritten in the page
+         (docs/payload-image.md), so the page needs no compiler. Produced
+         by the pre-build hook below. -->
+    <link data-trunk rel="copy-file" href="dist-assets/payload-template.wasm" />
     <style>
       html, body {
         margin: 0;

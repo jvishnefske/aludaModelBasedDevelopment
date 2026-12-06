@@ -86,6 +86,39 @@ sections from being confused.
 - [x] AL-FLT-09 a credentials dir missing `ca`, `cert` or `key` is reported before any connection attempt — fleet_incomplete_credentials_are_caught_early
 - [x] AL-FLT-10 a `mwctl` built without the zenoh feature is detected before a target is called reachable — fleet_requires_a_zenoh_capable_mwctl
 - [x] AL-FLT-11 the remote rig's node id is discovered, never defaulted — fleet_node_id_is_not_defaulted
+- [x] AL-WEB-01 producing a deployable image runs with no filesystem and no subprocess — image_production_is_pure
+- [x] AL-WEB-02 the pure half of the payload pipeline builds for wasm32-unknown-unknown — payload_image_builds_for_wasm32
+- [x] AL-WEB-03 an image produced by patching the template is byte-identical to a compiler build of the same parameters — template_patching_equals_a_baked_build
+- [x] AL-WEB-04 an ECDSA P-256 signature over the 54-byte commit message verifies against middleware's pinned-key path — p256_commit_signature_verifies
+- [x] AL-WEB-07 the app reports a browser without Web Serial or JSPI as unsupported rather than as a failure — unsupported_browser_is_reported
+- [x] AL-WEB-08 the template carries exactly one locatable parameter block, and patching moves nothing else — the_template_carries_one_locatable_parameter_block
+- [x] AL-WEB-09 a patched image runs the parameters it was patched to — patched_image_runs_the_patched_parameters
+- [x] AL-WEB-10 the in-page Deploy pane generates the payload it is about to sign — deploy_pane_generates_the_payload_in_page
+- [x] AL-WEB-11 the written-out limit is bit-identical to `f64::clamp` where `clamp` is defined — held_is_bit_identical_to_clamp
+
+## Proven upstream (middleware)
+
+Requirements this repository depends on but cannot demonstrate, because
+the code is middleware's. They carry no aluda test name on purpose: the
+guard above checks only this repository's `crates/`, and a line pointing
+at a test in another repository would look checked while checking
+nothing. Each names the upstream test instead.
+
+* AL-WEB-05 the browser's signing key is non-extractable and the key
+  store refuses an extractable one → middleware `web/test/`,
+  `web/src/trust/keyStore.ts` `storedKey` and `web/src/trust/crypto.ts`
+  `createSigningKey`
+* AL-WEB-06 a CSR built from the in-page key carries the compressed
+  public point and a `tool-` CN → middleware `web/test/csr.test.ts`,
+  against `tools/mwctl/src/csr.rs` as the reference encoder
+
+What aluda *can* prove about its side of that boundary is AL-WEB-04
+above: the 54-byte commit message built over an image this repository
+produces, signed ECDSA P-256 as raw `r ‖ s`, is accepted by
+`middleware::loader::trust::verify_signature` — the function the node
+runs. The browser half (that a key generated with `extractable = false`
+produces that signature and an in-memory device accepts the upload) is
+middleware's vitest suite, because that is where the code is.
 
 ## Planned (Phase 2 — the fleet rung)
 
@@ -94,21 +127,46 @@ when that test exists and passes, the line moves into `## Requirements`
 above as `- [x] AL-… — <test_name>`. Milestones are in `TODO.md`,
 architecture and trust model in `docs/fleet-rung.md`.
 
-M7's lines have moved up into `## Requirements` (`AL-FLT-01..11`).
+M7's lines have moved up into `## Requirements` (`AL-FLT-01..11`), and
+M8's into the same section (`AL-WEB-01..04`, `AL-WEB-07..11`). Two of
+M8's seven planned lines changed shape as the work was done, and both
+changes are recorded here rather than quietly applied.
 
-### M8 — browser app, Web Serial deploy
+The line now numbered AL-WEB-01 was planned as "payload *source*
+generation runs without a filesystem or a subprocess". Source generation
+turned out not to be what a browser needs — a page that can emit Rust
+still cannot compile it — so the shipped line names image production,
+which is what `aluda-payload-image` does. `docs/payload-image.md`
+records the measurements that decided the design.
 
-* AL-WEB-01 payload source generation runs without a filesystem or a subprocess → planned test `payload_source_generation_is_pure`
-* AL-WEB-02 the payload pipeline's pure half builds for wasm32-unknown-unknown → planned test `payload_gen_builds_for_wasm32`
-* AL-WEB-03 a browser-generated payload is byte-identical to the native build of the same model → planned test `browser_payload_matches_native_build`
-* AL-WEB-04 an ECDSA P-256 signature over the commit message verifies against middleware's pinned-key path → planned test `p256_commit_signature_verifies`
-* AL-WEB-05 the signing key is non-extractable and the store refuses an extractable one → planned test `signing_key_is_non_extractable`
-* AL-WEB-06 a CSR built from the in-page key carries the compressed public point and the `tool-` CN → planned test `browser_csr_is_well_formed`
-* AL-WEB-07 the app reports the browser's lack of Web Serial or JSPI as an unsupported-browser message, not a failure → planned test `unsupported_browser_is_reported`
+The planned test name under AL-WEB-03 was
+`browser_payload_matches_native_build`. The shipped test is
+`template_patching_equals_a_baked_build`: the same claim, named after
+what it actually builds — the patched image and a compiler build of a
+crate with those parameters in its source, both produced in the test and
+compared byte for byte.
+
+AL-WEB-05 and AL-WEB-06 moved to `## Proven upstream (middleware)`
+above, because their code is middleware's.
 
 ### M9 — the browser to a remote node
 
-Blocked on a transport decision: no browser↔mesh path exists in
-middleware today (`docs/fleet-rung.md` §5.3). Requirement lines are
-written when that design lands, not before — a planned test name for an
-undesigned subsystem would be a guess.
+No longer blocked on the transport decision: `docs/fleet-rung.md` §10 is
+that design — a server-side terminating endpoint (`mw-wsgw`) that
+authenticates a page by an OIDC bearer, maps it onto operator rights
+under the same router ACL as a `tool-*` mTLS client, and **never signs
+anything**, so the node still verifies against the key it pinned. The
+alternatives (zenoh's own `ws` transport behind a proxy, the in-page
+`mwctl` over the mesh, a store-and-forward queue) are rejected there
+with their reasons.
+
+With a design, these planned test names are no longer guesses. They are
+aluda's side of that boundary; the endpoint itself is middleware's
+subsystem and will carry its own tests there.
+
+* AL-WEB-12 the Deploy pane reaches a remote node through the authenticated endpoint and reports its ABI and node id → planned test `web_remote_node_answers_through_the_endpoint`
+* AL-WEB-13 a payload signed in the page uploads and starts on a remote node through the endpoint → planned test `web_signed_upload_starts_remotely`
+* AL-WEB-14 the evidence record names the endpoint and the OIDC subject as transport-asserted, with the payload signing key as the attributable identity → planned test `web_evidence_names_the_endpoint_as_asserted`
+* AL-WEB-15 the browser-to-endpoint round-trip latency and tick staleness are measured and reported before any rung verdict is claimed → planned test `web_endpoint_latency_is_measured`
+* AL-WEB-16 an expired or absent OIDC session is reported as a sign-in prompt, never as an offline node → planned test `web_expired_session_reports_clearly`
+* AL-WEB-17 a key the endpoint's allowlist does not carry is refused in the page, before the socket → planned test `web_endpoint_allowlist_refuses_unlisted_keys`

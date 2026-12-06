@@ -20,13 +20,28 @@ path = "src/main.rs"
 aluda-model = { workspace = true }
 aluda-ir = { workspace = true }
 aluda-sim = { workspace = true }
+# The Deploy pane's whole payload pipeline (M8): `no_std`, wasm32-clean,
+# and the same `patch` the native build driver calls. Deliberately *not*
+# aluda-codegen-wasm or aluda-hil -- those pull std::process, tokio and
+# rustls, none of which exist in a page.
+aluda-payload-image = { workspace = true }
+aluda-robot-core = { workspace = true }
 eframe = "0.37"
 egui_tiles = "0.18"
 egui_plot = "0.38"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement"] }
+js-sys = "0.3"
+# `Response` is the template fetch (`crate::deploy`); the rest is the
+# canvas the eframe runner attaches to.
+web-sys = { version = "0.3", features = [
+  "Window",
+  "Document",
+  "HtmlCanvasElement",
+  "Response",
+] }
 
 # UI tests drive the app through accesskit queries; no wgpu snapshot
 # rendering, so the default (headless) kittest harness is enough.

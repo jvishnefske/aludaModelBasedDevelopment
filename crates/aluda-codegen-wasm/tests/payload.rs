@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use aluda_codegen_wasm::{BuiltSet, build_set};
+use aluda_codegen_wasm::{BuiltSet, build_baked, build_set};
 use aluda_lower::payload_gen::{ParamSet, parameter_sets};
 use middleware::Key;
 use middleware::loader::binding::Binding;
@@ -145,6 +145,121 @@ fn payload_mw_channels_section() {
             ("goal", Direction::In, DataKind::Bytes, true),
             ("wheels", Direction::Out, DataKind::Bytes, true),
         ]
+    );
+}
+
+/// AL-WEB-03. The load-bearing claim of the browser deploy path:
+/// patching the template's 56-byte parameter block produces exactly the
+/// image a compiler produces from a crate with those parameters in its
+/// source. Both are built here and compared byte for byte, for every
+/// reference parameter set — including `kw1`, whose `kw = 1.0` is the
+/// value that defeats the alternative design (rewriting the image's
+/// folded parameter *constants*, which for `kw = 1.0` has no multiply
+/// left to rewrite).
+///
+/// This is the check that catches a toolchain upgrade silently changing
+/// how the generated source compiles. It is the reason `build_baked`
+/// exists at all.
+#[test]
+fn template_patching_equals_a_baked_build() {
+    let template = aluda_codegen_wasm::build_template(&scratch("equiv")).unwrap();
+    for set in parameter_sets() {
+        let patched = aluda_payload_image::patch(&template.bytes, &set.params).unwrap();
+        let baked = build_baked(&set, &scratch(&format!("equiv-{}", set.name))).unwrap();
+        let baked_bytes = std::fs::read(&baked.wasm).unwrap();
+        assert_eq!(
+            patched.len(),
+            baked_bytes.len(),
+            "set {}: patched image is {} bytes, the baked build is {}",
+            set.name,
+            patched.len(),
+            baked_bytes.len()
+        );
+        let diffs: Vec<usize> = patched
+            .iter()
+            .zip(baked_bytes.iter())
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            diffs.is_empty(),
+            "set {}: patching the template differs from compiling it at {} byte(s): {:?}",
+            set.name,
+            diffs.len(),
+            &diffs[..diffs.len().min(16)]
+        );
+    }
+}
+
+/// The parameter block must be findable in the compiled template exactly
+/// once, and nothing else in the image may move when it is rewritten.
+#[test]
+fn the_template_carries_one_locatable_parameter_block() {
+    let template = aluda_codegen_wasm::build_template(&scratch("locate")).unwrap();
+    let at = aluda_payload_image::locate(&template.bytes).unwrap();
+    assert_eq!(at, template.param_offset);
+    assert_eq!(
+        aluda_payload_image::params_at(&template.bytes, at),
+        Some(aluda_payload_image::TEMPLATE_PARAMS)
+    );
+    for set in parameter_sets() {
+        let patched = aluda_payload_image::patch(&template.bytes, &set.params).unwrap();
+        assert_eq!(patched.len(), template.bytes.len());
+        assert_eq!(&patched[..at], &template.bytes[..at]);
+        let end = at + aluda_payload_image::PARAM_BLOCK_LEN;
+        assert_eq!(&patched[end..], &template.bytes[end..]);
+        assert_eq!(
+            aluda_payload_image::params_at(&patched, at),
+            Some(set.params)
+        );
+    }
+}
+
+/// The optimization barrier in the generated source actually holds: an
+/// image patched to different parameters *runs* those parameters. Without
+/// `black_box`, `PARAM_BITS` folds into the controller and this test
+/// fails while every byte-level test still passes — which is why it is
+/// here and not only in the SIL rung.
+#[test]
+fn patched_image_runs_the_patched_parameters() {
+    let template = aluda_codegen_wasm::build_template(&scratch("runs")).unwrap();
+    let goal = [2.0f64, 1.5];
+    let pose = [0.0f64, 0.0, std::f64::consts::FRAC_PI_2];
+    let mut seen: Vec<(f64, f64)> = Vec::new();
+    for set in parameter_sets() {
+        let wasm = aluda_payload_image::patch(&template.bytes, &set.params).unwrap();
+        let binding_bytes =
+            aluda_payload_image::standard_binding(aluda_payload_image::image_sha256(&wasm))
+                .unwrap();
+        let binding = Binding::decode(&binding_bytes).unwrap();
+        let compiled = Compiled::new(&wasm, Limits::default()).unwrap();
+        let mut p = Payload::instantiate_bound(compiled, Board::default(), Some(&binding)).unwrap();
+        assert!(
+            p.deliver(Key::from_static("robot/goal"), &le_f64s(&goal))
+                .unwrap()
+        );
+        assert!(
+            p.deliver(Key::from_static("robot/pose"), &le_f64s(&pose))
+                .unwrap()
+        );
+        let published = p.device().published.clone();
+        assert_eq!(published.len(), 1);
+        let want = aluda_robot_core::controller_step(pose, goal, &set.params);
+        assert_eq!(
+            published[0].1,
+            le_f64s(&[want.w_r, want.w_l]),
+            "set {}: the patched image must run the patched parameters",
+            set.name
+        );
+        seen.push((want.w_r, want.w_l));
+    }
+    // Sanity on the test itself: the three sets must not all agree, or
+    // the assertion above would pass for an image that ignored them.
+    assert!(
+        seen.iter().any(|w| w != &seen[0]),
+        "the reference sets produce identical wheel commands for this \
+         pose, so this test cannot detect a folded parameter block"
     );
 }
 
