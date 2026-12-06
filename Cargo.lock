@@ -194,6 +194,7 @@ name = "aluda-cli"
 version = "0.1.0"
 dependencies = [
  "aluda-codegen-wasm",
+ "aluda-hil",
  "aluda-model",
  "aluda-sil",
  "aluda-sim",
@@ -220,9 +221,11 @@ dependencies = [
  "aluda-sim",
  "libm",
  "middleware",
+ "rcgen",
  "serde_json",
  "tokio",
  "toml 0.8.23",
+ "x509-parser",
 ]
 
 [[package]]

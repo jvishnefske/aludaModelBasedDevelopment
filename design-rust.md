@@ -75,6 +75,17 @@ sections from being confused.
 - [x] AL-SIM-11 sweep LCG pinned to the HIL-08 reference constants — lcg_matches_reference_sequence
 - [x] AL-APP-08 sweeps section runs a batch and lists its cells — sweep_runs_and_lists_cells
 - [x] AL-TRC-03 planned requirements stay out of the checkbox grammar — planned_requirements_do_not_use_the_checkbox_grammar
+- [x] AL-FLT-01 `aluda deploy` reaches a remote node through an mTLS mesh router and reports its ABI and node id — fleet_remote_node_answers_through_the_router
+- [x] AL-FLT-02 a signed payload uploads and starts on a remote node over the mesh — fleet_c6_uploads_and_starts_remotely
+- [x] AL-FLT-03 TC-1 closes the loop on a remote node within the C6 tolerances — fleet_c6_tc1_within_c6_tolerance
+- [x] AL-FLT-04 the C6 tolerance profile widens timing and keeps trajectory, and differs from C5 only there — c6_tolerances_widen_timing_only
+- [x] AL-FLT-05 the C6 evidence record carries node id, payload digest, router endpoint and the presented operator CN, labelled as tool-asserted — c6_evidence_record_fields
+- [x] AL-FLT-06 credentials from the wrong CA are refused with a diagnosable error — fleet_wrong_ca_is_refused
+- [x] AL-FLT-07 a certificate CN the router ACL does not list is reported as denied, not as offline — fleet_unenrolled_operator_is_denied
+- [x] AL-FLT-08 an absent node fails with a clear timeout naming the node id — fleet_offline_node_reports_clearly
+- [x] AL-FLT-09 a credentials dir missing `ca`, `cert` or `key` is reported before any connection attempt — fleet_incomplete_credentials_are_caught_early
+- [x] AL-FLT-10 a `mwctl` built without the zenoh feature is detected before a target is called reachable — fleet_requires_a_zenoh_capable_mwctl
+- [x] AL-FLT-11 the remote rig's node id is discovered, never defaulted — fleet_node_id_is_not_defaulted
 
 ## Planned (Phase 2 — the fleet rung)
 
@@ -83,19 +94,7 @@ when that test exists and passes, the line moves into `## Requirements`
 above as `- [x] AL-… — <test_name>`. Milestones are in `TODO.md`,
 architecture and trust model in `docs/fleet-rung.md`.
 
-### M7 — remote deploy, rung C6
-
-* AL-FLT-01 `aluda deploy` reaches a remote node through an mTLS mesh router and reports its ABI and node id → planned test `fleet_remote_node_answers_through_the_router`
-* AL-FLT-02 a signed payload uploads and starts on a remote node over the mesh → planned test `fleet_c6_uploads_and_starts_remotely`
-* AL-FLT-03 TC-1 closes the loop on a remote node within the C6 tolerances → planned test `fleet_c6_tc1_within_c6_tolerance`
-* AL-FLT-04 the C6 tolerance profile widens timing and keeps trajectory, and differs from C5 only there → planned test `c6_tolerances_widen_timing_only`
-* AL-FLT-05 the C6 evidence record carries node id, payload digest, router endpoint and the presented operator CN, labelled as tool-asserted → planned test `c6_evidence_record_fields`
-* AL-FLT-06 credentials from the wrong CA are refused with a diagnosable error → planned test `fleet_wrong_ca_is_refused`
-* AL-FLT-07 a certificate CN the router ACL does not list is reported as denied, not as offline → planned test `fleet_unenrolled_operator_is_denied`
-* AL-FLT-08 an absent node fails with a clear timeout naming the node id → planned test `fleet_offline_node_reports_clearly`
-* AL-FLT-09 a credentials dir missing `ca`, `cert` or `key` is reported before any connection attempt → planned test `fleet_incomplete_credentials_are_caught_early`
-* AL-FLT-10 a `mwctl` built without the zenoh feature is detected before a target is called reachable → planned test `fleet_requires_a_zenoh_capable_mwctl`
-* AL-FLT-11 the remote rig's node id is discovered, never defaulted → planned test `fleet_node_id_is_not_defaulted`
+M7's lines have moved up into `## Requirements` (`AL-FLT-01..11`).
 
 ### M8 — browser app, Web Serial deploy
 

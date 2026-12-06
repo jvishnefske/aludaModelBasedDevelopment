@@ -55,10 +55,10 @@ use aluda_sim::robot::{
     default_params, path_length, time_to_within,
 };
 use aluda_sim::{Recorder, Rk4, Scenario};
-use middleware::Key;
 
 use crate::HilError;
-use crate::serial::PlantLink;
+use crate::binding::Binding;
+use crate::link::PlantTransport;
 
 /// Controller period: 10 plant steps of 1 ms (`Ts = 10 ms`, §2.5).
 pub const TS: Duration = Duration::from_millis(CONTROL_PERIOD_STEPS as u64);
@@ -152,13 +152,24 @@ pub struct PlantRun {
     pub recorder: Recorder,
 }
 
-/// Runs the wall-clock plant loop for `s` over `link` (module docs).
+/// Runs the wall-clock plant loop for `s` over `link`, publishing on the
+/// keys `binding` maps the channels to (module docs).
+///
+/// One loop serves both rungs: `link` is `&mut dyn` so that the C5 serial
+/// link and the C6 mesh link share this schedule, these HIL-04 statistics
+/// and this metric computation rather than each getting a copy that could
+/// drift. The only per-rung input is `binding`, because the keys differ
+/// (`crate::binding`) while the image does not.
 ///
 /// # Errors
 ///
-/// [`HilError::GoalDrove`] when wheels arrive before the first pose,
-/// link errors from [`PlantLink`].
-pub fn run_plant(link: &mut PlantLink, s: &Scenario) -> Result<PlantRun, HilError> {
+/// [`HilError::GoalDrove`] when wheels arrive before the first pose, and
+/// whatever `link` reports.
+pub fn run_plant(
+    link: &mut dyn PlantTransport,
+    binding: &Binding,
+    s: &Scenario,
+) -> Result<PlantRun, HilError> {
     let mut p = default_params();
     for (path, value) in &s.overrides {
         p.set(path, *value);
@@ -171,8 +182,8 @@ pub fn run_plant(link: &mut PlantLink, s: &Scenario) -> Result<PlantRun, HilErro
     let n_steps = libm::floor(s.t_end_s / dt + 0.5) as usize;
     let n_ticks = n_steps / steps_per_tick; // 1500 for the 15 s scenarios
 
-    let pose_key = Key::from_static("robot/pose");
-    link.publish_f64s(Key::from_static("robot/goal"), &[xg, yg])?;
+    let pose_key = binding.pose();
+    link.publish_f64s(binding.goal(), &[xg, yg])?;
     // The goal alone must not drive the wheels (RL-011).
     let early = link.wheels_until(Instant::now() + GOAL_SETTLE)?;
     if !early.is_empty() {
@@ -268,7 +279,7 @@ pub fn run_plant(link: &mut PlantLink, s: &Scenario) -> Result<PlantRun, HilErro
         period: Summary::of(&period_ms),
         stale_ticks,
         wheels_received: received,
-        malformed_wheels: link.malformed_wheels,
+        malformed_wheels: link.malformed_wheels(),
     };
     Ok(PlantRun {
         metrics,

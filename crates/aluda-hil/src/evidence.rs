@@ -1,5 +1,34 @@
 //! The HIL-12 evidence record: one JSON report per run, written into the
-//! run directory and mirrored at `target/aluda-hil/evidence-<tc>.json`.
+//! run directory and mirrored at
+//! `target/aluda-hil/evidence-<rung>-<tc>.json`.
+//!
+//! The record is rung-parameterised rather than rung-specific. [`RunFacts`]
+//! is the set of facts a record needs about *how* a payload got onto a node
+//! — the rung, the transport, the endpoint, the identities — and each rig
+//! produces one. That indirection is what lets the C6 rig write a record
+//! without [`crate::rig::Rig`]'s private fields becoming public: the Rig's
+//! field order is its Drop order (node, then `socat`, then the Zenoh
+//! session) and is load-bearing, so it stays private and hands out facts
+//! instead.
+//!
+//! # What this record does and does not claim
+//!
+//! An evidence record is only worth the weakest claim in it. Two fields
+//! are deliberately named for what they really are:
+//!
+//! * `operator.cn_asserted` — the CN of the certificate **this tool
+//!   presented**, read from the file on this machine. The node cannot
+//!   learn it (`crate::mesh::OperatorCert` says why), so it is a
+//!   self-assertion, checked by the router and by nothing downstream of
+//!   it. It is not `cn`, because `cn` would read as an authenticated
+//!   identity.
+//! * `node.payload_sha256_confirmed` — the digest the node reported for
+//!   the image it is bound to, beside `image.payload_wasm_sha256`, which
+//!   is the local file's. Equal is the expected case; the record keeps
+//!   both so that an inequality is visible rather than collapsed.
+//!
+//! The attributable operator identity is `trust.pinned_key`: the payload
+//! signing key the node itself pinned and verifies every deploy against.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -7,8 +36,10 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use crate::HilError;
+use crate::binding::Binding;
+use crate::mesh::OperatorCert;
 use crate::plant::{HilStats, Summary};
-use crate::rig::Rig;
+use crate::rig::MiddlewareTools;
 use crate::verdict::{Golden, Tolerances, Verdict};
 
 /// The resolved payload image of a run.
@@ -18,8 +49,41 @@ pub struct ImageFacts {
     pub set: String,
     /// The image directory used.
     pub dir: PathBuf,
-    /// SHA-256 of `payload.wasm` (hex), the hash the signed commit pins.
+    /// SHA-256 of `payload.wasm` (hex), as hashed here, from the file the
+    /// commit was signed over.
     pub sha256: String,
+}
+
+/// How a payload got onto a node, as the evidence record reports it.
+#[derive(Debug, Clone)]
+pub struct RunFacts {
+    /// `"C5"` or `"C6"`.
+    pub rung: &'static str,
+    /// `"serial-pty"` or `"zenoh-mtls"`.
+    pub transport: &'static str,
+    /// The mesh router, for the rungs that have one.
+    pub router_endpoint: Option<String>,
+    /// The node id **the node itself reported** in `sys/info`.
+    pub node_id: String,
+    /// The wasm ABI the node reported.
+    pub abi_version: u32,
+    /// The digest the node reported for the image it is bound to
+    /// (`mwctl binding`), when it was read back.
+    pub payload_sha256_confirmed: Option<String>,
+    /// The node's root-of-trust state (`mwctl trust info`): whether it has
+    /// pinned a payload signing key, and that key's fingerprint.
+    pub trust: Option<crate::ctl::NodeTrust>,
+    /// The binding version signed into `sys/payload/bind`.
+    pub binding_version: u64,
+    /// The signed upload version.
+    pub upload_version: u64,
+    /// The channel→key map that was bound.
+    pub binding: Binding,
+    /// The certificate this tool presented to the router, when there was
+    /// one. Self-asserted; see the module docs.
+    pub operator: Option<OperatorCert>,
+    /// Tool paths and provenance.
+    pub tools: MiddlewareTools,
 }
 
 fn summary_json(s: &Summary) -> Value {
@@ -59,23 +123,69 @@ fn command_line(cmd: &str, args: &[&str]) -> Option<String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
-/// Builds the evidence JSON (HIL-12).
+/// The JSON key the tolerance block takes for `rung`: `tolerances_c5` /
+/// `tolerances_c6`.
+///
+/// Parameterised rather than hardcoded so a reader cannot mistake a C6
+/// record's tolerances for the normative §7.5 row; the `rung` field says
+/// the same thing in one place and the block name repeats it where the
+/// numbers are.
+#[must_use]
+pub fn tolerance_key(rung: &str) -> String {
+    format!("tolerances_{}", rung.to_ascii_lowercase())
+}
+
+/// The evidence file name for `rung` and `test_case`.
+///
+/// Per-rung, because the file is process-global: `target/aluda-hil` is
+/// shared by every run in this checkout, so a C5 record and a C6 record of
+/// the same test case must not be the same path.
+#[must_use]
+pub fn file_name(rung: &str, test_case: &str) -> String {
+    format!("evidence-{}-{test_case}.json", rung.to_ascii_lowercase())
+}
+
+/// Builds the evidence JSON (HIL-12, plus the C6 fields).
 #[must_use]
 pub fn build(
     test_case: &str,
-    rig: &Rig,
+    facts: &RunFacts,
     image: &ImageFacts,
     golden: &Golden,
     tolerances: &Tolerances,
     verdict: &Verdict,
     stats: &HilStats,
 ) -> Value {
-    let channels: serde_json::Map<String, Value> = aluda_lower::payload_gen::CHANNEL_KEYS
+    let channels: serde_json::Map<String, Value> = facts
+        .binding
+        .pairs()
         .iter()
         .map(|(channel, key)| ((*channel).to_string(), Value::String((*key).to_string())))
         .collect();
-    json!({
+    let operator = facts.operator.as_ref().map(|o| {
+        json!({
+            // Named `cn_asserted`, not `cn`: see the module docs.
+            "cn_asserted": o.cn_asserted,
+            "cert_sha256": o.cert_sha256,
+            "chain_depth": o.chain_depth,
+            "asserted_by": "this tool, from the certificate file it presented",
+            "authenticated_by_node": false,
+            "why": "a Zenoh query carries no authenticated principal and mwctl never \
+                    parses the certificate, so the node cannot learn the operator CN; \
+                    the attributable identity is trust.pinned_key",
+        })
+    });
+    let trust = facts.trust.as_ref().map(|t| {
+        json!({
+            "claimed": t.claimed,
+            "pinned_key": t.pinned_key,
+        })
+    });
+    let mut record = json!({
         "record": "aluda HIL-12 evidence",
+        "rung": facts.rung,
+        "transport": facts.transport,
+        "router_endpoint": facts.router_endpoint,
         "test_case": test_case,
         "timestamp": command_line("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"])
             .unwrap_or_else(|| "unknown".into()),
@@ -85,26 +195,24 @@ pub fn build(
             "payload_wasm_sha256": image.sha256,
         },
         "binding": {
-            "version": rig.binding_version,
+            "version": facts.binding_version,
             "channels": channels,
         },
-        "upload": { "signed_version": rig.upload_version },
-        "abi_version": rig.info.abi_version,
-        "node_id": rig.info.node_id,
-        "middleware": {
-            "git_describe": rig.tools.describe(),
-            "git_commit": rig.tools.commit(),
-            "repo": rig.tools.repo.display().to_string(),
-            "mw_posix_node": rig.tools.node.display().to_string(),
-            "mwctl": rig.tools.mwctl.display().to_string(),
+        "upload": { "signed_version": facts.upload_version },
+        "abi_version": facts.abi_version,
+        "node_id": facts.node_id,
+        "node": {
+            "node_id_reported": facts.node_id,
+            "payload_sha256_confirmed": facts.payload_sha256_confirmed,
         },
-        "tolerances_c5": {
-            "final_error_m": tolerances.final_error_m,
-            "time_to_within_2cm_s": tolerances.time_to_within_2cm_s,
-            "path_length_m": tolerances.path_length_m,
-            "n_lim": tolerances.n_lim,
-            "wheel_limit_time_s": tolerances.wheel_limit_time_s,
-            "final_heading_rad": tolerances.final_heading_rad,
+        "operator": operator,
+        "trust": trust,
+        "middleware": {
+            "git_describe": facts.tools.describe(),
+            "git_commit": facts.tools.commit(),
+            "repo": facts.tools.repo.display().to_string(),
+            "mw_posix_node": facts.tools.node.display().to_string(),
+            "mwctl": facts.tools.mwctl.display().to_string(),
         },
         "golden": {
             "final_error_m": golden.final_error_m,
@@ -125,7 +233,21 @@ pub fn build(
         },
         "verdict": verdict_json(verdict),
         "rustc": command_line("rustc", &["-V"]).unwrap_or_else(|| "unknown".into()),
-    })
+    });
+    if let Some(map) = record.as_object_mut() {
+        map.insert(
+            tolerance_key(facts.rung),
+            json!({
+                "final_error_m": tolerances.final_error_m,
+                "time_to_within_2cm_s": tolerances.time_to_within_2cm_s,
+                "path_length_m": tolerances.path_length_m,
+                "n_lim": tolerances.n_lim,
+                "wheel_limit_time_s": tolerances.wheel_limit_time_s,
+                "final_heading_rad": tolerances.final_heading_rad,
+            }),
+        );
+    }
+    record
 }
 
 /// Writes `value` pretty-printed to `path` (directories created).
@@ -137,6 +259,6 @@ pub fn write(path: &Path, value: &Value) -> Result<(), HilError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| HilError::Io(parent.to_path_buf(), e))?;
     }
-    let text = format!("{:#}\n", value);
+    let text = format!("{value:#}\n");
     std::fs::write(path, text).map_err(|e| HilError::Io(path.to_path_buf(), e))
 }

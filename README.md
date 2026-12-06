@@ -32,19 +32,69 @@ The workspace depends on a sibling checkout of [`middleware`](https://github.com
 - **Parameter Sweeps / Monte-Carlo**: `aluda sweep` runs every cell of a declared `[[sweeps]]` batch — a cartesian grid over parameter axes, or seeded Monte-Carlo draws reproducible from the recorded seed — and prints a per-cell table with a worst-case summary; the app runs the same sweeps into a cell results grid
 - **State Machines via `state-table`**: Thermostat reference machine executed through the middleware crate's dispatch semantics (parity record in `docs/python-parity.md`)
 - **Reproducible wasm Payloads**: Model lowering and codegen produce bit-reproducible wasm images for the middleware runtime
-- **SIL/HIL Spine**: Lock-step software-in-the-loop comparison against the reference kernel, and signed deploy/HIL evidence on a posix-node
+- **SIL/HIL Spine**: Lock-step software-in-the-loop comparison against the reference kernel, signed deploy/HIL evidence on a local posix-node (rung C5), and `aluda deploy` to a *remote* node through a mutual-TLS mesh router with a rung-C6 verdict and evidence record
 - **Requirement Traceability**: Every requirement in `design-rust.md` names a test; a CI guard fails if the test does not exist
+
+## Deploying to the fleet
+
+`aluda deploy` puts a generated, signed payload on a **remote**
+`mw-posix-node` through a mutual-TLS mesh router, runs a reference
+scenario against it with wall-clock verdicts under the rung-C6 tolerance
+profile, and writes a C6 evidence record. The image is the same bytes as
+the local (C5) rung runs and is judged against the same
+`golden/robot.toml`; only the channel→key binding and the three timing
+tolerances differ.
+
+No address is built into this repository. The router comes from
+`MW_ZENOH_ROUTER` or `--router`, and the examples below use
+`example.com`.
+
+```bash
+# 1. once per operator: a mesh identity, and a tool certificate for it
+export MW_AUTH_ISSUER=https://auth.example.com/realms/mesh
+export MW_ADMIN_URL=https://admin.example.com
+
+mwctl auth login                                   # OAuth device flow; prints a code
+mwctl key new --p256 ~/.mesh/tool.key              # the mesh identity key
+mwctl enroll --profile tool --cn tool-<name> \
+      --p256 ~/.mesh/tool.key --out-dir ~/.mesh/tls
+cp ~/.mesh/tool.key ~/.mesh/tls/key                # enroll writes cert, ca, serial — not key
+
+# 2. once per node: the payload signing key, pinned with presence
+mwctl key new ~/.mesh/payload.key                  # a different key; see below
+#    then, over the node's serial port or as root on the node:
+#      mwctl --port /dev/ttyUSB0 trust claim --key ~/.mesh/payload.key
+#      mw-posix-node trust accept <fingerprint>
+
+# 3. every deploy
+export MW_ZENOH_ROUTER=tls/router.example.com:7447
+aluda deploy --node <kd240-node-id's 16 hex digits> \
+             --creds ~/.mesh/tls \
+             --key ~/.mesh/payload.key \
+             --scenario tc1_nominal
+```
+
+Three keys do three different jobs and must not be confused: the **mesh
+TLS identity** (`--creds`) authenticates the transport to the *router*
+and signs nothing the node sees; the **payload signing key** (`--key`) is
+what the node verifies every deploy against, pinned by a claim; the
+**OIDC session** only ever gates certificate issuance. Claiming is
+deliberately out of band — `mwctl trust claim` is refused over the mesh
+and the router denies the key, so `aluda deploy` reports an unclaimed
+node with the remedy rather than trying. The trust model, the failure
+modes with their remedies, and the C6 tolerance measurements are in
+`docs/fleet-rung.md`.
 
 ## What's next: Phase 2, the fleet rung
 
-Milestones M0–M6 are complete — the ladder runs from a deterministic
-simulation (rung C1) through lock-step SIL (C3) to a signed deploy and a
-wall-clock verdict on a local node (C5). Phase 2 extends it to
-authenticated remote nodes and into the browser:
+Milestones M0–M7 are complete — the ladder runs from a deterministic
+simulation (rung C1) through lock-step SIL (C3) and a signed deploy with
+a wall-clock verdict on a local node (C5) to the same on a remote node
+over an authenticated mesh (C6). Phase 2 continues into the browser:
 
 | | |
 | --- | --- |
-| **M7** | `aluda deploy` to a *remote* node through a mutual-TLS mesh router, with a C6 verdict and evidence record |
+| **M7** ✅ | `aluda deploy` to a *remote* node through a mutual-TLS mesh router, with a C6 verdict and evidence record |
 | **M8** | `aluda-app` in the browser, generating the payload in-page and deploying over Web Serial with a non-extractable WebCrypto key |
 | **M9** | the browser to a remote node over an authenticated mesh endpoint, with live telemetry beside the sim trace |
 | **M10** | a fleet view, or a PIL rung — decided with evidence |
@@ -59,9 +109,12 @@ failure modes, and the decisions already taken. `TODO.md` tracks status;
 ```
 TOML Model --> aluda-model --> aluda-ir --> aluda-sim (reference kernel)
                                   |
-                             aluda-lower --> wasm payload --> aluda-sil (lock-step)
+                             aluda-lower --> wasm payload --> aluda-sil (lock-step, C3)
                                                                  |
-                                                            aluda-hil (posix-node)
+                                                   aluda-hil --> local posix-node over a PTY (C5)
+                                                             \-> remote posix-node through an
+                                                                 mTLS zenoh router (C6,
+                                                                 `aluda deploy`)
 ```
 
 ## Project Structure
@@ -76,7 +129,7 @@ aluda/
 │   ├── aluda-codegen-wasm/  # Reproducible wasm payload generation
 │   ├── aluda-robot-core/    # Shared robot controller core
 │   ├── aluda-sil/       # Lock-step software-in-the-loop harness
-│   ├── aluda-hil/       # Hardware-in-the-loop on posix-node
+│   ├── aluda-hil/       # Hardware-in-the-loop on posix-node (C5 local, C6 remote)
 │   ├── aluda-app/       # egui editor/scenario app (trunk wasm build)
 │   └── aluda-cli/       # aluda CLI + traceability guard
 ├── models/              # System models (robot.toml, thermostat.toml)

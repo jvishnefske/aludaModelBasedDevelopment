@@ -22,12 +22,19 @@ file. No repository names a site; examples use `example.com` and
 | C1 | `aluda-sim` reference kernel, in process | bit patterns | M1 |
 | C3 | `aluda-sil`: the real wasm image lock-step against the plant under `wasm-host` | bit patterns, per tick | M3 |
 | C5 | `aluda-hil`: a signed payload on a local `mw-posix-node` over a `socat` PTY | §7.5 wall-clock tolerances | M5 |
-| **C6** | **a signed payload on a *remote* `mw-posix-node` through an mTLS mesh router** | **C6 tolerances (§4)** | **M7** |
+| C6 | `aluda deploy`: a signed payload on a *remote* `mw-posix-node` through an mTLS mesh router | C6 tolerances (§4) | M7 |
 
 C1/C3/C5/C6 share one scenario source (`aluda_sim::robot::reference_scenarios`)
 and one golden file (`golden/robot.toml`). That is the point of the ladder:
 the same TC-1 is asked the same question at four levels of realism, and
 only the tolerance changes.
+
+C6 landed with the C5 machinery reused rather than forked: one deploy verb
+sequence (`aluda_hil::ctl::run_deploy`), one wall-clock plant loop
+(`aluda_hil::plant::run_plant`, taking `&mut dyn PlantTransport`), one
+verdict, one evidence builder. The transport seam is the `mwctl` argv
+prefix (`aluda_hil::link::CtlLink`) plus the channel→key binding
+(`aluda_hil::binding::Binding`).
 
 ---
 
@@ -185,16 +192,78 @@ arrives, not where:
 | `final_error_m` | 0.005 | 0.005 | trajectory, unchanged |
 | `path_length_m` | 0.010 | 0.010 | trajectory, unchanged |
 | `final_heading_rad` | 0.03 | 0.03 | trajectory, unchanged |
-| `time_to_within_2cm_s` | 0.15 | widened | network jitter moves arrival time |
-| `wheel_limit_time_s` | 0.05 | widened | same |
-| `n_lim` | 5 | widened | same |
+| `time_to_within_2cm_s` | 0.15 | **0.25** | network jitter moves arrival time |
+| `wheel_limit_time_s` | 0.05 | **0.15** | same |
+| `n_lim` | 5 | **15** | same |
 
-The exact C6 numbers are set by measurement against the rig when M7
-lands, recorded in `crates/aluda-hil` beside `C5_HIL`, and justified in
-this section — not guessed here. The HIL-04 latency/period/staleness
-stats are reported for both rungs; on C6 they are the honest record of
-what the network did, and a C6 run that passes on trajectory while
-blowing its latency budget is reported as such rather than averaged away.
+The numbers are `C6_MESH` in `crates/aluda-hil/src/verdict.rs`, and this
+is what they were measured from. The rig is
+`crates/aluda-hil/tests/mesh.rs`: a real `zenohd` 1.10.1 container with
+mutual TLS, a real `mw-posix-node` peer, both on loopback on one host,
+both debug builds. TC-1, 1500 ticks at Ts = 10 ms, four runs — three with
+the machine otherwise quiet, one with it busy:
+
+| | C5 (PTY) | C6, quiet (three runs) | C6, busy |
+| --- | --- | --- | --- |
+| pose→wheels latency, mean | 0.448 ms | 0.905 / 1.013 / 1.154 ms | 1.997 ms |
+| latency p95 | 0.685 ms | 1.173 / 1.347 / 1.727 ms | 3.194 ms |
+| latency max | 0.849 ms | 2.759 / 2.690 / 2.949 ms | **10.119 ms** |
+| tick lateness, max | 0.235 ms | 0.174 / 0.161 / 0.175 ms | 2.581 ms |
+| tick period, mean | 10.000 ms | 10.000 ms | 10.000 ms |
+| stale ticks (command held) | 0 | 0 / 0 / 0 | **1** |
+| wheels received | 1500 | 1500 / 1500 / 1500 | 1500 |
+| largest judged Δ vs the golden | 0.0 | 0.0 | 5.6e-9 m |
+
+The quiet runs say the mesh is fast. A TLS handshake, a router hop and a
+loopback network cost about 0.5 ms of mean latency and about 2 ms of
+tail, the round trip stays an order of magnitude inside Ts, no tick goes
+stale, and TC-1 comes out bit-identical to the golden at C6 exactly as it
+does at C5. **On the quiet rig no widening is needed at all**, and saying
+so is the point: the measurement is the evidence.
+
+The busy run is why the profile is wider anyway. With the machine loaded,
+one round trip took 10.12 ms — just past Ts — exactly one tick went
+stale, and the judged metrics moved off the golden by 6 nanometres. That
+is the mechanism the widening budgets for, observed rather than imagined:
+a tick goes stale when the pose→wheels round trip exceeds Ts, and each
+stale tick holds the previous command for one 10 ms interval, which
+shifts a threshold crossing by one interval and can add one to the
+saturated-interval count.
+
+So the widening is expressed in intervals — **ten intervals, 0.10 s** —
+and one number drives all three rows: t₂cm 0.15 + 0.10 = 0.25 s, `n_lim`
+5 + 10 = 15, and `wheel_limit_time_s` = `n_lim` × Ts = 0.15 s, kept
+consistent with `n_lim` exactly as §7.5 keeps 0.05 s consistent with 5.
+Ten intervals is ten times the worst staleness observed, and 0.67% of
+TC-1's 1500 ticks.
+
+Nothing is hidden by it: the HIL-04 latency/period/staleness stats are
+reported for both rungs and written into the evidence record, so a C6 run
+that spends this budget says so, and
+`fleet_c6_tc1_within_c6_tolerance` fails if the staleness it measures
+ever exceeds what the widening allows for — at which point the profile is
+re-measured, not relaxed. On C6 those stats are the honest record of what
+the network did, and a C6 run that passes on trajectory while blowing its
+latency budget is reported as such rather than averaged away.
+
+### What C6 binds, and why the image is unchanged
+
+The node's gateway bridges only `app/**` onto the mesh
+(`gateway/src/bridge.rs`, `uplink`: `sys/log` is kept, `disc/<kind>`
+beacons are handled, keys below `app/` are published to the cluster, and
+everything else is `NotBridged`). aluda's committed channel keys —
+`robot/pose`, `robot/goal`, `robot/wheels` — are not under `app/`, so
+over the mesh they would not be bridged at all. C6 therefore binds the
+same three channels to `app/robot/pose`, `app/robot/goal` and
+`app/robot/wheels`, and the node runs with
+`MW_GATEWAY_DOWNLINK=app/robot/pose,app/robot/goal` so its gateway
+subscribes to the two inbound keys.
+
+A binding record maps a channel name to a wire key and is **separate from
+the image**: `mwctl bind` writes it onto the node and it applies at the
+payload's next start. So the C6 `payload.wasm` is byte-identical to C5's
+— the same bytes, the same SHA-256 — and that is precisely why
+`golden/robot.toml` applies unchanged at C6. Only the binding differs.
 
 ---
 
@@ -348,9 +417,36 @@ Two defects must land with it, or the change opens a hole:
   the posix node treats network-origin requests as local, so it would
   accept an unsigned binding from the network.
 
-Until that lands, the honest C6 scope is a real router and a real remote
-node for discovery, binding and the plant loop, with the commit driven
-locally — and `aluda deploy` must say which of the two modes it ran.
+**Status at M7: landed.** That change is on middleware `main` as
+"posix-node: a signed deploy straight off the mesh". The deploy keys
+(`sys/loader/begin|chunk|commit`, `sys/payload/bind|start|stop`)
+are routed straight to the node's controller and gated on the device's own
+signature, exactly as `sys/os/*` already was. Verified by running it, not
+inferred: against that middleware, aluda's C6 rig takes a signed payload
+from `sys/loader/begin` through `commit`, `bind` and `start` over the mesh,
+the node reports `payload status: running`, and `sys/payload/binding`
+reports the digest aluda signed. `aluda deploy` therefore runs the whole
+sequence remotely with nothing driven locally, and
+`fleet_c6_uploads_and_starts_remotely` is the test that says so.
+
+Against middleware `main` **without** that change those keys are still
+`Denied`, and the C6 end-to-end tests fail rather than skip — they are
+asserting the middleware contract, so a silent pass would be worse. CI
+goes green on the C6 job once the change is merged.
+
+Two further notes from running it:
+
+* `sys/trust/info` is not served over the mesh by a posix node (it is not
+  in the gateway's default allowlist, it is not routed straight to the
+  controller, and `gw/sys` classifies everything under `sys/trust/` as
+  `Never`). The claim check therefore reads the node's own record on
+  `sys/node/status`, which the router ACL already admits for a `tool-*`
+  subject.
+* `sys/payload/binding` *is* admitted by the router ACL but has to be
+  listed in the node's `MW_GATEWAY_SYS_ALLOW` as well (at most eight
+  keys), or the gateway will not forward it. Without it a C6 evidence
+  record's `node.payload_sha256_confirmed` is `null` — honest, but a
+  weaker record.
 
 ---
 
