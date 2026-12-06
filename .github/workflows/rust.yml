@@ -245,16 +245,16 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # A ratchet, in step with Makefile's COVERAGE_FLOOR: 82 since M8
-      # (measured 82.43%, up from 79.74% -- the browser deploy path's new
-      # crates are tested well above the floor). Raise it as coverage
-      # improves, never lower it to get green. The C6 mesh tests
+      # A ratchet, in step with Makefile's COVERAGE_FLOOR: 85 since M9
+      # (measured 85.14%, up from 82.43% -- the remote-deploy target, the
+      # live trace and its verdict are all tested well above the floor).
+      # Raise it as coverage improves, never lower it to get green. The C6 mesh tests
       # contribute to this figure, which is why the job pulls the router
       # image above; without a container runtime they skip and the total
       # falls by several points.
       - name: Line coverage floor
         working-directory: aluda
-        run: cargo llvm-cov report --ignore-filename-regex '/middleware/' --fail-under-lines 82
+        run: cargo llvm-cov report --ignore-filename-regex '/middleware/' --fail-under-lines 85
 
       - name: Cobertura report
         working-directory: aluda

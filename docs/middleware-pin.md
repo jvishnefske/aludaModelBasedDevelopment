@@ -305,3 +305,63 @@ image bytes, same golden file, same plant loop, with the three *timing*
 tolerances widened by measurement (`C6_MESH` in
 `crates/aluda-hil/src/verdict.rs`; the numbers and what they were
 measured from are in `docs/fleet-rung.md` §4).
+
+## What the browser consumes (M8, and M9's endpoint)
+
+The page links **no** middleware Rust beyond what the payload pipeline
+already does: `aluda-app` depends on `middleware` with default features
+only, for `loader::keys` — the well-known key constants, so the page's
+own endpoint-allowlist check (`aluda_app::remote::DEPLOY_KEYS`) names the
+same constants the endpoint's `mw_wsgw::policy::DEPLOY` and the node's
+`mw_posix_node::sysnode::DEPLOY_KEYS` do, instead of six strings typed
+again. That stays inside the build-dependency policy above: nothing that
+hosts or simulates a payload, and nothing that needs a socket.
+
+Everything else the browser consumes is **JavaScript**, and it arrives as
+the hand-copied `mw-deploy.js` bundle — middleware's own
+`web/src/deploy/index.ts` built by its `npm run build:deploy` (one
+self-contained ES module, because trunk has no bundler). `README.md`
+lines 122–125 say how to copy it. aluda's whole side of that boundary is
+`crates/aluda-app/aluda-deploy.js` plus the extern block in
+`crates/aluda-app/src/deploy.rs`, and it contains **no protocol**.
+
+What the page calls into the bundle, by name:
+
+| from the bundle | what it does |
+| --- | --- |
+| `capabilities()` | `webSerial` / `jspi` / `secureContext`, read every frame |
+| `deploy({ image, binding, onEvent, passphrase, algorithm })` | the whole signed upload over Web Serial: `trustedUpload`, `planUpload`, `signImage`, `installBinding`, the IndexedDB key store |
+| `deploy({ …, port })` | **the same function** over any byte-stream port — which is how the endpoint is reached, with no second implementation of the upload |
+| `wsgwPort({ baseUrl, node, token })` | **M9.** `web/src/mesh/wsgw.ts`: the ticket exchange, the WebSocket, the `hello`/`ready` envelope, and the endpoint presented as that `PortLike` |
+| `wsgwMonitor({ baseUrl, node, token, onPublish, onClosed })` | **M9.** the same session as a live telemetry subscription, with `probe()` for one measured round trip |
+| `OidcSession({ issuer })` | **M9.** the device-grant sign-in, held in memory for the life of the page with no refresh token |
+
+**The bundle has to be rebuilt for M9, and today's one is not enough.**
+`vite.deploy.config.ts`'s entry is `web/src/deploy/index.ts`, which
+exports `capabilities`, `deploy` and its types — and **not** `wsgwPort`,
+`wsgwMonitor` or `OidcSession`. Until those are re-exported from that
+entry (or given one of their own), a page pointed at a remote node gets a
+terminal `failed` event naming the missing export and how to rebuild it.
+That is deliberate and it is the rule the extern block states: a bundle
+that is absent, or present but too old, is a property of how the page was
+built and never an unsupported-browser report.
+
+What the page relies on about the endpoint itself is pinned as data in
+`aluda_app::remote`, from `middleware/docs/wsgw.md`: the node-id shape,
+the https-or-localhost rule a bearer may be posted over
+(`web/src/trust/oidc.ts` `urlOk`, itself mirroring `auth.rs`'s
+`check_url`), the refusal wordings that distinguish an expired sign-in
+from a dropped link, and §7's measured figures. Three tests assert those
+against the sibling checkout rather than trusting them
+(`the_sign_in_wordings_are_middlewares`,
+`the_measured_endpoint_figures_are_the_pinned_ones`,
+`the_deploy_keys_are_middlewares_own_constants`), so an upstream
+rewording or re-measurement fails here instead of leaving the pane
+quoting a number nobody measured.
+
+**Not consumed, on purpose:** `mw_wsgw::policy::classify` — the families
+the endpoint refuses outright (`sys/trust/**`, `sys/fw/**`, `sys/os/**`,
+`sys/cert/**`). That rule is the endpoint's authority and is tested
+there; a copy in a page would read as a decision this side gets to make,
+and `sys/trust/claim` needs physical presence either way
+(`docs/fleet-rung.md` §4).

@@ -26,6 +26,17 @@ aluda-sim = { workspace = true }
 # rustls, none of which exist in a page.
 aluda-payload-image = { workspace = true }
 aluda-robot-core = { workspace = true }
+# The well-known system keys only (`middleware::loader::keys`), so the
+# page's endpoint-allowlist check names the same constants the endpoint and
+# the node do instead of six strings typed again (`crate::remote`).
+# Default features: the same always-built `no_std` surface
+# `aluda-payload-image` already links, nothing that hosts a payload, and
+# nothing that needs a socket (docs/middleware-pin.md, build-dependency
+# policy).
+middleware = { workspace = true }
+# Determinism: every transcendental goes through libm, native and wasm32
+# alike (the live metrics compute distances the same way the kernel does).
+libm = { workspace = true }
 eframe = "0.37"
 egui_tiles = "0.18"
 egui_plot = "0.38"

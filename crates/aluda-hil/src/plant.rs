@@ -68,40 +68,18 @@ pub const TS: Duration = Duration::from_millis(CONTROL_PERIOD_STEPS as u64);
 const GOAL_SETTLE: Duration = Duration::from_millis(100);
 
 /// Min/mean/p95/max of a series (milliseconds).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Summary {
-    /// Smallest sample.
-    pub min_ms: f64,
-    /// Arithmetic mean.
-    pub mean_ms: f64,
-    /// 95th percentile (nearest-rank on the sorted series).
-    pub p95_ms: f64,
-    /// Largest sample.
-    pub max_ms: f64,
-    /// Number of samples.
-    pub n: usize,
-}
-
-impl Summary {
-    fn of(samples: &[f64]) -> Summary {
-        let n = samples.len();
-        if n == 0 {
-            return Summary::default();
-        }
-        let mut sorted = samples.to_vec();
-        sorted.sort_by(f64::total_cmp);
-        let at = |i: usize| sorted.get(i).copied().unwrap_or(0.0);
-        let mean = sorted.iter().sum::<f64>() / n as f64;
-        let p95_idx = ((n - 1) * 95).div_ceil(100);
-        Summary {
-            min_ms: at(0),
-            mean_ms: mean,
-            p95_ms: at(p95_idx),
-            max_ms: at(n - 1),
-            n,
-        }
-    }
-}
+///
+/// Re-exported from [`aluda_sim::stats`], where it now lives, rather than
+/// defined here: `aluda-app`'s browser monitor reports the same four
+/// figures over `performance.now()`, and a p95 taken by a second
+/// implementation of the nearest-rank rule would not be comparable with a
+/// C5 or C6 p95 (`docs/fleet-rung.md` §4). The app cannot depend on this
+/// crate — `std::process`, tokio and rustls, and it builds for
+/// `wasm32-unknown-unknown` — so the type moved to the one crate both
+/// sides already link, and [`Summary::of`] (private here until M9) is
+/// public there for the same reason. Every `aluda_hil::plant::Summary`
+/// path still resolves.
+pub use aluda_sim::stats::Summary;
 
 /// HIL-04 timing statistics.
 #[derive(Debug, Clone, Default)]

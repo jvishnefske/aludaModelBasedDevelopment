@@ -13,7 +13,9 @@
 
 pub mod decimate;
 pub mod deploy;
+pub mod live;
 pub mod panes;
+pub mod remote;
 pub mod sim;
 pub mod state;
 pub mod verdict;
@@ -61,6 +63,11 @@ impl AludaApp {
         // rather than from the Deploy pane, so both keep making progress
         // while the user is looking at another tab (`crate::deploy`).
         self.state.deploy.poll(ui.ctx());
+        // And the live telemetry, for the same reason and in the same
+        // place: a monitor must keep collecting while the operator is in
+        // the Editor, so a trace is not full of holes wherever they
+        // looked away (`crate::live`).
+        self.state.live.poll(ui.ctx());
         let mut behavior = panes::PaneBehavior {
             state: &mut self.state,
         };

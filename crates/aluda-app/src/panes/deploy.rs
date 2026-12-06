@@ -34,7 +34,8 @@
 
 use eframe::egui;
 
-use crate::deploy::{self, Capabilities, TemplateState};
+use crate::deploy::{self, Capabilities, DeployTarget, SignIn, TemplateState};
+use crate::remote;
 use crate::state::AppState;
 
 /// Amber for a limitation that is not an error — same colour the
@@ -46,6 +47,14 @@ enum Action {
     Generate,
     Deploy,
     Scenario(Option<String>),
+    /// Switch where the next deploy goes (M9). Applied where the others
+    /// are, so the "changing what is deployed drops the stale image" rule
+    /// is one rule in one place.
+    Target(DeployTarget),
+    /// Start watching the selected node's telemetry.
+    Watch,
+    /// Sign in to the endpoint's identity provider.
+    SignIn,
 }
 
 pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
@@ -66,7 +75,9 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             // `&mut`: the Device section owns the passphrase field.
             let deploy = &mut state.deploy;
-            browser_support(ui, caps);
+            browser_support(ui, caps, &deploy.target);
+            ui.separator();
+            destination(ui, deploy, caps, &mut action);
             ui.separator();
             parameters(
                 ui,
@@ -93,12 +104,26 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
             state.deploy.generated = None;
             state.deploy.gen_error = None;
         }
+        Some(Action::Target(target)) => {
+            // The image itself is target-independent (the binding record
+            // is what differs between rungs, not the bytes), so the
+            // payload is kept: unlike a parameter change, this does not
+            // make what is on screen stale.
+            state.deploy.select_target(target);
+            state.deploy.result = None;
+        }
+        Some(Action::Watch) => {
+            let target = state.deploy.target.clone();
+            state.live.start(target);
+        }
+        Some(Action::SignIn) => state.deploy.begin_sign_in(),
         None => {}
     }
 }
 
-/// Section 1: what this browser can do (AL-WEB-07).
-fn browser_support(ui: &mut egui::Ui, caps: Capabilities) {
+/// Section 1: what this browser can do, for the selected target
+/// (AL-WEB-07 for Web Serial, and the remote target's own question).
+fn browser_support(ui: &mut egui::Ui, caps: Capabilities, target: &DeployTarget) {
     ui.strong("Browser support");
     ui.monospace(format!(
         "Web Serial: {} · JSPI: {} · secure context: {}",
@@ -106,6 +131,21 @@ fn browser_support(ui: &mut egui::Ui, caps: Capabilities) {
         yes_no(caps.jspi),
         yes_no(caps.secure_context),
     ));
+    if target.is_remote() {
+        // A different question, so a different line: Web Serial and JSPI
+        // are irrelevant here, and reporting them as the gap would send
+        // the operator looking for Chrome.
+        ui.monospace(format!("WebSocket: {}", yes_no(caps.web_socket)));
+        if caps.can_deploy_to(target) {
+            ui.colored_label(
+                egui::Color32::LIGHT_GREEN,
+                "this browser can deploy to a remote node through the endpoint",
+            );
+        } else {
+            ui.colored_label(AMBER, deploy::target_refusal(caps, target));
+        }
+        return;
+    }
     if caps.can_deploy() {
         // Deliberately not worded with the deploy button's own label: the
         // UI tests assert the *absence* of that label on an unsupported
@@ -116,6 +156,134 @@ fn browser_support(ui: &mut egui::Ui, caps: Capabilities) {
         );
     } else {
         ui.colored_label(AMBER, deploy::unsupported_message(caps));
+    }
+}
+
+/// Section 1b: where the next deploy goes (M9).
+fn destination(
+    ui: &mut egui::Ui,
+    deploy: &mut deploy::DeployState,
+    caps: Capabilities,
+    action: &mut Option<Action>,
+) {
+    ui.strong("Destination");
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .selectable_label(!deploy.target.is_remote(), "Web Serial")
+            .clicked()
+        {
+            *action = Some(Action::Target(DeployTarget::WebSerial));
+        }
+        if ui
+            .selectable_label(deploy.target.is_remote(), "Remote node")
+            .clicked()
+        {
+            *action = Some(Action::Target(deploy.edited_remote()));
+        }
+    });
+    ui.monospace(format!("transport: {}", deploy.target.transport()));
+    if !deploy.target.is_remote() {
+        ui.weak("the board on this desk, over the serial loader");
+        return;
+    }
+
+    // The endpoint's address and the node, as data: the page posts its
+    // bearer to `<endpoint>/api/session` and middleware builds the socket
+    // URL from the ticket it gets back. None of that is this side's.
+    ui.horizontal(|ui| {
+        ui.label("Endpoint");
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut deploy.endpoint)
+                    .hint_text("https://wsgw.example.com")
+                    .desired_width(240.0),
+            )
+            .changed()
+        {
+            *action = Some(Action::Target(deploy.edited_remote()));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Node");
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut deploy.node)
+                    .hint_text("16 lowercase hex digits")
+                    .desired_width(160.0),
+            )
+            .changed()
+        {
+            *action = Some(Action::Target(deploy.edited_remote()));
+        }
+    });
+    if let Some(problem) = deploy.target.configuration_problem() {
+        ui.colored_label(AMBER, problem);
+    }
+
+    // The sign-in. The token lives in middleware's `OidcSession` for the
+    // life of the page and is never persisted, so a reload is a new
+    // sign-in and this section always starts at "signed out".
+    ui.horizontal(|ui| {
+        ui.label("Issuer");
+        ui.add(
+            egui::TextEdit::singleline(&mut deploy.issuer)
+                .hint_text("https://idp.example.com/realms/mw")
+                .desired_width(240.0),
+        );
+    });
+    match &deploy.sign_in {
+        SignIn::Out => {
+            if ui.button("Sign in").clicked() {
+                *action = Some(Action::SignIn);
+            }
+            ui.weak("no sign-in yet: the endpoint checks a bearer token on an ordinary HTTPS \
+                 request, so a page cannot reach a node without one");
+        }
+        SignIn::Starting => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("asking the provider for a device code");
+            });
+        }
+        SignIn::Prompt {
+            user_code,
+            verification_uri,
+        } => {
+            ui.colored_label(
+                AMBER,
+                format!("open {verification_uri} and enter the code {user_code}"),
+            );
+            ui.weak("the page is polling the provider; nothing is stored when it completes");
+        }
+        SignIn::In => {
+            ui.colored_label(egui::Color32::LIGHT_GREEN, "signed in");
+            ui.weak(
+                "held in memory for this page only: there is no refresh token, so a reload \
+                 is a new sign-in",
+            );
+        }
+        SignIn::Failed(text) => {
+            let refusal = remote::classify_refusal(text);
+            ui.colored_label(egui::Color32::LIGHT_RED, format!("sign-in failed: {}", refusal.text()));
+            ui.weak(refusal.advice());
+            if ui.button("Sign in").clicked() {
+                *action = Some(Action::SignIn);
+            }
+        }
+    }
+
+    // Watching is read-only and needs no payload, so it is offered as
+    // soon as the target is usable — and separately from the deploy,
+    // because a monitor holds the session's streams and a deploy needs
+    // them (middleware's `WsgwMonitor` says so: one session, one user).
+    if caps.can_deploy_to(&deploy.target) {
+        if ui.button("Watch telemetry").clicked() {
+            *action = Some(Action::Watch);
+        }
+        ui.weak(
+            "a monitor owns the session's streams, so close it before deploying over the \
+             same endpoint (or the deploy opens its own session with its own ticket)",
+        );
     }
 }
 
@@ -230,10 +398,19 @@ fn device(
     action: &mut Option<Action>,
 ) {
     ui.strong("Device");
-    if !caps.can_deploy() {
-        // No action at all on a browser that cannot deploy: offering a
-        // button that can only fail is worse than offering none.
-        ui.weak("deploying needs Web Serial (see Browser support above)");
+    if !caps.can_deploy_to(&deploy.target) {
+        // No action at all on a target that cannot be reached: offering a
+        // button that can only fail is worse than offering none. The Web
+        // Serial wording is M8's, word for word — two tests assert it.
+        if deploy.target.is_remote() {
+            ui.weak("deploying needs a reachable endpoint (see Destination above)");
+        } else {
+            ui.weak("deploying needs Web Serial (see Browser support above)");
+        }
+        return;
+    }
+    if deploy.target.is_remote() && !deploy.sign_in.is_in() {
+        ui.weak("deploying to a remote node needs a sign-in (see Destination above)");
         return;
     }
     if deploy.generated.is_none() {
@@ -283,6 +460,12 @@ fn device(
         }
         Some(Err(text)) => {
             ui.colored_label(egui::Color32::LIGHT_RED, format!("deploy failed: {text}"));
+            if deploy.target.is_remote() {
+                // AL-WEB-16: an expired sign-in and a dropped link arrive
+                // as the same text and need opposite things done about
+                // them, and nothing was retried for the operator.
+                ui.weak(remote::classify_refusal(text).advice());
+            }
         }
         None => {
             if deploy.in_flight {

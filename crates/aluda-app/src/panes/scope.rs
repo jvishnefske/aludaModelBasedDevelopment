@@ -17,12 +17,41 @@
 //! so the 15,001-sample full-rate traces are never fed raw every frame.
 //! Metrics and digests are always computed upstream from the full-rate
 //! recorder data; nothing decimated ever flows back.
+//!
+//! # The live series (M9)
+//!
+//! When a node is being watched through the endpoint ([`crate::live`]) each
+//! unit group gains a **second** line per signal, `<name> (live)`, drawn
+//! from the live [`aluda_sim::Recorder`] through the same grouping and the
+//! same decimation. It is a second line and not a second plot because the
+//! whole question is whether the two agree, and two plots make a reader
+//! answer it by eye across an axis break.
+//!
+//! Above the plots the pane says what the live trace is worth against the
+//! simulated one ([`crate::live::Comparison`]) and what the round trip to
+//! the node measured. Both are deliberately *not* rung claims: the
+//! §7.5 trajectory rows are judged, the timing rows are reported, and the
+//! headline says so in words ([`crate::live::LIVE_WATCH`],
+//! [`crate::remote::CLAIMED_SCOPE`]).
 
 use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 
 use crate::decimate::min_max_decimate;
+use crate::live::{Comparison, LiveStatus};
 use crate::state::AppState;
+use crate::{live, remote};
+
+/// Amber for a limitation that is not an error — the same colour the
+/// Scenarios and Deploy panes use.
+const AMBER: egui::Color32 = egui::Color32::from_rgb(0xff, 0xbf, 0x47);
+
+/// The live line's suffix. One name per series, so the plot legend and
+/// the accesskit tree both say which is which.
+#[must_use]
+pub fn live_label(name: &str) -> String {
+    format!("{name} (live)")
+}
 
 /// Static units for recorder-only traces that have no model signal (the
 /// controller's internal commanded values, recorded held).
@@ -46,7 +75,158 @@ fn unit_for(state: &AppState, name: &str) -> String {
     fallback_unit(name).unwrap_or("other").to_owned()
 }
 
+/// The live header: what is being watched, what the round trip measured,
+/// and what the trace is worth against the simulation.
+///
+/// Renders **nothing at all** until a session has been opened, so a page
+/// that never watches a node looks exactly as it did in M8.
+fn live_section(state: &mut AppState, ui: &mut egui::Ui) {
+    if matches!(state.live.status, LiveStatus::Idle) && state.live.samples == 0 {
+        return;
+    }
+    let comparison = state.live_comparison();
+    let mut probe = false;
+    let mut stop = false;
+
+    ui.strong("Live telemetry");
+    if let Some(target) = &state.live.target {
+        ui.monospace(format!("transport: {}", target.describe()));
+    }
+    match &state.live.status {
+        LiveStatus::Idle => {}
+        LiveStatus::Opening => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("opening the endpoint session");
+            });
+        }
+        LiveStatus::Streaming => {
+            ui.colored_label(egui::Color32::LIGHT_GREEN, "watching");
+        }
+        LiveStatus::Closed(None) => {
+            ui.weak("session closed");
+        }
+        LiveStatus::Closed(Some(reason)) => {
+            // Verbatim, then what to do about it: an expired sign-in and a
+            // dropped link need opposite actions, and nothing reconnects
+            // on its own (`crate::live::LiveState::poll`).
+            let refusal = remote::classify_refusal(reason);
+            ui.colored_label(AMBER, format!("session ended: {}", refusal.text()));
+            ui.weak(refusal.advice());
+        }
+    }
+    if let Some(session) = &state.live.session {
+        ui.monospace(format!(
+            "node {} · ABI {} · {} keys allowed · {} telemetry expressions",
+            session.node,
+            session.abi,
+            session.keys.len(),
+            session.telemetry.len()
+        ));
+        if let Some(text) = remote::deploy_refusal(&session.keys) {
+            ui.colored_label(AMBER, text);
+        }
+    }
+    ui.monospace(format!(
+        "samples: {} · malformed: {} · ignored: {}",
+        state.live.samples, state.live.malformed, state.live.ignored
+    ));
+    if state.live.full() {
+        ui.colored_label(
+            AMBER,
+            format!(
+                "live buffer full at {} samples per trace: recording stopped",
+                live::MAX_LIVE_SAMPLES
+            ),
+        );
+    }
+    let l = state.live.latency;
+    if l.n > 0 {
+        ui.monospace(format!(
+            "round trip: n = {} · min {:.3} · mean {:.3} · p95 {:.3} · max {:.3} ms",
+            l.n, l.min_ms, l.mean_ms, l.p95_ms, l.max_ms
+        ));
+    } else {
+        ui.weak("round trip: not measured yet");
+    }
+    ui.weak(remote::CLOCK_NOTE);
+    ui.weak(remote::measured_note());
+    ui.weak(remote::CLAIMED_SCOPE);
+
+    // The verdict. A pass is the only thing painted green; everything
+    // else — no baseline, a partial trace, a disagreement — is amber or
+    // red, because none of them is agreement.
+    let headline = comparison.headline();
+    if comparison.is_pass() {
+        ui.colored_label(egui::Color32::LIGHT_GREEN, headline);
+    } else if matches!(comparison, Comparison::Judged { .. }) {
+        ui.colored_label(egui::Color32::LIGHT_RED, headline);
+    } else {
+        ui.colored_label(AMBER, headline);
+    }
+    if let Some(verdict) = comparison.verdict() {
+        egui::Grid::new("live_verdict")
+            .striped(true)
+            .num_columns(5)
+            .show(ui, |ui| {
+                for label in ["metric", "simulated", "live", "delta", "tolerance"] {
+                    ui.monospace(label);
+                }
+                ui.end_row();
+                for r in &verdict.rows {
+                    ui.monospace(r.name);
+                    ui.monospace(number(r.golden));
+                    ui.monospace(number(r.measured));
+                    ui.monospace(number(r.delta));
+                    match r.tolerance {
+                        Some(tol) => {
+                            let mark = if r.pass { "pass" } else { "FAIL" };
+                            ui.monospace(format!("{tol:.6} {mark}"));
+                        }
+                        // Said in words: an empty cell would read as
+                        // "judged and passing" rather than "not judged".
+                        None => {
+                            ui.monospace("reported, not judged");
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+    ui.horizontal(|ui| {
+        if state.live.is_active() {
+            if ui.button("Probe").clicked() {
+                probe = true;
+            }
+            if ui.button("Stop watching").clicked() {
+                stop = true;
+            }
+        }
+    });
+    ui.separator();
+
+    if probe {
+        state.live.probe();
+    }
+    if stop {
+        state.live.close();
+    }
+}
+
+/// An optional metric as the grid shows it; an absent value is said in
+/// words rather than left blank.
+fn number(value: Option<f64>) -> String {
+    match value {
+        Some(v) => format!("{v:.6}"),
+        None => "absent".to_owned(),
+    }
+}
+
 pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
+    // The live section first, and outside the no-runs early return: a
+    // node can be watched before any scenario has been simulated, and
+    // that case has to say what it is rather than show nothing.
+    live_section(state, ui);
     if state.results.is_empty() {
         ui.label("no runs yet - run a scenario");
         return;
@@ -127,6 +307,13 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
             if let Some(trace) = run.recorder.trace(name) {
                 let points = min_max_decimate(trace, max_points);
                 lines.push(Line::new(name.clone(), PlotPoints::from(points)));
+            }
+            // The live series beside the simulated one, through the same
+            // decimation: a live trace is as long as the session has run
+            // and gets no special treatment at the plot boundary.
+            if let Some(trace) = state.live.recorder.trace(name) {
+                let points = min_max_decimate(trace, max_points);
+                lines.push(Line::new(live_label(name), PlotPoints::from(points)));
             }
         }
         Plot::new(("scope_plot", unit))
