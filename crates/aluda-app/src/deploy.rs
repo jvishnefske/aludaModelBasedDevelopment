@@ -232,9 +232,7 @@ impl Capabilities {
         match target {
             DeployTarget::WebSerial => self.can_deploy(),
             DeployTarget::RemoteNode { .. } => {
-                self.secure_context
-                    && self.web_socket
-                    && target.configuration_problem().is_none()
+                self.secure_context && self.web_socket && target.configuration_problem().is_none()
             }
         }
     }
@@ -243,9 +241,7 @@ impl Capabilities {
     #[must_use]
     pub fn missing_for(self, target: &DeployTarget) -> Vec<String> {
         match target {
-            DeployTarget::WebSerial => {
-                self.missing().into_iter().map(str::to_owned).collect()
-            }
+            DeployTarget::WebSerial => self.missing().into_iter().map(str::to_owned).collect(),
             DeployTarget::RemoteNode { .. } => {
                 let mut missing = Vec::new();
                 if !self.secure_context {
@@ -1400,11 +1396,7 @@ mod web {
                 DeployTarget::RemoteNode { base_url, node } => {
                     let options = js_sys::Object::new();
                     let set = |name: &str, value: &JsValue| {
-                        let _ = js_sys::Reflect::set(
-                            &options,
-                            &JsValue::from_str(name),
-                            value,
-                        );
+                        let _ = js_sys::Reflect::set(&options, &JsValue::from_str(name), value);
                     };
                     set("image", image.as_ref());
                     set("binding", binding.as_ref());
@@ -1773,8 +1765,10 @@ mod tests {
         let ctx = egui::Context::default();
         let backend = FakeBackend::new(Capabilities::ALL);
         let requests = backend.requests();
-        let mut state =
-            DeployState::with(Box::new(backend), Template::from_bytes("ok", fake_template()));
+        let mut state = DeployState::with(
+            Box::new(backend),
+            Template::from_bytes("ok", fake_template()),
+        );
         state.poll(&ctx);
         state.generate(CtrlParams::DEFAULT);
         state.select_target(DeployTarget::remote(
@@ -1831,8 +1825,10 @@ mod tests {
             })],
         );
         let issuers = backend.sign_ins();
-        let mut state =
-            DeployState::with(Box::new(backend), Template::from_bytes("ok", fake_template()));
+        let mut state = DeployState::with(
+            Box::new(backend),
+            Template::from_bytes("ok", fake_template()),
+        );
 
         // An empty issuer never reaches the backend.
         state.begin_sign_in();
