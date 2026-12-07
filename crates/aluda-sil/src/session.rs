@@ -231,3 +231,134 @@ impl ControllerImage for Session {
         }
     }
 }
+
+/// These tests are compiled by **both** rung crates, like the rest of
+/// this file, so each one runs twice: once against wasmi (rung C3) and
+/// once against `wasm-micro` (rung C4). That is deliberate for the load
+/// failures below — the two interpreters word their `LoadError`
+/// differently, and the harness must classify them the same way either
+/// way, so nothing here asserts on a backend's wording.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// A device must refuse every peripheral: the reference payload
+    /// touches none, so a run that started driving a pin would be running
+    /// something other than the controller under test.
+    #[test]
+    fn the_plant_device_refuses_every_peripheral() {
+        let mut dev = PlantDevice::default();
+        assert!(matches!(dev.gpio_output(3), Err(AbiError::Unsupported)));
+        assert!(matches!(
+            dev.gpio_input(3, Pull::None),
+            Err(AbiError::Unsupported)
+        ));
+        assert!(matches!(
+            dev.gpio_write(3, true),
+            Err(AbiError::Unsupported)
+        ));
+        assert!(matches!(dev.gpio_read(3), Err(AbiError::Unsupported)));
+        // Logging is accepted and dropped; publishing is recorded.
+        dev.log("ignored");
+        dev.publish(Key::from_static("robot/wheels"), &[1, 2, 3])
+            .unwrap();
+        assert_eq!(dev.published.len(), 1);
+        assert_eq!(dev.published[0].0, "robot/wheels");
+        assert_eq!(dev.published[0].1, vec![1, 2, 3]);
+        // The clock is whatever the harness set.
+        dev.now_ms = 70;
+        assert_eq!(dev.now_ms(), 70);
+    }
+
+    /// The wire format both directions: little-endian `f64`s, which is
+    /// what the channel carries and what `step_pose` reads back.
+    #[test]
+    fn the_channel_wire_format_round_trips() {
+        let values = [1.5_f64, -0.0, f64::MAX];
+        let bytes = le_f64s(&values);
+        assert_eq!(bytes.len(), 24);
+        for (i, want) in values.iter().enumerate() {
+            let got = f64_at(&bytes, i * 8);
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "bit patterns, not values: a signed zero must survive"
+            );
+        }
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "aluda-session-{}-{}-{name}",
+            wasm_host::BACKEND,
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A missing artifact is an [`RungError::Io`] naming the path it
+    /// looked for, not a panic and not a bare "not found".
+    #[test]
+    fn a_missing_artifact_is_an_io_error_naming_the_path() {
+        let dir = scratch("empty");
+        let _ = std::fs::remove_file(dir.join("payload.wasm"));
+        match Session::open(&dir) {
+            Err(RungError::Io(path, _)) => assert!(path.ends_with("payload.wasm")),
+            Err(other) => panic!("expected Io, got {other}"),
+            Ok(_) => panic!("an empty directory must not open"),
+        }
+        // With an image but no binding record, the binding is what is
+        // missing — the order matters, because a reader needs to know
+        // which file to go and look at.
+        std::fs::write(dir.join("payload.wasm"), b"\0asm").unwrap();
+        match Session::open(&dir) {
+            Err(RungError::Io(path, _)) => assert!(path.ends_with("binding.bin")),
+            Err(other) => panic!("expected Io, got {other}"),
+            Ok(_) => panic!("a missing binding record must not open"),
+        }
+    }
+
+    /// A `binding.bin` that does not decode is a [`RungError::Binding`],
+    /// distinct from a load failure: the record is this repository's
+    /// output, and conflating the two would send a reader to the wrong
+    /// file.
+    #[test]
+    fn an_undecodable_binding_record_is_its_own_error() {
+        let dir = scratch("bad-binding");
+        std::fs::write(dir.join("payload.wasm"), b"\0asm\x01\0\0\0").unwrap();
+        std::fs::write(dir.join("binding.bin"), b"not a binding record").unwrap();
+        match Session::open(&dir) {
+            Err(RungError::Binding(msg)) => assert!(!msg.is_empty()),
+            Err(other) => panic!("expected Binding, got {other}"),
+            Ok(_) => panic!("an undecodable binding record must not open"),
+        }
+    }
+
+    /// An image the runtime will not take is a [`RungError::Load`]
+    /// carrying the backend's own wording.
+    ///
+    /// Nothing here asserts *what* that wording is: wasmi validates and
+    /// `wasm-micro` does not, so the two refuse different things in
+    /// different words. What both rungs must do is classify it as a load
+    /// failure rather than crash, and that is what this asserts — in both
+    /// crates, because this file is compiled by both.
+    #[test]
+    fn an_image_the_runtime_refuses_is_a_load_error() {
+        let dir = scratch("bad-image");
+        // A valid, empty binding record, so the image is the only
+        // problem.
+        let binding = Binding::new([0u8; 32], middleware::loader::trust::Version(1));
+        let mut buf = [0u8; 512];
+        let len = binding.encode(&mut buf).expect("an empty binding encodes");
+        std::fs::write(dir.join("binding.bin"), &buf[..len]).unwrap();
+        // Not a WebAssembly module at all: no magic, no version.
+        std::fs::write(dir.join("payload.wasm"), b"this is not wasm").unwrap();
+        match Session::open(&dir) {
+            Err(RungError::Load(msg)) => assert!(!msg.is_empty(), "the backend's own wording"),
+            Err(other) => panic!("expected Load, got {other}"),
+            Ok(_) => panic!("a non-wasm image must not open"),
+        }
+    }
+}

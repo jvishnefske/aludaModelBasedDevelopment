@@ -575,6 +575,105 @@ mod tests {
         }
     }
 
+    /// Every error this crate can report says what it is about.
+    ///
+    /// The same discipline as `aluda-hil`'s "every error says what to do
+    /// about it": an in-process rung's failure is read by whoever is
+    /// bisecting a divergence, so a `Divergence` has to name the sample
+    /// and the bits, a `WheelsPublish` the time and the count, and a
+    /// `FuelExceeded` the figure and the budget. A variant whose message
+    /// omitted its own subject would be a worse diagnostic than a
+    /// backtrace.
+    #[test]
+    fn every_rung_error_names_its_subject() {
+        let cases: Vec<(RungError, Vec<&str>)> = vec![
+            (
+                RungError::Io(
+                    PathBuf::from("/images/payload.wasm"),
+                    std::io::Error::other("nope"),
+                ),
+                vec!["/images/payload.wasm", "nope"],
+            ),
+            (
+                RungError::Binding("short record".into()),
+                vec!["binding.bin", "short record"],
+            ),
+            (
+                RungError::Load("not a module".into()),
+                vec!["load", "not a module"],
+            ),
+            (
+                RungError::Trap("out of fuel".into()),
+                vec!["trap", "out of fuel"],
+            ),
+            (
+                RungError::NotDelivered { key: "robot/pose" },
+                vec!["robot/pose", "no subscriber"],
+            ),
+            (
+                RungError::GoalDrove { published: 2 },
+                vec!["2", "must produce none"],
+            ),
+            (
+                RungError::WheelsPublish { t_ms: 70, got: 0 },
+                vec!["70", "0", "exactly one"],
+            ),
+            (
+                RungError::WheelsMessage {
+                    t_ms: 120,
+                    key: "robot/other".into(),
+                    len: 8,
+                },
+                vec!["120", "robot/other", "8", "16 bytes"],
+            ),
+            (
+                RungError::Divergence {
+                    k: 7,
+                    t_ms: 70,
+                    wheel: "w_l",
+                    payload_bits: 0x1234,
+                    host_bits: 0x1235,
+                },
+                vec![
+                    "k=7",
+                    "t=70",
+                    "w_l",
+                    "0x0000000000001234",
+                    "0x0000000000001235",
+                ],
+            ),
+            (
+                RungError::FuelExceeded {
+                    max_call: FUEL_BUDGET + 5,
+                },
+                vec!["1000005", "1000000", "RL-019"],
+            ),
+            (
+                RungError::NoParamSet {
+                    scenario: "odd".into(),
+                },
+                vec!["odd", "no reference image"],
+            ),
+            (
+                RungError::MissingImage(PathBuf::from("/images/default")),
+                vec!["/images/default", "payload.wasm", "ALUDA_SIL_WASM"],
+            ),
+        ];
+        for (err, wants) in cases {
+            let text = err.to_string();
+            assert!(!text.is_empty(), "{err:?} has an empty message");
+            for want in wants {
+                assert!(
+                    text.contains(want),
+                    "{err:?}: message {text:?} does not name {want:?}"
+                );
+            }
+            // It is an Error, so a caller can chain it.
+            let as_error: &dyn std::error::Error = &err;
+            assert_eq!(as_error.to_string(), text);
+        }
+    }
+
     #[test]
     fn a_single_call_over_the_budget_fails_the_run() {
         let mut image = Agreeing {
