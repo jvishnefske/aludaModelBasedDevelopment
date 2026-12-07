@@ -401,7 +401,12 @@ pub fn deploy_serial(
         operator: None,
         tools,
     };
-    let run_dir = std::env::temp_dir().join(format!("aluda-board-{}", std::process::id()));
+    // Under this workspace's own `target/`, not the shared temporary
+    // directory: a name another user could predict there could be a link
+    // of theirs, and the evidence record would be written through it.
+    let run_dir = crate::workspace_root()
+        .join("target/aluda-hil")
+        .join(format!("run-board-{}", std::process::id()));
     std::fs::create_dir_all(&run_dir).map_err(|e| HilError::Io(run_dir.clone(), e))?;
     let outcome = finish(&d.scenario, d.image, run, &facts, &C5_HIL, &run_dir, None)?;
     if let Some(extra) = &opts.evidence_out {

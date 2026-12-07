@@ -559,7 +559,11 @@ pub fn deploy_remote(opts: &RemoteDeploy) -> Result<HilOutcome, HilError> {
     };
     // A scratch directory for this run's copy of the record; the mirror
     // under `target/aluda-hil` is the one that survives.
-    let run_dir = std::env::temp_dir().join(format!("aluda-c6-{}", std::process::id()));
+    // Under `target/`, not the shared temporary directory (see
+    // `board::deploy_serial`).
+    let run_dir = workspace_root()
+        .join("target/aluda-hil")
+        .join(format!("run-c6-{}", std::process::id()));
     std::fs::create_dir_all(&run_dir).map_err(|e| HilError::Io(run_dir.clone(), e))?;
     let outcome = finish(
         &s,
