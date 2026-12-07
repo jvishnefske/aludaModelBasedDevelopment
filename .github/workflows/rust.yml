@@ -401,7 +401,7 @@ jobs:
       # operator runs, and the same bytes every other rung uses.
       - name: Build the reference payload images
         working-directory: aluda
-        run: cargo run --quiet -p aluda -- build -o target/aluda-payloads
+        run: cargo run --quiet -p aluda-cli --bin aluda -- build -o target/aluda-payloads
 
       - name: Rung C4 tests
         working-directory: aluda/crates/aluda-pil

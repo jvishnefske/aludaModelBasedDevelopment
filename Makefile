@@ -52,7 +52,7 @@ test: test-pil
 # reference images come first, because this crate reads them.
 .PHONY: test-pil
 test-pil:
-	nix develop -c cargo run --quiet -p aluda -- build -o $(PIL_IMAGES)
+	nix develop -c cargo run --quiet -p aluda-cli --bin aluda -- build -o $(PIL_IMAGES)
 	cd $(PIL) && ALUDA_SIL_WASM=$(CURDIR)/$(PIL_IMAGES) \
 		nix develop $(CURDIR) -c cargo test
 
@@ -70,7 +70,7 @@ coverage: coverage-pil
 # Rung C4's own coverage gate, in its own workspace.
 .PHONY: coverage-pil
 coverage-pil:
-	nix develop -c cargo run --quiet -p aluda -- build -o $(PIL_IMAGES)
+	nix develop -c cargo run --quiet -p aluda-cli --bin aluda -- build -o $(PIL_IMAGES)
 	cd $(PIL) && ALUDA_SIL_WASM=$(CURDIR)/$(PIL_IMAGES) \
 		CARGO_PROFILE_DEV_DEBUG=line-tables-only \
 		nix develop $(CURDIR) -c cargo llvm-cov --no-report
