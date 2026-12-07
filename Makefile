@@ -34,11 +34,12 @@ COVERAGE_FLOOR := 85
 
 # Rung C4's workspace is not in `cargo llvm-cov --workspace`, and code
 # outside a coverage measurement is code outside the gate, so it has a
-# floor of its own. 65 at M10 (measured 67.98%). Lower than the main
+# floor of its own. 72 at M10 (measured 74.65%). Lower than the main
 # floor for one visible reason: `aluda-pil/src/main.rs` is the printing
 # and is 0%, while the decisions it prints are `cli.rs` at 97.67% --
-# which is why they live there.
-PIL_COVERAGE_FLOOR := 65
+# which is why they were moved there. The shared session is 88.50% here,
+# because its test module is compiled by both rung crates.
+PIL_COVERAGE_FLOOR := 72
 
 # Everything CI gates, in the order it can safely run (one target dir).
 all: fmt-check lint test
