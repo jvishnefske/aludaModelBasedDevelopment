@@ -972,7 +972,30 @@ grant them to the endpoint's certificate. Defaulting it to all of `app/`
 would have made the endpoint's own list wider than the ACL, which is the one
 thing §10.4 property 3 says it must not be.
 
-### 11.6 PKCS#11 for the mesh identity: not possible
+### 11.6 The identity the page learns is an operator, not a subject
+
+§10.4 property 4 says an M9 evidence record names the endpoint and the
+**OIDC subject** as transport-asserted. The subject is not what the page
+learns, and the record is not built — but the gap is narrower than
+"nothing": the `ready` envelope carries `operator`, the verified address
+the endpoint's token introspection reported and its `MW_WSGW_ALLOW`
+matched (`middleware/web/src/mesh/wsgw.ts` `WsgwReady.operator`).
+
+So the Scope pane shows it and labels it, in words, as asserted by the
+endpoint and not by the node (`AL-WEB-20`). That label is the whole
+requirement. It sits one line under the node id, which the node itself
+answered with, and the two are worth different things: a compromised
+endpoint can write any address it likes there, and the node learns
+neither the address nor the endpoint's name (§3.5). The attributable
+identity is unchanged — the payload signing key the node pinned.
+
+What is still missing for `AL-WEB-14` is therefore not a field but a
+record: `aluda_hil::evidence` writes `operator.cn_asserted` with
+`authenticated_by_node: false` for a caller that holds a certificate, and
+a browser holds none. Reusing that shape from a page is an increment, not
+a line to tick.
+
+### 11.7 PKCS#11 for the mesh identity: not possible
 
 `middleware::zenoh::ClientTls` is three PEM file paths and zenoh 1.10 reads
 them from the endpoint's own configuration; rustls has no PKCS#11 provider.

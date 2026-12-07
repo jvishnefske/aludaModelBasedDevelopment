@@ -282,21 +282,15 @@ export async function aludaDeployRemote({
     }
     const port = await mw.wsgwPort({ baseUrl, node, token });
     emit({ kind: "note", text: `endpoint session open to node ${port.ready?.node ?? node}` });
-    // The deploy's *own* `ready`, forwarded for the evidence record. It
-    // must come from this session and not from the monitor's: they are
-    // two sessions with two tickets, and a record naming the wrong one
-    // would attribute the deploy to whatever the Scope pane happened to
-    // have open. `operator` is the endpoint's assertion about the token
-    // it checked (middleware `docs/wsgw.md` §2); absent reads as empty,
-    // which the Rust side records as "the endpoint disclosed none".
-    emit({
-      kind: "session",
-      node: port.ready?.node ?? node,
-      abi: port.ready?.abi ?? 0,
-      operator: port.ready?.operator ?? "",
-      keys: port.ready?.keys ?? [],
-      telemetry: port.ready?.telemetry ?? [],
-    });
+    // The deploy's own `ready` is *not* forwarded as an event. It would
+    // be the input to an evidence record, and there is no record to
+    // write: AL-WEB-14 is still planned (`design-rust.md`). An event the
+    // Rust decoder does not know is shown to the operator as
+    // "unrecognised deploy event" (`deploy::web::parse_event`), so
+    // emitting one ahead of its consumer would put a line of contract
+    // drift in the pane of every real deploy. The monitor's `ready` is
+    // forwarded, because the Scope pane consumes it
+    // (`aludaMonitor`, `live::Session`).
     try {
       return await mw.deploy({
         image,

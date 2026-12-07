@@ -144,7 +144,9 @@ pub struct Session {
     /// Empty when the endpoint asserted none — either introspection
     /// reported no address, or the deployment predates the member. Both
     /// readings are one reading: *this endpoint disclosed no operator*,
-    /// which [`crate::evidence`] writes down as such rather than guessing.
+    /// which [`Self::operator_line`] says in words rather than guessing
+    /// at (and which an evidence record would have to write down the same
+    /// way — AL-WEB-14, still planned, `design-rust.md`).
     ///
     /// Transport-asserted and nothing more. A compromised endpoint can
     /// put anything here; the node learns neither it nor the endpoint's
@@ -157,6 +159,31 @@ pub struct Session {
     pub keys: Vec<String>,
     /// The telemetry expressions it may subscribe to.
     pub telemetry: Vec<String>,
+}
+
+impl Session {
+    /// The operator line for the pane: who the endpoint says this page is,
+    /// with *who said so* attached.
+    ///
+    /// The qualifier is not decoration. The endpoint checked the bearer
+    /// and the node never learns the result (`docs/fleet-rung.md` §3.5),
+    /// so this name is worth exactly what the endpoint is trusted for —
+    /// unlike the node id beside it, which the node itself answered with.
+    /// An unqualified address on screen would read as an authenticated
+    /// identity the deploy is attributable to, and it is not: that stays
+    /// the payload signing key the node pinned.
+    ///
+    /// An endpoint that disclosed none says so in words. A blank would
+    /// read as "nobody is signed in", which is the one thing it cannot
+    /// mean — the session is open, so a bearer was accepted.
+    #[must_use]
+    pub fn operator_line(&self) -> String {
+        match self.operator.as_str() {
+            "" => "operator: none disclosed by the endpoint (the node never learns it either)"
+                .to_owned(),
+            who => format!("operator: {who}, asserted by the endpoint (not by the node)"),
+        }
+    }
 }
 
 /// One step of a live session, delivered by polling.
@@ -1317,6 +1344,7 @@ mod tests {
             LiveEvent::Ready(Session {
                 node: "00000000000000a1".to_owned(),
                 abi: 10,
+                operator: "operator@example.com".to_owned(),
                 keys: vec!["sys/info".to_owned()],
                 telemetry: vec!["app/robot/".to_owned()],
             }),
@@ -1553,6 +1581,7 @@ mod tests {
             LiveEvent::Ready(Session {
                 node: "00000000000000a1".to_owned(),
                 abi: 10,
+                operator: "operator@example.com".to_owned(),
                 keys: Vec::new(),
                 telemetry: Vec::new(),
             }),
@@ -1566,7 +1595,11 @@ mod tests {
         live.start(target.clone());
         live.poll(&ctx);
         assert_eq!(live.status, LiveStatus::Streaming);
-        assert_eq!(closes.get(), 1, "an idle source is closed too, idempotently");
+        assert_eq!(
+            closes.get(),
+            1,
+            "an idle source is closed too, idempotently"
+        );
 
         // The second session: one more close, and the state is `Opening`
         // rather than the previous session's `Streaming` or a `Closed`
@@ -1576,7 +1609,10 @@ mod tests {
         assert_eq!(starts.borrow().len(), 2);
         assert_eq!(live.status, LiveStatus::Opening);
         assert!(live.is_active());
-        assert_eq!(live.session, None, "the previous `ready` does not carry over");
+        assert_eq!(
+            live.session, None,
+            "the previous `ready` does not carry over"
+        );
     }
 
     /// Restarting is a fresh trace: a second session is a new clock

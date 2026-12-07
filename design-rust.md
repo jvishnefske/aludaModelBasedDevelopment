@@ -101,6 +101,12 @@ sections from being confused.
 - [x] AL-WEB-16 an expired or absent OIDC session is reported as a sign-in to redo, never as an offline node — web_expired_session_reports_clearly
 - [x] AL-WEB-17 a deploy key the endpoint's session allowlist does not carry is refused in the page, before the first frame — web_endpoint_allowlist_refuses_unlisted_keys
 - [x] AL-WEB-18 the live telemetry trace is plotted beside the simulated one and judged against it on the §7.5 trajectory tolerances, with no simulated run reported as the absence of a verdict rather than a pass — web_live_trace_is_verdicted_against_the_simulation
+- [x] AL-WEB-19 a simulated run that spans no time is not a baseline, so a one-sample live trace is never judged complete — a_run_spanning_no_time_is_not_a_live_baseline
+- [x] AL-WEB-20 the operator the endpoint authenticated the page as is reported as endpoint-asserted, and an endpoint that disclosed none says so in words — web_endpoint_operator_is_reported_as_asserted
+- [x] AL-WEB-21 starting a watch closes the previous endpoint session before opening the next, so no orphan holds a session's streams — closing_the_previous_session_is_what_start_does_first
+- [x] AL-WEB-22 a publication the page could not stamp is counted and explained apart from a malformed one, so neither silences the other's reason — an_unstamped_publication_does_not_silence_a_malformed_one
+- [x] AL-WEB-23 no second watch is offered while a session is open, and the pane says where the open one's controls are — only_one_watch_is_offered_while_a_session_is_open
+- [x] AL-WEB-24 a sign-in awaiting the provider keeps the frame loop running, so a device grant's approval is not held until an unrelated input event — a_sign_in_in_flight_keeps_the_frame_loop_running
 
 ## Proven upstream (middleware)
 
@@ -197,16 +203,36 @@ guessing at a deployment's configuration. The shipped check is therefore
 "this session cannot carry a deploy, and here are the two gates that
 could be withholding the key" (`middleware/docs/wsgw.md` §8).
 
-AL-WEB-14 — the evidence record — **stays planned, and cannot be built
-yet.** Its claim is that the record names the endpoint and the *OIDC
-subject* as transport-asserted. A page never learns the subject: the
-bearer is checked by the endpoint, and the `ready` envelope it sends back
-carries the node id, the ABI, the key allowlist and the telemetry
-expressions — and nothing about who signed in
-(`middleware/web/src/mesh/wsgw.ts` `WsgwReady`). Writing the issuer's
-own idea of the subject down from the page would be inventing a field,
-which is precisely what an evidence record must not do. It needs either
-the subject in the `ready` envelope or the record built where the
-endpoint is, and that is an upstream decision.
+AL-WEB-14 — the evidence record — **stays planned.** Its claim is that
+the record names the endpoint and the *OIDC subject* as
+transport-asserted, and the subject is still not what a page learns.
+What it does learn, since middleware added the member, is an
+endpoint-*asserted* operator: the verified address the endpoint's token
+introspection reported and its `MW_WSGW_ALLOW` matched, carried in the
+`ready` envelope beside the node id, the ABI and the two allowlists
+(`middleware/web/src/mesh/wsgw.ts` `WsgwReady.operator`). A compromised
+endpoint can write anything there and the node never learns it at all,
+so it is one more transport assertion and not an attributable identity —
+that stays the payload signing key the node pinned.
+
+M9's second increment therefore plumbs that field through to the pane
+and labels it (`AL-WEB-20` above) rather than writing a record around
+it. The record itself is still not built, and the reason has moved: not
+"the page has no field to write down" but "a record whose only identity
+fields are transport assertions needs the C6 record's shape decided for
+a caller that holds no certificate" — `aluda_hil::evidence` writes
+`cn_asserted` with `authenticated_by_node: false` for exactly this, and
+reusing it from a browser is the next increment's work, not a line to
+tick here.
+
+The three lines M9's second increment added for its own fixes
+(`AL-WEB-21`, `AL-WEB-22`, `AL-WEB-23`) and the two for defects it found
+in the first (`AL-WEB-19`, `AL-WEB-24`) were not planned at all: they are
+what the increment's own tests caught — an orphaned endpoint session, a
+count charged to the wrong end of the link, a second Watch that would
+discard a judged trace, a baseline spanning no time, and a device grant
+whose approval sat unread until an unrelated input event. They are
+recorded here because a requirement that appears without a plan should
+say where it came from.
 
 * AL-WEB-14 the evidence record names the endpoint and the OIDC subject as transport-asserted, with the payload signing key as the attributable identity → planned test `web_evidence_names_the_endpoint_as_asserted`
