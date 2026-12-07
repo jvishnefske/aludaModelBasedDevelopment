@@ -81,6 +81,8 @@ use aluda_rung::physical::{PhysicalModel, TargetFacts, TargetVerdict};
 use aluda_rung::{RungError, RungRun};
 use aluda_sim::Scenario;
 
+pub mod cli;
+
 // One source file, two crates: the `wasm-host` session, written once
 // where rung C3 keeps it (see the module's own docs for why).
 #[path = "../../aluda-sil/src/session.rs"]

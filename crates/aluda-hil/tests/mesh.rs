@@ -362,14 +362,35 @@ fn fleet_node_id_is_not_defaulted() {
         .split_once("    Deploy {")
         .map(|(_, rest)| rest)
         .expect("the Deploy subcommand");
+    // `node: Vec<String>` since M10, because the flag also builds a fleet
+    // selection; `required = true` plus no default is what keeps a single
+    // deploy's id un-guessable either way.
     let node_arg = deploy
-        .split_once("node: String,")
+        .split_once("node: Vec<String>,")
         .map(|(head, _)| head)
         .expect("the --node argument");
     assert!(
         !node_arg.contains("default_value"),
         "aluda deploy --node must have no default: a defaulted node id is a routing key \
          chosen by nobody"
+    );
+    assert!(
+        node_arg.contains("required = true"),
+        "aluda deploy --node must be required: an empty selection is not \"all of them\", \
+         because nothing this tool can call enumerates the nodes"
+    );
+
+    // And the fleet confirmation cannot be defaulted either: a
+    // pre-confirmed member count would defeat the point of confirming it
+    // (AL-FLT-13).
+    let confirm = deploy
+        .split_once("confirm_nodes: Option<usize>,")
+        .map(|(head, _)| head)
+        .expect("the --confirm-nodes argument");
+    assert!(
+        !confirm.contains("default_value"),
+        "aluda deploy --confirm-nodes must have no default: the operator names the member \
+         count so that editing the node list invalidates a stale confirmation"
     );
 }
 
@@ -892,7 +913,8 @@ fn fleet_c6_deploys_to_a_selection_and_evidence_comes_back() {
     let t = tools();
     let rig = MeshRig::up(&docker, &t, &RigOptions::default()).expect("the C6 rig");
 
-    let selection = aluda_hil::Selection::parse(&[rig.node_id.clone()]).expect("the rig's node id");
+    let selection =
+        aluda_hil::Selection::parse(std::slice::from_ref(&rig.node_id)).expect("the rig's node id");
     let mut fleet = aluda_hil::RemoteFleet {
         template: rig.remote_deploy("tc1_nominal"),
     };

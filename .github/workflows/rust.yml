@@ -1,6 +1,7 @@
 # Rust CI for the aluda rewrite (crates/*).
 #
-# Merge gates: Tests, Coverage, Format, Lint, Mesh rung (C6). "Wasm + app"
+# Merge gates: Tests, Coverage, Format, Lint, Mesh rung (C6), PIL rung
+# (C4). "Wasm + app"
 # keeps the deployable artifact building. Every job needs the middleware checkout
 # below, because the workspace references ../middleware via path
 # dependencies -- even `cargo fmt`, which has to resolve the manifest.
@@ -306,7 +307,15 @@ jobs:
           cargo fmt --check \
             -p aluda-model -p aluda-ir -p aluda-robot-core -p aluda-sim \
             -p aluda-lower -p aluda-payload-image -p aluda-codegen-wasm \
-            -p aluda-sil -p aluda-hil -p aluda-app -p aluda-cli
+            -p aluda-rung -p aluda-sil -p aluda-hil -p aluda-app -p aluda-cli
+
+      # Rung C4 is its own cargo workspace (docs/fleet-rung.md §12.5), so
+      # it needs its own invocation. It compiles one file of aluda-sil's
+      # (`src/session.rs`, shared by both rung crates), which the job
+      # above has already checked.
+      - name: cargo fmt --check (rung C4 workspace)
+        working-directory: aluda/crates/aluda-pil
+        run: cargo fmt --check
 
   lint:
     name: Lint
@@ -336,6 +345,110 @@ jobs:
       - name: cargo clippy
         working-directory: aluda
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Separate workspace, separate resolve, separate invocation.
+      - name: cargo clippy (rung C4 workspace)
+        working-directory: aluda/crates/aluda-pil
+        run: cargo clippy --all-targets -- -D warnings
+
+  # Rung C4 (AL-PIL-*): the same payload.wasm, scenario source and golden
+  # file as rung C3, through the same lock-step engine, on the
+  # `wasm-micro` interpreter -- the one a chip without CAS atomics must
+  # link -- under a target physical model's own memory limits.
+  #
+  # Its own job because `crates/aluda-pil` is its own cargo workspace, and
+  # has to be: `wasm-host` picks its interpreter with #[cfg], wasmi wins
+  # when both features are on, and cargo unifies features across one
+  # resolve -- so an aluda-pil inside the main workspace would receive a
+  # wasmi wasm-host, run rung C3 a second time, report it as C4 and pass.
+  # `pil_runs_on_the_micro_interpreter` asserts the backend
+  # unconditionally, so this job fails rather than passing quietly if that
+  # ever changes. docs/fleet-rung.md §12.5.
+  pil:
+    name: PIL rung (C4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: aluda
+      - uses: actions/checkout@v4
+        with:
+          repository: jvishnefske/middleware
+          path: middleware
+
+      # wasm32 because the reference payload images are built here: the
+      # rung runs a real generated payload.wasm, not a fixture.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.95.0"
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            aluda
+            aluda/crates/aluda-pil
+          key: pil
+
+      # aluda-pil deliberately cannot build images: driving cargo means
+      # resolving aluda-codegen-wasm, whose tests reach wasm-host, and
+      # that is the dependency this whole arrangement exists to avoid.
+      # So the images come from `aluda build` -- the same command an
+      # operator runs, and the same bytes every other rung uses.
+      - name: Build the reference payload images
+        working-directory: aluda
+        run: cargo run --quiet -p aluda -- build -o target/aluda-payloads
+
+      - name: Rung C4 tests
+        working-directory: aluda/crates/aluda-pil
+        env:
+          ALUDA_SIL_WASM: ${{ github.workspace }}/aluda/target/aluda-payloads
+        run: cargo test -- --nocapture
+
+      # The per-target verdict table, in the job summary: what the payload
+      # measured and what each chip's firmware profile allows, with the
+      # rows nobody has measured printed as unknown rather than as a pass.
+      - name: Per-target verdicts
+        working-directory: aluda/crates/aluda-pil
+        env:
+          ALUDA_SIL_WASM: ${{ github.workspace }}/aluda/target/aluda-payloads
+        run: |
+          {
+            echo '## Rung C4 — per-target verdicts'
+            echo '```'
+            cargo run --quiet --bin aluda-pil -- --scenario tc1_nominal
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # A floor of its own, because this workspace is not in
+      # `cargo llvm-cov --workspace` above and code outside a coverage
+      # measurement is code outside the gate. A ratchet, like the other
+      # one: raise it as coverage improves, never lower it to get green.
+      #
+      # 65 at M10 (measured 67.98%). It is lower than the main
+      # workspace's 85 for one reason, and the reason is visible in the
+      # per-file table: `main.rs` is the printing, and it is 0%. The
+      # decisions it prints are `cli.rs` at 97.67%, which is where they
+      # were moved to so they could be tested at all.
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-llvm-cov@0.9.3
+      - name: Rung C4 line coverage floor
+        working-directory: aluda/crates/aluda-pil
+        env:
+          ALUDA_SIL_WASM: ${{ github.workspace }}/aluda/target/aluda-payloads
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: |
+          cargo llvm-cov --no-report
+          {
+            echo '## Line coverage (rung C4 workspace)'
+            echo '```'
+            cargo llvm-cov report --summary-only --ignore-filename-regex '/middleware/'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cargo llvm-cov report --summary-only \
+            --ignore-filename-regex '/middleware/' --fail-under-lines 65
 
   wasm:
     name: Wasm + app

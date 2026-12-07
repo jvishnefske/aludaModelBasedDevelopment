@@ -15,8 +15,14 @@ Line grammar (checked by the guard):
 ```
 
 Areas: MOD (model), IR, SIM (simulation), LWR (lowering), GEN (codegen),
-APP (editor app), SIL / HIL (acceptance spine), FLT (fleet / remote
-deploy), WEB (browser app and browser deploy), TRC (traceability).
+APP (editor app), SIL / PIL / HIL (acceptance spine: rungs C3, C4 and
+C5), FLT (fleet / remote deploy), WEB (browser app and browser deploy),
+TRC (traceability).
+
+The guard scans `crates/*/src` and `crates/*/tests` by directory, so it
+covers `crates/aluda-pil` although that crate is deliberately **not** a
+member of this cargo workspace (`docs/fleet-rung.md` §12.5). Its tests
+run under their own `cargo test`, which `make test` and CI both invoke.
 
 A requirement only takes the checkbox grammar above once the test it
 names exists — the guard checks `- [ ]` lines as strictly as `- [x]`
@@ -107,6 +113,26 @@ sections from being confused.
 - [x] AL-WEB-22 a publication the page could not stamp is counted and explained apart from a malformed one, so neither silences the other's reason — an_unstamped_publication_does_not_silence_a_malformed_one
 - [x] AL-WEB-23 no second watch is offered while a session is open, and the pane says where the open one's controls are — only_one_watch_is_offered_while_a_session_is_open
 - [x] AL-WEB-24 a sign-in awaiting the provider keeps the frame loop running, so a device grant's approval is not held until an unrelated input event — a_sign_in_in_flight_keeps_the_frame_loop_running
+- [x] AL-SIL-07 rung C3 asserts the interpreter it is defined over, so a build that resolved another backend fails rather than measuring something else — sil_runs_on_the_wasmi_interpreter
+- [x] AL-PIL-01 rung C4 runs on the `wasm-micro` interpreter, asserted unconditionally with no cfg and no skip — pil_runs_on_the_micro_interpreter
+- [x] AL-PIL-02 the payload equals the reference bit-identically per tick under `wasm-micro`, and its traces equal the pure simulator's — pil_tc1_payload_equals_reference
+- [x] AL-PIL-03 TC-3 fails identically at rung C4, reproducing the §4.3 failure signature — pil_tc3_fails_identically
+- [x] AL-PIL-04 rung C4 fuel is within the RL-019 per-call budget and reported in its own interpreter's units — pil_fuel_within_budget
+- [x] AL-PIL-05 a measurement taken on one interpreter is not a verdict on a target whose firmware links the other — a_wasmi_measurement_cannot_be_claimed_for_a_micro_target
+- [x] AL-PIL-06 a characteristic no run has measured is an unknown naming what would resolve it, never a pass and never derived from a clock rate — an_unmeasured_timing_row_is_an_unknown_that_names_what_is_missing
+- [x] AL-PIL-07 an image over the target's store slot fails that row, with the limit beside it — an_image_over_the_targets_slot_fails_that_row
+- [x] AL-PIL-08 a physical model's plant overlay withdraws the golden file as that run's baseline — a_plant_overlay_withdraws_the_golden_baseline
+- [x] AL-PIL-09 every shipped physical model parses, cites the middleware file its numbers came from, and declares no unmeasured timing characteristic — every_shipped_physical_model_parses_and_cites_its_source
+- [x] AL-PIL-10 a C4 run under a target's own linear-memory cap holds bit-identity and fits that target's heap, image and memory limits — pil_tc1_fits_the_rp2040_physical_model
+- [x] AL-PIL-11 a C4 run against a wasmi target's model fails on the interpreter row rather than passing on the memory rows — a_c4_run_is_not_a_verdict_on_a_wasmi_target
+- [x] AL-PIL-12 every shipped `micro` target gets a C4 verdict with its unknown rows named, without the test being edited per board — every_micro_target_gets_a_verdict_with_its_unknowns_named
+- [x] AL-PIL-13 a bare PIL run judges only the targets its build's interpreter can speak for, and an interpreter no model names is an error rather than an empty pass — a_bare_run_judges_only_the_targets_this_build_speaks_for
+- [x] AL-FLT-12 a fleet selection is an explicit, validated, ordered, duplicate-free node-id list, refused before any connection — a_fleet_selection_is_an_explicit_validated_node_list
+- [x] AL-FLT-13 a fleet deploy is confirmed by its member count, and a mismatch touches no node — a_fleet_deploy_requires_a_confirmation_naming_the_member_count
+- [x] AL-FLT-14 one member's failure does not stop the fleet or hide its reason, and a mixed run is not a pass — a_failing_member_does_not_stop_the_fleet_or_hide_its_reason
+- [x] AL-FLT-15 the fleet record carries each member's own reported facts, with an absent digest staying absent and saying why — a_fleet_report_carries_each_members_own_evidence
+- [x] AL-FLT-16 one deploy path serves a fleet: a member's `mwctl` argv differs from its neighbour's in exactly the node token — one_deploy_path_serves_a_fleet_differing_only_in_the_node_token
+- [x] AL-FLT-17 a fleet deploy on a real mTLS mesh reaches a selection and the evidence comes back from the member, tagged per member — fleet_c6_deploys_to_a_selection_and_evidence_comes_back
 
 ## Proven upstream (middleware)
 
@@ -236,3 +262,55 @@ recorded here because a requirement that appears without a plan should
 say where it came from.
 
 * AL-WEB-14 the evidence record names the endpoint and the OIDC subject as transport-asserted, with the payload signing key as the attributable identity → planned test `web_evidence_names_the_endpoint_as_asserted`
+
+### M10 — the PIL rung, and deployments to a fleet
+
+M10's lines have moved up into `## Requirements`: `AL-PIL-01..12` for
+rung C4 and the physical-model layer, `AL-FLT-12..17` for fleet
+deployments, and `AL-SIL-07` for rung C3's mirror-image backend
+assertion. A new area, **PIL**, joins SIL and HIL in the acceptance
+spine.
+
+None of these were planned here before the work, because M10 was a
+*decision* rather than a specification: `TODO.md` offered a fleet view or
+a PIL rung and asked for the choice to be made on evidence. The decision
+and that evidence are `docs/fleet-rung.md` §12. What is recorded here is
+what the shape of the requirements turned out to be, and the two places
+it is narrower than the milestone's wording.
+
+**`AL-PIL-06` exists because one characteristic could not be measured.**
+The milestone's PIL direction asks for per-target *processor*
+characteristics, and a physical model carries them: interpreter, heap
+arena, linear-memory cap, image cap. The one that matters for a timing
+verdict — nanoseconds per fuel unit — cannot come from a profile or a
+datasheet, because a fuel unit is an interpreted instruction whose cost
+depends on the chip, its flash wait states and the interpreter build. No
+run of this payload on an RP2040 or an ESP32-C3 exists, so no shipped
+model declares one, and `AL-PIL-06` is the requirement that this absence
+is *reported as an unknown naming what would resolve it* rather than
+filled with a number derived from a clock rate. An unknown row fails no
+verdict and passes none.
+`a_measured_characterisation_predicts_the_worst_call` tests the
+arithmetic that will use the field once a board measurement exists, so
+the increment that takes it does not have to invent the rule too.
+
+**`AL-FLT-17` is one member, not a fleet, and says so.** The milestone's
+fleet direction is a selection of nodes with evidence back from the
+members, and `AL-FLT-12..16` demonstrate every multi-member behaviour —
+the operator's order, the validated id list, the confirmed member count,
+every member attempted after a failure, the conjunction verdict, the
+per-member record — offline against the `FleetMember` seam. `AL-FLT-17`
+is the docker-gated run that puts the *production* path through a real
+`zenohd` and a real `mw-posix-node`, and the rig has one node:
+`MeshRig` mints one node certificate and one ACL subject. So the line
+claims what that rig can show (the path, the per-member evidence tag, the
+roll-up, the node-confirmed digest) and no more. A second enrolled node
+is the thing nobody can fake, and a two-node rig is recorded as the
+residue in `TODO.md` rather than as a line ticked here.
+
+**The fleet *listing* has no requirement line at all**, planned or
+otherwise. Listing the enrolled nodes and the digest each runs needs a
+middleware or deployment change (`docs/fleet-rung.md` §12.1 names both),
+and a planned line would read as work scheduled here when what exists is
+a dependency on another repository. It is in `TODO.md`'s backlog with its
+unblocking items instead.
