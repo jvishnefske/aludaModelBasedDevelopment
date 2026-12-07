@@ -279,12 +279,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "aluda-sil"
+name = "aluda-rung"
 version = "0.1.0"
 dependencies = [
  "aluda-codegen-wasm",
  "aluda-lower",
+ "aluda-model",
  "aluda-robot-core",
+ "aluda-sim",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "aluda-sil"
+version = "0.1.0"
+dependencies = [
+ "aluda-rung",
  "aluda-sim",
  "middleware",
  "toml 0.8.23",

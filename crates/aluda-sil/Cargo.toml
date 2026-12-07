@@ -6,9 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-aluda-codegen-wasm = { workspace = true }
-aluda-lower = { workspace = true }
-aluda-robot-core = { workspace = true }
+aluda-rung = { workspace = true }
 aluda-sim = { workspace = true }
 middleware = { workspace = true }
 wasm-host = { workspace = true }
