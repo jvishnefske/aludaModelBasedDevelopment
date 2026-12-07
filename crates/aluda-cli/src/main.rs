@@ -11,7 +11,17 @@
 //! `deploy` (send a signed
 //! payload to a *remote* `mw-posix-node` through a mutual-TLS mesh router,
 //! run a reference scenario against it and write a rung-C6 evidence
-//! record — the `deploy` feature, on by default).
+//! record — the `deploy` feature, on by default). `deploy` takes one node
+//! or a **fleet**: repeat `--node`, or pass a comma-separated list, and
+//! confirm the member count with `--confirm-nodes N`; each member gets the
+//! same signed image through the same verb sequence and leaves its own
+//! evidence record, with a roll-up naming every member
+//! (`aluda_hil::fleet`).
+//!
+//! Rung C4 (processor in the loop) is **not** a subcommand here: the
+//! interpreter under `wasm-host` is a property of the build, so it is its
+//! own binary in its own workspace, `crates/aluda-pil` (`aluda-pil
+//! --help`).
 //!
 //! `deploy` is behind a cargo feature because it is the one subcommand
 //! that pulls the Zenoh stack (tokio, rustls, quinn) into this binary
@@ -102,10 +112,23 @@ enum Cmd {
     /// an unclaimed node with the remedy rather than trying.
     #[cfg(feature = "deploy")]
     Deploy {
-        /// The node's id: 16 lowercase hex digits, as `mwctl info`
-        /// reports it and as its certificate CN names it. Never defaulted.
+        /// A node id: 16 lowercase hex digits, as `mwctl info` reports it
+        /// and as its certificate CN names it. Never defaulted.
+        ///
+        /// Repeat it, or pass a comma-separated list, to deploy to a
+        /// fleet; a fleet then needs --confirm-nodes. The selection is an
+        /// explicit list because nothing this tool can call enumerates the
+        /// enrolled nodes (docs/fleet-rung.md §12.1).
+        #[arg(long, required = true)]
+        node: Vec<String>,
+        /// Confirm a fleet deploy by naming how many nodes it has.
+        ///
+        /// Required for more than one node, and the count rather than a
+        /// bare --yes so that editing the node list invalidates a stale
+        /// confirmation. Passing it for a single node also takes the fleet
+        /// path, which writes the per-member roll-up.
         #[arg(long)]
-        node: String,
+        confirm_nodes: Option<usize>,
         /// The mesh router, a `tls/host:port` locator. Defaults to
         /// $MW_ZENOH_ROUTER.
         #[arg(long)]
@@ -144,6 +167,7 @@ fn main() -> ExitCode {
         #[cfg(feature = "deploy")]
         Cmd::Deploy {
             node,
+            confirm_nodes,
             router,
             creds,
             key,
@@ -151,15 +175,22 @@ fn main() -> ExitCode {
             images,
             out,
         } => match router_from(router) {
-            Some(router) => cmd_deploy(&aluda_hil::RemoteDeploy {
-                node_id: node,
-                router,
-                creds,
-                key,
-                scenario,
-                images,
-                evidence_out: out,
-            }),
+            Some(router) => {
+                // One template, whatever the member count: the fleet path
+                // changes the node id and the evidence tag and nothing
+                // else (`aluda_hil::fleet`).
+                let template = aluda_hil::RemoteDeploy {
+                    node_id: String::new(),
+                    router,
+                    creds,
+                    key,
+                    scenario,
+                    images,
+                    evidence_out: out,
+                    evidence_tag: None,
+                };
+                cmd_deploy_selection(&node, confirm_nodes, template)
+            }
             None => {
                 eprintln!(
                     "error: no router: pass --router tls/<host>:<port> or set MW_ZENOH_ROUTER"
@@ -674,6 +705,124 @@ fn router_from(flag: Option<String>) -> Option<String> {
             .ok()
             .filter(|v| !v.is_empty())
     })
+}
+
+/// Routes `aluda deploy` to the single-node or the fleet path.
+///
+/// `--confirm-nodes` is what chooses: present, the fleet path runs (and
+/// writes the per-member roll-up) whatever the count; absent, a single
+/// node takes the published single-node path and more than one is
+/// refused, because a fleet deploy is not something to get by repeating a
+/// flag.
+#[cfg(feature = "deploy")]
+fn cmd_deploy_selection(
+    nodes: &[String],
+    confirm_nodes: Option<usize>,
+    template: aluda_hil::RemoteDeploy,
+) -> ExitCode {
+    let selection = match aluda_hil::Selection::parse(nodes) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match (confirm_nodes, selection.len()) {
+        (None, 1) => cmd_deploy(&aluda_hil::RemoteDeploy {
+            node_id: selection.ids()[0].clone(),
+            ..template
+        }),
+        (None, n) => {
+            eprintln!(
+                "error: {n} nodes selected but no --confirm-nodes {n}: a fleet deploy is \
+                 confirmed by naming its member count, so that editing the node list \
+                 invalidates a stale confirmation"
+            );
+            ExitCode::FAILURE
+        }
+        (Some(confirmed), _) => cmd_deploy_fleet(&selection, confirmed, template),
+    }
+}
+
+/// `aluda deploy --node … --node … --confirm-nodes N`: one deploy of one
+/// image to a selection of nodes, with each member's evidence back.
+#[cfg(feature = "deploy")]
+fn cmd_deploy_fleet(
+    selection: &aluda_hil::Selection,
+    confirmed: usize,
+    template: aluda_hil::RemoteDeploy,
+) -> ExitCode {
+    let router = template.router.clone();
+    let mut fleet = aluda_hil::RemoteFleet { template };
+    let report = match aluda_hil::deploy_fleet(
+        selection,
+        aluda_hil::Confirmation::of(confirmed),
+        &mut fleet,
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!(
+        "rung {} fleet deploy — {} to {} node(s) through {}",
+        report.rung,
+        report.scenario,
+        selection.len(),
+        router
+    );
+    println!(
+        "{:<18} {:<18} {:>4} {:<66} verdict",
+        "node (asked)", "node (reported)", "ABI", "digest confirmed by the node"
+    );
+    for m in &report.members {
+        match &m.result {
+            Ok(e) => println!(
+                "{:<18} {:<18} {:>4} {:<66} {}",
+                m.node_id,
+                e.node_id_reported,
+                e.abi_version,
+                e.payload_sha256_confirmed
+                    .clone()
+                    .unwrap_or_else(|| "not served (MW_GATEWAY_SYS_ALLOW)".into()),
+                if e.verdict_pass { "pass" } else { "FAIL" },
+            ),
+            Err(why) => println!(
+                "{:<18} {:<18} {:>4} {:<66} NOT DEPLOYED",
+                m.node_id,
+                "-",
+                "-",
+                why.lines().next().unwrap_or(why)
+            ),
+        }
+    }
+    for m in report.failures() {
+        if let Err(why) = &m.result {
+            eprintln!("\n--- {} ---\n{why}", m.node_id);
+        }
+    }
+
+    let path = aluda_hil::workspace_root().join("target/aluda-hil").join(
+        aluda_hil::fleet::report_file_name(report.rung, &report.scenario),
+    );
+    match aluda_hil::evidence::write(&path, &report.to_json()) {
+        Ok(()) => println!("\nfleet evidence: {}", path.display()),
+        Err(err) => eprintln!("warning: fleet evidence not written: {err}"),
+    }
+
+    if report.pass() {
+        println!("overall: PASS ({} of {})", selection.len(), selection.len());
+        ExitCode::SUCCESS
+    } else {
+        println!(
+            "overall: FAIL ({} of {} passed)",
+            selection.len() - report.failures().len(),
+            selection.len()
+        );
+        ExitCode::FAILURE
+    }
 }
 
 #[cfg(feature = "deploy")]

@@ -53,6 +53,7 @@ use middleware::serial::frame::FrameError;
 pub mod binding;
 pub mod ctl;
 pub mod evidence;
+pub mod fleet;
 pub mod link;
 pub mod mesh;
 pub mod plant;
@@ -63,6 +64,7 @@ pub mod verdict;
 pub use binding::Binding;
 pub use ctl::{Ctl, DeployPlan, NodeInfo, run_deploy};
 pub use evidence::{ImageFacts, RunFacts};
+pub use fleet::{Confirmation, FleetMember, FleetReport, RemoteFleet, Selection, deploy_fleet};
 pub use link::{CtlLink, PlantTransport, WheelsMsg};
 pub use plant::{HilMetrics, HilStats, PlantRun, run_plant};
 pub use rig::{MiddlewareTools, Rig};
@@ -147,6 +149,18 @@ pub enum HilError {
     /// The node has pinned no payload signing key, so it would refuse the
     /// deploy. Claiming is out of band by design.
     Unclaimed(String),
+    /// A fleet selection resolved to no nodes (AL-FLT-12). There is no
+    /// enumeration to fall back on, so an empty selection is a mistake
+    /// rather than "all of them".
+    EmptySelection,
+    /// A fleet deploy's confirmation did not name the selection's member
+    /// count (AL-FLT-13).
+    Unconfirmed {
+        /// The count the operator confirmed.
+        confirmed: usize,
+        /// The count the selection actually holds.
+        selected: usize,
+    },
 }
 
 impl fmt::Display for HilError {
@@ -223,6 +237,23 @@ impl fmt::Display for HilError {
                  local serial port, or use the two-step path: `mwctl --zenoh … trust propose`, \
                  then `mw-posix-node trust accept <fingerprint>` as root on the node."
             ),
+            HilError::EmptySelection => write!(
+                f,
+                "no nodes selected: a fleet deploy takes an explicit list of node ids \
+                 (--node <id>, repeated, or a comma-separated list). There is no enumeration \
+                 to default to — no endpoint this tool can call lists the enrolled nodes \
+                 (docs/fleet-rung.md §12.1), so an empty selection is never \"all of them\"."
+            ),
+            HilError::Unconfirmed {
+                confirmed,
+                selected,
+            } => write!(
+                f,
+                "refusing to deploy: --confirm-nodes {confirmed} does not match the \
+                 {selected} node(s) selected. The count is confirmed rather than a bare --yes \
+                 so that an edited node list invalidates a stale confirmation instead of \
+                 quietly deploying to a different fleet."
+            ),
         }
     }
 }
@@ -263,6 +294,15 @@ pub struct HilOutcome {
     pub evidence_paths: [PathBuf; 2],
     /// The run directory (kept only when `keep` was set).
     pub run_dir: PathBuf,
+    /// The node id **the node itself reported**, which is not always the
+    /// one that was asked for (`HilError::NodeIdMismatch` is the case
+    /// where it is not). A fleet report keeps both.
+    pub node_reported_id: String,
+    /// The wasm ABI the node reported.
+    pub abi_version: u32,
+    /// The digest the node reported for the image it is bound to, when it
+    /// served the key at all.
+    pub payload_sha256_confirmed: Option<String>,
 }
 
 /// Resolves (building if needed) the image for `scenario` and reads its
@@ -305,6 +345,7 @@ fn finish(
     facts: &RunFacts,
     tolerances: &Tolerances,
     run_dir: &Path,
+    evidence_tag: Option<&str>,
 ) -> Result<HilOutcome, HilError> {
     let root = workspace_root();
     let golden = load_golden(&root.join("golden/robot.toml"), &scenario.name)?;
@@ -318,7 +359,7 @@ fn finish(
         &verdict,
         &run.stats,
     );
-    let name = evidence::file_name(facts.rung, &scenario.name);
+    let name = evidence::tagged_file_name(facts.rung, &scenario.name, evidence_tag);
     let in_run = run_dir.join(&name);
     let in_target = root.join("target/aluda-hil").join(&name);
     evidence::write(&in_run, &record)?;
@@ -333,6 +374,9 @@ fn finish(
         verdict,
         evidence_paths: [in_run, in_target],
         run_dir: run_dir.to_path_buf(),
+        node_reported_id: facts.node_id.clone(),
+        abi_version: facts.abi_version,
+        payload_sha256_confirmed: facts.payload_sha256_confirmed.clone(),
     })
 }
 
@@ -354,7 +398,7 @@ pub fn run_hil(scenario: &str, images: Option<&Path>, keep: bool) -> Result<HilO
     let mut link = serial::PlantLink::open(&rig.host_pty, rig.binding.wheels())?;
     let run = run_plant(&mut link, &rig.binding, &s)?;
     let facts = rig.facts();
-    finish(&s, image, run, &facts, &C5_HIL, &rig.run_dir)
+    finish(&s, image, run, &facts, &C5_HIL, &rig.run_dir, None)
 }
 
 /// What a C6 deploy needs to know.
@@ -376,6 +420,15 @@ pub struct RemoteDeploy {
     /// Where to write a copy of the evidence record, beyond the two
     /// standard places.
     pub evidence_out: Option<PathBuf>,
+    /// A tag appended to the evidence file name, so that several deploys
+    /// of the same scenario at the same rung do not overwrite each
+    /// other's records.
+    ///
+    /// `None` for a single-node deploy, which keeps the published
+    /// `evidence-c6-<tc>.json` path. A fleet deploy sets the node id
+    /// (`crate::fleet::RemoteFleet`), because twelve members must leave
+    /// twelve records.
+    pub evidence_tag: Option<String>,
 }
 
 /// Deploys to a **remote** node through a mutual-TLS mesh router and runs
@@ -462,7 +515,15 @@ pub fn deploy_remote(opts: &RemoteDeploy) -> Result<HilOutcome, HilError> {
     // under `target/aluda-hil` is the one that survives.
     let run_dir = std::env::temp_dir().join(format!("aluda-c6-{}", std::process::id()));
     std::fs::create_dir_all(&run_dir).map_err(|e| HilError::Io(run_dir.clone(), e))?;
-    let outcome = finish(&s, image, run, &facts, &C6_MESH, &run_dir)?;
+    let outcome = finish(
+        &s,
+        image,
+        run,
+        &facts,
+        &C6_MESH,
+        &run_dir,
+        opts.evidence_tag.as_deref(),
+    )?;
     if let Some(extra) = &opts.evidence_out {
         let text = std::fs::read(&outcome.evidence_paths[1])
             .map_err(|e| HilError::Io(outcome.evidence_paths[1].clone(), e))?;
