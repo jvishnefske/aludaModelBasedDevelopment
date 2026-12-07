@@ -41,6 +41,12 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 const ENDPOINT: &str = "https://wsgw.example.com";
 const NODE: &str = "00000000000000a1";
 
+/// What the endpoint says it authenticated the page as: the verified
+/// address its token introspection reported, which is the identifier
+/// `MW_WSGW_ALLOW` is written in (middleware `web/src/mesh/wsgw.ts`
+/// `WsgwReady`). Transport-asserted, and the page says so.
+const OPERATOR: &str = "operator@example.com";
+
 /// The same synthetic template the M8 deploy tests patch: the 56 sentinel
 /// bytes surrounded by filler, which is all `locate` looks for. That a
 /// patched *real* template equals a baked build is proven where the
@@ -150,6 +156,7 @@ fn full_session() -> Session {
     Session {
         node: NODE.to_owned(),
         abi: 10,
+        operator: OPERATOR.to_owned(),
         keys,
         telemetry: vec!["app/robot/".to_owned()],
     }
@@ -752,4 +759,111 @@ fn web_partial_live_trace_is_not_judged() {
     );
     h.get_by_label_contains("of tc1_nominal's 15.00 s");
     h.get_by_label_contains("none is judged");
+}
+
+/// AL-WEB-20. The operator the endpoint says it authenticated the page as
+/// is shown, with **who asserted it** attached, and an endpoint that
+/// disclosed none says so in words.
+///
+/// The qualifier is the requirement, not the name: the endpoint checked
+/// the bearer and the node never learns the result, so an unqualified
+/// address beside the node id — which the node itself answered with —
+/// would read as an authenticated identity this deploy is attributable
+/// to. It is not; that stays the payload signing key the node pinned
+/// (`docs/fleet-rung.md` §3.5). This is also why AL-WEB-14 is still
+/// planned: a record naming this field would have to label it the same
+/// way, and it has no record to be written into yet.
+#[test]
+fn web_endpoint_operator_is_reported_as_asserted() {
+    let live = FakeLive::scripted(vec![
+        LiveEvent::Ready(full_session()),
+        publication("app/robot/pose", pose_bytes(0.0, 0.0, 1.5), 1_000.0),
+    ]);
+    let (mut h, _requests) = remote_harness(FakeBackend::new(Capabilities::ALL), live, true);
+    h.get_by_label("Watch telemetry").click();
+    h.run_ok();
+
+    assert_eq!(
+        h.state()
+            .state
+            .live
+            .session
+            .as_ref()
+            .map(|s| s.operator.clone()),
+        Some(OPERATOR.to_owned()),
+        "the `ready` envelope's operator reaches the state"
+    );
+    h.get_by_label_contains(&format!("operator: {OPERATOR}, asserted by the endpoint"));
+    let labels = all_labels(&h);
+    assert!(
+        labels.contains("not by the node"),
+        "the page must say who did not assert it:\n{labels}"
+    );
+
+    // An endpoint that disclosed none: said in words, because a blank
+    // would read as "nobody is signed in" — the one thing it cannot
+    // mean, since the session is open and a bearer was accepted.
+    let mut session = full_session();
+    session.operator = String::new();
+    let mut app = AludaApp::default();
+    app.state.live = LiveState::with(Box::new(FakeLive::scripted(vec![
+        LiveEvent::Ready(session),
+        publication("app/robot/pose", pose_bytes(0.0, 0.0, 1.5), 1_000.0),
+    ])));
+    app.state.live.start(DeployTarget::remote(ENDPOINT, NODE));
+    let mut h = harness(app);
+    h.run_ok();
+    h.get_by_label_contains("operator: none disclosed by the endpoint");
+    let labels = all_labels(&h);
+    assert!(
+        !labels.contains("operator: ,"),
+        "an absent operator must never be rendered as an empty name:\n{labels}"
+    );
+}
+
+/// AL-WEB-23. While a session is open the Deploy pane offers no second
+/// `Watch telemetry`, and says where the controls for the open one are.
+///
+/// Starting a second watch closes the first (`LiveState::start`), which
+/// discards the trace a verdict was computed over and spends a ticket and
+/// a session to do it. The control that ends a watch therefore lives in
+/// the Scope pane, next to the trace it would throw away.
+#[test]
+fn only_one_watch_is_offered_while_a_session_is_open() {
+    let live = FakeLive::scripted(vec![
+        LiveEvent::Ready(full_session()),
+        publication("app/robot/pose", pose_bytes(0.0, 0.0, 1.5), 1_000.0),
+    ]);
+    let starts = live.starts();
+    let (mut h, _requests) = remote_harness(FakeBackend::new(Capabilities::ALL), live, true);
+
+    h.get_by_label("Watch telemetry").click();
+    h.run_ok();
+    assert_eq!(starts.borrow().len(), 1);
+
+    // The Deploy pane, which is the tab the harness is on.
+    assert!(
+        h.query_by_label("Watch telemetry").is_none(),
+        "a second Watch would close the session the first one opened"
+    );
+    h.get_by_label_contains("already watching: the Scope pane has Probe and Stop watching");
+
+    // And the named controls are really there: stopping ends the session,
+    // after which the Deploy pane offers a watch again.
+    h.get_by_label("Stop watching").click();
+    h.run_ok();
+    assert_eq!(
+        h.state().state.live.status,
+        LiveStatus::Closed(None),
+        "the operator's own close"
+    );
+    h.get_by_label("Deploy").click();
+    h.run_ok();
+    h.get_by_label("Watch telemetry").click();
+    h.run_ok();
+    assert_eq!(
+        starts.borrow().len(),
+        2,
+        "a closed session may be replaced by a fresh one"
+    );
 }

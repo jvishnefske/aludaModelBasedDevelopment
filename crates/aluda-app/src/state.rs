@@ -368,6 +368,53 @@ mod tests {
         );
     }
 
+    /// AL-WEB-19. A run that spans no time is not a baseline.
+    ///
+    /// `span_s` is the duration a live trace has to cover before
+    /// [`live::compare`] will judge it, so a zero would make the *first*
+    /// live sample a complete trace and produce a pass computed over one
+    /// publication. The honest answer is no baseline, which the pane
+    /// already explains ([`live::Comparison::NoBaseline`]).
+    ///
+    /// Three shapes, because they reach the filter differently: no pose
+    /// trace at all, a trace whose only sample sits at t = 0, and a real
+    /// one — which must still be a baseline, or the guard would have
+    /// turned the feature off.
+    #[test]
+    fn a_run_spanning_no_time_is_not_a_live_baseline() {
+        let mut state = AppState::default();
+        assert!(state.live_baseline().is_none(), "no runs, no baseline");
+
+        state.insert_result(result("tc1_nominal", Some(5.0), 0.001));
+        assert!(
+            state.live_baseline().is_none(),
+            "a run with no pose trace cannot bound a live trace"
+        );
+
+        let mut zero = result("tc1_nominal", Some(5.0), 0.001);
+        zero.recorder.push("x", 0.0, 0.0);
+        state.insert_result(zero);
+        assert!(
+            state.live_baseline().is_none(),
+            "one sample at t = 0 spans nothing"
+        );
+        // With no telemetry yet the pane says *that* first
+        // ([`live::compare`] checks the live metrics before the
+        // baseline), which is the right order: both are "no verdict", and
+        // the one the operator can act on is the missing session.
+        // `web_live_trace_is_verdicted_against_the_simulation` drives the
+        // `NoBaseline` wording with a live trace in hand.
+        assert_eq!(state.live_comparison(), live::Comparison::NoTelemetry);
+
+        let mut real = result("tc1_nominal", Some(5.0), 0.001);
+        real.recorder.push("x", 0.0, 0.0);
+        real.recorder.push("x", 7.5, 1.0);
+        state.insert_result(real);
+        let baseline = state.live_baseline().expect("a run that spans time");
+        assert_eq!(baseline.span_s, 7.5, "t_end as the run recorded it");
+        assert_eq!(baseline.name, "tc1_nominal");
+    }
+
     /// Sweep cells (`"<sweep>#<i>"` names) stay out of the verdict
     /// machinery: the `runs:` summary, its gate and the Scope's
     /// focus-the-first-FAIL rule all ignore them — a non-converging cell

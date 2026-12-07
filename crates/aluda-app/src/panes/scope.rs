@@ -123,6 +123,12 @@ fn live_section(state: &mut AppState, ui: &mut egui::Ui) {
             session.keys.len(),
             session.telemetry.len()
         ));
+        // Who the endpoint says this page is, with who said so attached
+        // (`live::Session::operator_line`) — on its own line because it is
+        // worth something different from the node id above it: the node
+        // answered for that, and nothing but the endpoint answered for
+        // this.
+        ui.monospace(session.operator_line());
         if let Some(text) = remote::deploy_refusal(&session.keys) {
             ui.colored_label(AMBER, text);
         }
