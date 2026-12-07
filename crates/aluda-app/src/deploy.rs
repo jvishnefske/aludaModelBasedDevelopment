@@ -955,8 +955,9 @@ impl Default for DeployState {
 /// flattened parameters (`aluda_ir::Ir::params`, the same dotted paths —
 /// so an edit in the Editor pane moves these numbers), apply the selected
 /// scenario's overrides, then read the seven paths. That is exactly
-/// `aluda-sil`'s `ctrl_params_for` (`crates/aluda-sil/src/lib.rs:469`,
-/// private there) plus the model overlay, with the same fallbacks
+/// the rung crates' `ctrl_params_for`
+/// (`crates/aluda-rung/src/lib.rs`, private there — it moved out of
+/// `aluda-sil` with the M10 rung split) plus the model overlay, with the same fallbacks
 /// `aluda_sim::robot::GoToGoalController::step` uses, so the pane can
 /// never show a parameter set the simulator would not run.
 ///
