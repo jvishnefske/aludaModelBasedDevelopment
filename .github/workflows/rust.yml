@@ -429,11 +429,13 @@ jobs:
       # measurement is code outside the gate. A ratchet, like the other
       # one: raise it as coverage improves, never lower it to get green.
       #
-      # 65 at M10 (measured 67.98%). It is lower than the main
+      # 72 at M10 (measured 74.65%). It is lower than the main
       # workspace's 85 for one reason, and the reason is visible in the
       # per-file table: `main.rs` is the printing, and it is 0%. The
       # decisions it prints are `cli.rs` at 97.67%, which is where they
-      # were moved to so they could be tested at all.
+      # were moved to so they could be tested at all, and the shared
+      # session is 88.50% -- its test module is compiled by both rung
+      # crates, so each of those tests runs on both interpreters.
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-llvm-cov@0.9.3
@@ -451,7 +453,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           cargo llvm-cov report --summary-only \
-            --ignore-filename-regex '/middleware/' --fail-under-lines 65
+            --ignore-filename-regex '/middleware/' --fail-under-lines 72
 
   wasm:
     name: Wasm + app
