@@ -145,6 +145,25 @@ pub fn file_name(rung: &str, test_case: &str) -> String {
     format!("evidence-{}-{test_case}.json", rung.to_ascii_lowercase())
 }
 
+/// [`file_name`] with an optional tag, for runs that would otherwise
+/// share a path.
+///
+/// A fleet deploy tags each member's record with its node id: the file is
+/// process-global, so twelve members of one fleet would otherwise leave
+/// one record — the last one — and a report pointing twelve rows at it.
+/// `None` is exactly [`file_name`], so the single-node C6 path keeps the
+/// published name.
+#[must_use]
+pub fn tagged_file_name(rung: &str, test_case: &str, tag: Option<&str>) -> String {
+    match tag {
+        None => file_name(rung, test_case),
+        Some(tag) => format!(
+            "evidence-{}-{test_case}-{tag}.json",
+            rung.to_ascii_lowercase()
+        ),
+    }
+}
+
 /// Builds the evidence JSON (HIL-12, plus the C6 fields).
 #[must_use]
 pub fn build(

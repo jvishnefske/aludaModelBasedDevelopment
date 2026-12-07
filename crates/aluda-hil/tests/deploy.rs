@@ -458,6 +458,7 @@ fn deploy_remote_refuses_a_malformed_node_id_first() {
         scenario: "tc1_nominal".to_owned(),
         images: Some(PathBuf::from("/nonexistent/images")),
         evidence_out: None,
+        evidence_tag: None,
     };
     let err = aluda_hil::deploy_remote(&opts).expect_err("a 15-digit node id");
     assert!(

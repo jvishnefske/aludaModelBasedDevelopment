@@ -867,6 +867,104 @@ fn fleet_c6_tc1_within_c6_tolerance() {
     assert_eq!(v["binding"]["channels"]["pose"], "app/robot/pose");
 }
 
+/// AL-FLT-17. The fleet path on a real mesh: `deploy_fleet` over the
+/// production [`aluda_hil::RemoteFleet`] deploys the signed image to a
+/// **selection** of nodes and the evidence comes back from the member —
+/// its own reported node id, its ABI, the digest the node itself
+/// confirmed — tagged per member so a fleet leaves one record per node.
+///
+/// The rig has one node, so what this proves is the fleet *path*: the
+/// production `FleetMember`, the per-member evidence tag, the roll-up
+/// record, end to end through a real `zenohd` and a real `mw-posix-node`.
+/// The multi-member behaviours — the operator's order, every member
+/// attempted after a failure, the confirmed member count, the conjunction
+/// verdict — are pinned offline against the `FleetMember` seam
+/// (`aluda_hil::fleet`'s tests, AL-FLT-12..16), because what nobody can
+/// fake here is a second enrolled node: the rig mints one node
+/// certificate and one ACL subject, and a two-node rig is named as the
+/// gap in `docs/fleet-rung.md` §12.7.
+#[test]
+fn fleet_c6_deploys_to_a_selection_and_evidence_comes_back() {
+    let _serial = support::serialise();
+    let Some(docker) = mesh_rig::docker() else {
+        return;
+    };
+    let t = tools();
+    let rig = MeshRig::up(&docker, &t, &RigOptions::default()).expect("the C6 rig");
+
+    let selection = aluda_hil::Selection::parse(&[rig.node_id.clone()]).expect("the rig's node id");
+    let mut fleet = aluda_hil::RemoteFleet {
+        template: rig.remote_deploy("tc1_nominal"),
+    };
+    let report = aluda_hil::deploy_fleet(
+        &selection,
+        aluda_hil::Confirmation::of(selection.len()),
+        &mut fleet,
+    )
+    .unwrap_or_else(|e| {
+        rig.dump();
+        panic!("the fleet deploy: {e}");
+    });
+
+    for m in &report.members {
+        eprintln!("member {}: {:?}", m.node_id, m.result);
+    }
+    if !report.pass() {
+        rig.dump();
+    }
+    assert_eq!(report.rung, "C6");
+    assert!(report.pass(), "the fleet verdict failed");
+    assert_eq!(report.members.len(), 1);
+
+    let member = report.members[0]
+        .result
+        .as_ref()
+        .expect("the member deployed");
+    assert_eq!(member.node_id_reported, rig.node_id);
+    assert_eq!(
+        member.abi_version,
+        u32::from(middleware::wasm_abi::ABI_VERSION)
+    );
+    assert!(member.verdict_pass);
+
+    // Tagged per member: twelve nodes must leave twelve records, not one.
+    let name = member
+        .evidence_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("the member's evidence file name");
+    assert_eq!(
+        name,
+        format!("evidence-c6-tc1_nominal-{}.json", rig.node_id),
+        "a fleet member's record must carry its node id, or members overwrite each other"
+    );
+    let text = std::fs::read_to_string(&member.evidence_path).expect("the member's record");
+    let v: serde_json::Value = text.parse().expect("evidence JSON");
+    assert_eq!(v["node"]["node_id_reported"], rig.node_id.as_str());
+
+    // The digest in the roll-up is the one the NODE confirmed, not the
+    // local file's: the member's own evidence, come back.
+    assert_eq!(
+        member.payload_sha256_confirmed.as_deref(),
+        v["image"]["payload_wasm_sha256"].as_str(),
+        "the node confirmed a different image than the one we signed"
+    );
+
+    let roll_up = report.to_json();
+    assert_eq!(roll_up["overall"], "pass");
+    assert_eq!(roll_up["selection"]["kind"], "explicit node-id list");
+    assert_eq!(roll_up["members"][0]["node_id_asked"], rig.node_id.as_str());
+    assert_eq!(
+        roll_up["members"][0]["node_id_reported"],
+        rig.node_id.as_str()
+    );
+    assert_eq!(
+        roll_up["members"][0]["digest_absent_because"],
+        serde_json::Value::Null,
+        "this node served its binding, so there is nothing to explain"
+    );
+}
+
 /// AL-FLT-06. Credentials from the wrong CA are refused with a diagnosable
 /// error: the session does not open at all.
 #[test]

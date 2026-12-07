@@ -531,6 +531,7 @@ impl MeshRig {
             scenario: scenario.to_owned(),
             images: None,
             evidence_out: None,
+            evidence_tag: None,
         }
     }
 
