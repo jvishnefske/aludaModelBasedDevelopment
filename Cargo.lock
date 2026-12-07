@@ -227,6 +227,7 @@ dependencies = [
  "aluda-lower",
  "aluda-sil",
  "aluda-sim",
+ "libc",
  "libm",
  "middleware",
  "rcgen",
