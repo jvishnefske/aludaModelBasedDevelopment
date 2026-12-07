@@ -98,11 +98,18 @@ impl AppState {
         // `t_end` as the run itself recorded it, not as the scenario
         // declared it: what the live trace is compared against is the
         // trace that exists.
+        //
+        // A run with no pose trace, or one spanning no time, is **not** a
+        // baseline: `live::compare` reads `span_s` as the duration a live
+        // trace has to cover before it may be judged, so a zero would
+        // make a one-sample live trace "complete" and judge a verdict
+        // over nothing. `None` is the honest answer, and the pane already
+        // says what no baseline means (`Comparison::NoBaseline`).
         let span_s = run
             .recorder
             .trace("x")
             .and_then(|t| t.last().map(|&(t, _)| t))
-            .unwrap_or(0.0);
+            .filter(|span| *span > 0.0)?;
         Some(live::Baseline {
             name: &run.name,
             report: &run.report,

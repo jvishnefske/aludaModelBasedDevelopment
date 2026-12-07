@@ -69,6 +69,9 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
         .map(|m| m.scenarios.iter().map(|s| s.name.clone()).collect())
         .unwrap_or_default();
 
+    // Read before the `&mut state.deploy` borrow below.
+    let watching = state.live.is_active();
+
     let mut action: Option<Action> = None;
     egui::ScrollArea::both()
         .id_salt("deploy_scroll")
@@ -77,7 +80,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
             let deploy = &mut state.deploy;
             browser_support(ui, caps, &deploy.target);
             ui.separator();
-            destination(ui, deploy, caps, &mut action);
+            destination(ui, deploy, caps, watching, &mut action);
             ui.separator();
             parameters(
                 ui,
@@ -164,6 +167,7 @@ fn destination(
     ui: &mut egui::Ui,
     deploy: &mut deploy::DeployState,
     caps: Capabilities,
+    watching: bool,
     action: &mut Option<Action>,
 ) {
     ui.strong("Destination");
@@ -282,13 +286,22 @@ fn destination(
     // because a monitor holds the session's streams and a deploy needs
     // them (middleware's `WsgwMonitor` says so: one session, one user).
     if caps.can_deploy_to(&deploy.target) {
-        if ui.button("Watch telemetry").clicked() {
-            *action = Some(Action::Watch);
+        if watching {
+            // No second Watch while one is open. Starting another closes
+            // the first (`LiveState::start`), which discards the trace a
+            // verdict was computed over and costs a ticket and a session
+            // for nothing — so the control that does it lives in the
+            // Scope pane, next to the trace it would throw away.
+            ui.weak("already watching: the Scope pane has Probe and Stop watching");
+        } else {
+            if ui.button("Watch telemetry").clicked() {
+                *action = Some(Action::Watch);
+            }
+            ui.weak(
+                "a monitor owns the session's streams, so close it before deploying over the \
+                 same endpoint (or the deploy opens its own session with its own ticket)",
+            );
         }
-        ui.weak(
-            "a monitor owns the session's streams, so close it before deploying over the \
-             same endpoint (or the deploy opens its own session with its own ticket)",
-        );
     }
 }
 

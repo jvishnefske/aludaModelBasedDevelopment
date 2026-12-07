@@ -137,6 +137,21 @@ pub struct Session {
     pub node: String,
     /// The node's ABI version.
     pub abi: u32,
+    /// The operator the **endpoint** says it authenticated this page as:
+    /// the verified address its token introspection reported and its
+    /// `MW_WSGW_ALLOW` matched (middleware `docs/wsgw.md` §2).
+    ///
+    /// Empty when the endpoint asserted none — either introspection
+    /// reported no address, or the deployment predates the member. Both
+    /// readings are one reading: *this endpoint disclosed no operator*,
+    /// which [`crate::evidence`] writes down as such rather than guessing.
+    ///
+    /// Transport-asserted and nothing more. A compromised endpoint can
+    /// put anything here; the node learns neither it nor the endpoint's
+    /// name, which is why the attributable identity in an evidence record
+    /// is the payload signing key the node pinned
+    /// (`docs/fleet-rung.md` §3.5).
+    pub operator: String,
     /// The request keys this session may ask for (the endpoint's own
     /// allowlist, which can only be narrower than the router's ACL).
     pub keys: Vec<String>,
@@ -197,6 +212,13 @@ pub trait LiveSource {
     fn probe(&mut self);
 
     /// Close the session. Idempotent.
+    ///
+    /// **It must also retire everything the closed session could still
+    /// deliver**, because [`LiveState::start`] closes before it opens and
+    /// a following session must not read the previous one's events: two
+    /// sessions in one queue are two clock origins in one trace. In the
+    /// browser that means a fresh event queue and leaking (not dropping)
+    /// the callbacks JavaScript still holds — see `web::WebMonitor`.
     fn close(&mut self);
 }
 
@@ -231,9 +253,21 @@ pub struct LiveState {
     /// Publications that could not be decoded, counted rather than
     /// guessed at.
     pub malformed: usize,
+    /// Well-formed publications the *page* could not stamp with an
+    /// arrival time, so they could not be placed on the trace's x-axis.
+    ///
+    /// Separate from [`Self::malformed`] because the fault is at the
+    /// opposite end: `atMs` is this page's own `performance.now()`
+    /// reading, taken in `aluda-deploy.js`, and an absent one means a
+    /// drifted JS boundary rather than a node publishing badly. Charging
+    /// it to the node would send an operator to the wrong place.
+    pub unstamped: usize,
     /// Publications on keys this page does not plot.
     pub ignored: usize,
-    /// Publications dropped because the buffer is full.
+    /// Signal samples dropped because the buffer is full.
+    ///
+    /// Samples, not publications: a three-value pose publication that
+    /// arrives with the buffer full is three.
     pub overflowed: usize,
     /// Step notes, in arrival order.
     pub notes: Vec<String>,
@@ -264,6 +298,7 @@ impl LiveState {
             status: LiveStatus::Idle,
             samples: 0,
             malformed: 0,
+            unstamped: 0,
             ignored: 0,
             overflowed: 0,
             notes: Vec::new(),
@@ -278,11 +313,28 @@ impl LiveState {
     /// The previous trace goes because a new session is a new node, a new
     /// clock origin and possibly a new payload; keeping it would splice
     /// two unrelated runs into one line.
+    ///
+    /// # The previous *session* goes first, and that is not housekeeping
+    ///
+    /// A source that is replaced rather than closed is unreachable from
+    /// here and therefore uncloseable: `web::WebMonitor::start` drops
+    /// the JavaScript handle that owns `close()` and reassigns the
+    /// callback closures JavaScript still holds, so the orphaned socket
+    /// stays open for the life of the page and every publication it
+    /// delivers calls into a dropped closure. Worse, it keeps the
+    /// endpoint session — and a monitor owns that session's streams, so
+    /// the next deploy over the same endpoint is the one that pays
+    /// (middleware's `WsgwMonitor`: one session, one user).
+    ///
+    /// `closing_the_previous_session_is_what_start_does_first` asserts the
+    /// close happened, not merely that the trace was discarded.
     pub fn start(&mut self, target: DeployTarget) {
+        self.source.close();
         self.recorder = Recorder::new();
         self.session = None;
         self.samples = 0;
         self.malformed = 0;
+        self.unstamped = 0;
         self.ignored = 0;
         self.overflowed = 0;
         self.notes.clear();
@@ -391,7 +443,10 @@ impl LiveState {
                 self.malformed += 1;
                 // Once, not per publication: a node publishing the wrong
                 // length does it every tick, and a note per tick is a
-                // denial of service on the pane.
+                // denial of service on the pane. Counted on its own
+                // counter, so the first *unstamped* publication cannot
+                // consume this note's one chance to be written (which is
+                // what "counted and reported, never guessed at" means).
                 if self.malformed == 1 {
                     self.notes.push(text);
                 }
@@ -399,7 +454,21 @@ impl LiveState {
             }
         };
         if !at_ms.is_finite() {
-            self.malformed += 1;
+            // A well-formed publication the *page* could not stamp. It is
+            // not malformed and must not be charged to the node's
+            // payload: `performance.now()` is the page's clock, and an
+            // absent `atMs` means a drifted JS boundary. Its own counter,
+            // its own note.
+            self.unstamped += 1;
+            if self.unstamped == 1 {
+                self.notes.push(format!(
+                    "`{key}` arrived without a usable arrival time, so it is not plotted: the \
+                     monitor's `atMs` is this page's own `performance.now()` reading, and a \
+                     missing one means the `mw-deploy.js` boundary is not the one this build \
+                     expects. Rebuild it from the sibling middleware checkout. The node's \
+                     publication itself was well formed."
+                ));
+            }
             return;
         }
         let origin = *self.first_at_ms.get_or_insert(at_ms);
@@ -1056,6 +1125,10 @@ mod web {
                 sink.borrow_mut().push_back(LiveEvent::Ready(Session {
                     node: field(&value, "node").as_string().unwrap_or_default(),
                     abi: field(&value, "abi").as_f64().unwrap_or(0.0) as u32,
+                    // Absent reads as empty, which is "the endpoint
+                    // disclosed no operator" -- never a failure, and
+                    // never a guess (`Session::operator`).
+                    operator: field(&value, "operator").as_string().unwrap_or_default(),
                     keys: strings(&field(&value, "keys")),
                     telemetry: strings(&field(&value, "telemetry")),
                 }));
@@ -1099,11 +1172,33 @@ mod web {
 
         fn close(&mut self) {
             if let Some(handle) = self.handle.take() {
+                // Synchronous on the JS side as far as the queue is
+                // concerned: `aludaMonitorClose` delivers `onClosed`
+                // before it returns, so that event is already in the
+                // queue replaced below.
                 aluda_monitor_close(&handle);
             }
-            // The callbacks outlive the handle deliberately: `close()` is
-            // asynchronous on the JS side and a late `onClosed` must have
-            // a live closure to call.
+            // The callbacks must outlive the handle, because `close()`
+            // is asynchronous on the JS side and a late `onClosed` must
+            // have a live closure to call. There is therefore no moment
+            // at which they can safely be dropped: JavaScript holds
+            // them, and dropping a `Closure` it still holds makes the
+            // next call a call into freed memory (wasm-bindgen's shim
+            // sets the environment pointer to null and the call traps —
+            // inside a `try`/`catch` on the JS side, so it would be
+            // silent). They are leaked instead: four closures per
+            // session for the life of the page, which is what
+            // `Closure::forget` is for.
+            for callback in self.callbacks.drain(..) {
+                callback.forget();
+            }
+            // The queue goes with them. It may now hold this close's own
+            // `Closed`, and a session that followed would read it as its
+            // own; events from two sessions in one queue are two clock
+            // origins in one trace. A fresh queue also orphans whatever
+            // the retired closures still write, which is why they may be
+            // leaked without being heard from again.
+            self.events = Rc::new(RefCell::new(VecDeque::new()));
         }
     }
 }
@@ -1285,7 +1380,11 @@ mod tests {
             "00000000000000a1",
         ));
         live.poll(&ctx);
-        assert_eq!(live.malformed, 3, "two bad lengths and one NaN stamp");
+        assert_eq!(live.malformed, 2, "the two bad lengths, and only those");
+        // The NaN stamp is the *page's* clock, not the node's
+        // publication: it is counted apart so an operator is not sent to
+        // look at a node that published perfectly well.
+        assert_eq!(live.unstamped, 1);
         assert_eq!(live.ignored, 1);
         assert_eq!(live.samples, 3, "only the one good pose was recorded");
         // Reported once, not once per publication.
@@ -1293,7 +1392,62 @@ mod tests {
             live.notes.iter().filter(|n| n.contains("20 bytes")).count(),
             1
         );
+        // And the unstamped publication gets its own note, which the two
+        // malformed ones must not have consumed: one counter each, so
+        // whichever arrives first cannot silence the other's one chance
+        // to be explained.
+        assert_eq!(
+            live.notes
+                .iter()
+                .filter(|n| n.contains("without a usable arrival time"))
+                .count(),
+            1,
+        );
+        let note = live
+            .notes
+            .iter()
+            .find(|n| n.contains("without a usable arrival time"))
+            .expect("the unstamped note");
+        assert!(
+            note.contains("mw-deploy.js"),
+            "it must say what to rebuild: {note}"
+        );
+        assert!(
+            note.contains("well formed"),
+            "and that the node is not the problem: {note}"
+        );
         assert_eq!(live.recorder.trace("x"), Some(&[(0.0, 1.0)][..]));
+    }
+
+    /// A publication the page could not stamp must not be charged to the
+    /// node, and must not consume the malformed note's one chance to be
+    /// written. Ordering matters: before the fix the stamp fault arriving
+    /// *first* made `malformed == 1`, so every later wrong-length
+    /// publication landed on `malformed >= 2` and its explaining note was
+    /// never pushed — the pane then showed a count with no reason.
+    #[test]
+    fn an_unstamped_publication_does_not_silence_a_malformed_one() {
+        let ctx = egui::Context::default();
+        let mut live = LiveState::with(Box::new(FakeLive::scripted(vec![
+            // The stamp fault first, which is the order that used to hide
+            // the one below.
+            publication("app/robot/pose", pose(1.0, 2.0, 3.0), f64::NAN),
+            publication("app/robot/pose", vec![0u8; 20], 10.0),
+        ])));
+        live.start(DeployTarget::remote(
+            "https://e.example.com",
+            "00000000000000a1",
+        ));
+        live.poll(&ctx);
+        assert_eq!(live.unstamped, 1);
+        assert_eq!(live.malformed, 1);
+        assert_eq!(
+            live.notes.iter().filter(|n| n.contains("20 bytes")).count(),
+            1,
+            "the malformed publication still gets its reason: {:?}",
+            live.notes
+        );
+        assert_eq!(live.samples, 0, "neither was plotted");
     }
 
     /// The buffer is bounded, and a full buffer says so rather than
@@ -1372,11 +1526,57 @@ mod tests {
         // And the trace stays on screen after the drop.
         assert_eq!(live.recorder.trace("x").map(<[(f64, f64)]>::len), Some(1));
 
+        // Opening the session closed whatever was open first (see
+        // `closing_the_previous_session_is_what_start_does_first`), so
+        // that is one close before the operator's own.
+        assert_eq!(closes.get(), 1, "`start` closes before it opens");
         // Closing explicitly is the operator's call, and it reaches the
         // source exactly once per call.
         live.close();
-        assert_eq!(closes.get(), 1);
+        assert_eq!(closes.get(), 2);
         assert_eq!(live.status, LiveStatus::Closed(None));
+    }
+
+    /// A session that is replaced rather than closed is a session nothing
+    /// can close: the browser source's JS handle owns `close()`, and
+    /// `start` overwrites it. The orphan then keeps its WebSocket, its
+    /// ticket and — the part that is not merely untidy — the endpoint
+    /// session's streams, which a monitor owns exclusively, so the next
+    /// deploy over that endpoint is what pays for it.
+    ///
+    /// `restarting_discards_the_previous_trace` already covered the
+    /// buffer. This covers the session, which is the expensive half.
+    #[test]
+    fn closing_the_previous_session_is_what_start_does_first() {
+        let ctx = egui::Context::default();
+        let source = FakeLive::scripted(vec![
+            LiveEvent::Ready(Session {
+                node: "00000000000000a1".to_owned(),
+                abi: 10,
+                keys: Vec::new(),
+                telemetry: Vec::new(),
+            }),
+            publication("app/robot/pose", pose(1.0, 1.0, 0.0), 0.0),
+        ]);
+        let closes = source.closes();
+        let starts = source.starts();
+        let mut live = LiveState::with(Box::new(source));
+        let target = DeployTarget::remote("https://e.example.com", "00000000000000a1");
+
+        live.start(target.clone());
+        live.poll(&ctx);
+        assert_eq!(live.status, LiveStatus::Streaming);
+        assert_eq!(closes.get(), 1, "an idle source is closed too, idempotently");
+
+        // The second session: one more close, and the state is `Opening`
+        // rather than the previous session's `Streaming` or a `Closed`
+        // left behind by the close that just happened.
+        live.start(target.clone());
+        assert_eq!(closes.get(), 2, "the previous session was closed");
+        assert_eq!(starts.borrow().len(), 2);
+        assert_eq!(live.status, LiveStatus::Opening);
+        assert!(live.is_active());
+        assert_eq!(live.session, None, "the previous `ready` does not carry over");
     }
 
     /// Restarting is a fresh trace: a second session is a new clock

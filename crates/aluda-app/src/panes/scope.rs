@@ -127,9 +127,13 @@ fn live_section(state: &mut AppState, ui: &mut egui::Ui) {
             ui.colored_label(AMBER, text);
         }
     }
+    // `unstamped` is listed beside `malformed` rather than folded into
+    // it: one is the node's publication being wrong and the other is this
+    // page's own clock reading being absent, and an operator shown a
+    // single number would go and look at the node.
     ui.monospace(format!(
-        "samples: {} · malformed: {} · ignored: {}",
-        state.live.samples, state.live.malformed, state.live.ignored
+        "samples: {} · malformed: {} · unstamped: {} · ignored: {}",
+        state.live.samples, state.live.malformed, state.live.unstamped, state.live.ignored
     ));
     if state.live.full() {
         ui.colored_label(
