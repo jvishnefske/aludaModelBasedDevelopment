@@ -46,7 +46,7 @@
 //! not match the selection. An edited node list therefore invalidates a
 //! stale confirmation instead of silently deploying to a different fleet.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
@@ -352,14 +352,13 @@ impl FleetMember for RemoteFleet {
     }
 
     fn rung(&self) -> &'static str {
-        // The same link the single-node path builds, so the rung name
-        // cannot drift from it.
-        CtlLink::mesh(
-            &self.template.router,
-            Path::new(&self.template.creds),
-            "0000000000000000",
-        )
-        .rung()
+        // Derived from the link rather than written down a second time:
+        // every member's deploy builds exactly this link with its own node
+        // id, and the rung is a property of the transport, not of which
+        // node is on the end of it. `CtlLink::rung` does not read the id,
+        // which is why a placeholder is sound here and named as one.
+        const ANY_NODE: &str = "0000000000000000";
+        CtlLink::mesh(&self.template.router, &self.template.creds, ANY_NODE).rung()
     }
 
     fn scenario(&self) -> &str {
@@ -572,7 +571,7 @@ mod tests {
     /// node would not be the C6 deploy any more.
     #[test]
     fn one_deploy_path_serves_a_fleet_differing_only_in_the_node_token() {
-        let creds = Path::new("/tmp/creds");
+        let creds = std::path::Path::new("/tmp/creds");
         let first = CtlLink::mesh("tls/example.com:7447", creds, A).prefix();
         let second = CtlLink::mesh("tls/example.com:7447", creds, B).prefix();
         assert_eq!(first.len(), second.len());
