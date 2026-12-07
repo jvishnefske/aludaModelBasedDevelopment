@@ -20,14 +20,18 @@ file. No repository names a site; examples use `example.com` and
 | Rung | What closes the loop | Equality | Landed |
 | --- | --- | --- | --- |
 | C1 | `aluda-sim` reference kernel, in process | bit patterns | M1 |
-| C3 | `aluda-sil`: the real wasm image lock-step against the plant under `wasm-host` | bit patterns, per tick | M3 |
+| C3 | `aluda-sil`: the real wasm image lock-step against the plant under `wasm-host`/wasmi | bit patterns, per tick | M3 |
+| C4 | `aluda-pil`: the same image under `wasm-host`/`wasm-micro`, at a target's own limits | bit patterns per tick, plus the target's memory rows (§12) | M10 |
 | C5 | `aluda-hil`: a signed payload on a local `mw-posix-node` over a `socat` PTY | §7.5 wall-clock tolerances | M5 |
 | C6 | `aluda deploy`: a signed payload on a *remote* `mw-posix-node` through an mTLS mesh router | C6 tolerances (§4) | M7 |
 
-C1/C3/C5/C6 share one scenario source (`aluda_sim::robot::reference_scenarios`)
-and one golden file (`golden/robot.toml`). That is the point of the ladder:
-the same TC-1 is asked the same question at four levels of realism, and
-only the tolerance changes.
+C1/C3/C4/C5/C6 share one scenario source
+(`aluda_sim::robot::reference_scenarios`) and one golden file
+(`golden/robot.toml`). That is the point of the ladder: the same TC-1 is
+asked the same question at five levels of realism, and only the tolerance
+changes. C4 is the processor-in-the-loop rung: the plant stays simulated
+and the generic model stays the contract, while the interpreter and the
+memory budgets become a real target's (§12.2).
 
 C6 landed with the C5 machinery reused rather than forked: one deploy verb
 sequence (`aluda_hil::ctl::run_deploy`), one wall-clock plant loop
@@ -1006,21 +1010,27 @@ which is a better answer than a token-held one.
 
 ---
 
-## 12. M10: a fleet view, or a PIL rung — decided
+## 12. M10: a fleet view, or a PIL rung — decided, and built
 
 M10 offered two shapes and asked for the decision to be made on evidence
-from M7–M9 rather than on preference. **The decision is the PIL rung.**
-Not because a fleet view is unwanted — it is the obvious next thing the
-app wants — but because *every* way of listing enrolled nodes and the
-digest each runs needs a middleware or deployment change that is not this
+from M7–M9 rather than on preference. **The decision is the PIL rung**,
+and the fleet half that *is* buildable without blocked external work —
+deploying to a selection of nodes, with the evidence coming back from
+each member — was built beside it.
+
+Not because a fleet *view* is unwanted: it is the obvious next thing the
+app wants. But every way of **listing** the enrolled nodes and the digest
+each runs needs a middleware or deployment change that is not this
 repository's to make, and a read-only pane over data nobody can produce
-is a mock with a progress bar. The PIL rung needs nothing outside this
-checkout and answers a question the ladder has never asked.
+is a mock with a progress bar. So the listing is recorded as blocked,
+precisely (§12.1); the deploy path learned to target a fleet anyway, with
+the selection as an explicit node-id list (§12.6); and the rung the
+ladder has never had was built (§12.2–§12.5).
 
 Evidence read against middleware at `8876a14`
-(`v0.3.0-203-g8876a14`) and against the three M7–M9 rigs.
+(`main-latest-93-g8876a14`) and against the three M7–M9 rigs.
 
-### 12.1 Why the fleet view is blocked, named precisely
+### 12.1 Why the fleet *listing* is blocked, named precisely
 
 **There is no enumeration anywhere a browser or `aluda deploy` can
 reach.** Four candidates, each ruled out by reading the code rather than
@@ -1028,15 +1038,15 @@ the intent:
 
 | Candidate | What it actually is | Why it cannot list a fleet |
 | --- | --- | --- |
-| `mw-wsgw` (M9's transport) | `MW_WSGW_NODE` — **one** node id, `wsgw/src/server.rs:125` | Its whole route table is `/api/session`, `/ws`, `/healthz`, `/metrics` (`server.rs:95`–`101`). A `POST /api/session` names the node it wants and a `hello` naming any other node is refused (`docs/wsgw.md` §10, asserted in `wsgw/tests/rig.rs`). Every forwarded request is `Target::Node(node)`. There is no list frame and no wildcard. |
-| the admin server | `/api/enroll`, and nothing else (`scripts/demo/admin.py:135`, `tools/mwctl/src/enroll.rs:42`, `web/src/trust/enroll.ts:32`) | Enrolment issues a certificate. It keeps no queryable registry of what it issued, so "enrolled nodes" has no endpoint to come from. |
-| `mwctl scout` | the one real enumeration: a single wildcard query on `@mw/node/*/sys/info`, merged with multicast `Hello`s and the routers' admin spaces (`tools/mwctl/src/scout.rs`) | **It cannot run on aluda's mesh.** `scout::shell::run` takes only a duration, scouts with `zenoh::Config::default()`, and `endpoints()` keeps only locators that `starts_with("tcp/")` — so it discards the `tls/` locator and passes no client credentials. There is no `--zenoh-tls-dir` on `scout`, and C6/M9's router is mutual-TLS, default-deny, subjects by certificate CN (§2). |
-| `equus-express` | a separate repository (`github.com/jvishnefske/equusferusExpress`), deployed from `homelab-flux` | Its registry holds `device:<id>` identities minted by the *edge* CA — a different PKI and a different identity shape from a `mw-posix-node` id — and it knows nothing about what payload a node runs. It is also not checked out beside this repository, so writing a client for its API would be writing against a guess. |
+| `mw-wsgw` (M9's transport) | `MW_WSGW_NODE` — **one** node id | Its whole route table is `/api/session`, `/ws`, `/healthz`, `/metrics`. A `POST /api/session` names the node it wants and a `hello` naming any other node is refused (`middleware/docs/wsgw.md` §10). Every forwarded request is `Target::Node(node)`. There is no list frame and no wildcard. |
+| the admin server | `/api/enroll`, and nothing else (`middleware/scripts/demo/admin.py`, `tools/mwctl/src/enroll.rs`, `web/src/trust/enroll.ts`) | Enrolment issues a certificate. It keeps no queryable registry of what it issued, so "enrolled nodes" has no endpoint to come from. |
+| `mwctl scout` | the one real enumeration: a single wildcard query on `@mw/node/*/sys/info`, merged with multicast `Hello`s and the routers' admin spaces (`middleware/tools/mwctl/src/scout.rs`) | **It cannot run on aluda's mesh.** `scout::shell::run` takes only a duration, scouts with `zenoh::Config::default()`, and keeps only locators starting `tcp/` — so it discards the `tls/` locator and passes no client credentials. There is no `--zenoh-tls-dir` on `scout`, and C6/M9's router is mutual-TLS, default-deny, subjects by certificate CN (§2). |
+| `equus-express` | a separate repository (`github.com/jvishnefske/equusferusExpress`), deployed from `homelab-flux` | Its registry holds `device:<id>` identities minted by the *edge* CA — a different PKI and a different identity shape from a `mw-posix-node` id — and it knows nothing about what payload a node runs. It is also not checked out beside this repository, so a client for its API would be written against a guess. |
 
 **And the digest half is blocked separately.** "The digest each node
 runs" is `Binding.image_sha256`, read back over `sys/payload/binding`
-(`middleware/src/loader.rs:94`, rendered by `tools/mwctl/src/report.rs:207`).
-A `mw-posix-node` with the default allowlist **does not serve that key**:
+(`middleware/src/loader.rs`, rendered by `tools/mwctl/src/report.rs`). A
+`mw-posix-node` with the default allowlist **does not serve that key**:
 the router's ACL permits it, the node declares no responder, and it has
 to be added to that node's `MW_GATEWAY_SYS_ALLOW` — at most eight keys —
 per node (`middleware/docs/wsgw.md` §8; §7 above already records this as
@@ -1044,16 +1054,15 @@ why a C6 record's `node.payload_sha256_confirmed` can be `null`). So even
 with a node list in hand, the digest column would be empty on every node
 nobody had reconfigured.
 
-What that leaves of option A is a table of the node ids an operator typed
-in, with a digest column that mostly says *not served*, demonstrable only
-against an mTLS mesh that does not exist yet — the production PKI ceremony
-has not been run and nothing is enrolled (§8, §9). Its tests would be
-docker-gated at best. The honest slice of A is small, and it is **not**
-the read-only fleet view the milestone describes; shipping it under that
-name would be the kind of claim §10.4's property 5 exists to prevent.
+What that leaves of a *read-only fleet view* is a table of the node ids
+an operator typed in, with a digest column that mostly says *not served*,
+demonstrable only against an mTLS mesh that does not exist yet — the
+production PKI ceremony has not been run and nothing is enrolled (§8,
+§9). Shipping that under the name "fleet view" would be the kind of claim
+§10.4's property 5 exists to prevent.
 
-So A is recorded here as blocked, with the two things that would unblock
-it, in order of weight:
+So the listing is recorded here as blocked, with the two things that
+would unblock it, in order of weight:
 
 1. **An enumeration a page can call.** Either `mw-wsgw` grows a
    `GET /api/nodes` answering from one wildcard `@mw/node/*/sys/info`
@@ -1066,80 +1075,157 @@ it, in order of weight:
    deployment's change, per node, and the only way a digest column is
    ever anything but `null`.
 
-Neither is faked here, and neither is waited for: when the first lands,
-the pane is a small increment on M9's existing `DeployTarget`/wsgw path.
+Neither is faked here, and neither is waited for: §12.6 is the half that
+does not need them, and when the first lands the pane is a small
+increment on M9's existing `DeployTarget`/wsgw path.
 
-### 12.2 Why the PIL rung is the right increment, and what it is
+### 12.2 What a PIL rung is, and what makes it one
 
 The ladder's rungs differ in realism (§1). C1 is the reference kernel in
 process; C3 runs the real image under `wasm-host`; C5 and C6 put it on a
-real node on a wall clock. What C3 has never varied is **the
-interpreter**, and `wasm-host` has two:
+real node on a wall clock. A **processor**-in-the-loop rung sits between
+SIL and HIL: the code runs on the real target processor's own code path
+while the plant stays simulated.
+
+| rung | what closes the loop | what is real | equality |
+| --- | --- | --- | --- |
+| C1 | `aluda-sim` reference kernel | nothing but the arithmetic | bit patterns |
+| C3 | the real image under `wasm-host`/wasmi | the image | bit patterns, per tick |
+| **C4** | the real image under `wasm-host`/`wasm-micro`, **at a target's limits** | the image, **the target's runtime and budgets** | bit patterns, per tick, **plus the target's memory rows** |
+| C5 | a signed payload on a local `mw-posix-node` | the node, the link, the clock | §7.5 wall-clock |
+| C6 | the same, remote through an mTLS mesh | and the mesh | C6 tolerances (§4) |
+
+Two halves make C4 a rung rather than a second run of C3.
+
+**The generic model stays the contract.** The plant, the controller,
+their connection and the scenarios are the model/IR/sim spine, unchanged
+from C1: one scenario source
+(`aluda_sim::robot::reference_scenarios`), one golden file
+(`golden/robot.toml`), the same lock-step loop, the same per-tick
+`to_bits` equality against `aluda_robot_core::controller_step` from
+k = 0. That is the "in-the-loop" half — the plant is simulated, and the
+question asked of the controller is the same question C1 asked.
+
+**A physical model parameterises the target.** `models/targets/*.toml`
+(`aluda_rung::physical`) is the other half: which interpreter that
+target's firmware links, the heap arena it gives a payload, the
+linear-memory cap it enforces, the largest image its store accepts. Each
+number is a fact of middleware's own firmware profiles and each file
+cites the file it was read from. A physical model may also overlay the
+plant — a real rig's wheel radius is not the model's — and when it does,
+`PhysicalModel::golden_applies` is `false` and the golden file is
+withdrawn as that run's baseline, because the golden is the generic
+model's answer and a re-parameterised plant is a different question.
+
+**Why the interpreter is the thing that moves.** What C3 has never
+varied is the interpreter, and `wasm-host` has two:
 
 * **`wasmi`** (its default) — validates and translates each module. This
-  is what `mw-posix-node` links (`posix-node/Cargo.toml`), so it is the
-  interpreter C3, C5 and C6 have all been measuring.
+  is what `mw-posix-node` links, so it is the interpreter C3, C5 and C6
+  have all been measuring.
 * **`micro`** → the `wasm-micro` crate: `no_std`, no allocator required,
   no validator, interprets the image **in place**, fuel at one unit per
   instruction. It exists because wasmi needs CAS atomics and therefore
   does not build for `thumbv6m-none-eabi` (RP2040) or
   `riscv32imc-unknown-none-elf` (ESP32-C3) — `firmware/Cargo.toml`'s
   `wasm-micro` feature is how those chips get a payload runtime at all,
-  and a base firmware comes out 450–800 KB smaller for it
-  (`wasm-host/src/lib.rs`, "Interpreter backends").
+  and a base firmware comes out 450–800 KB smaller for it.
 
 So the backlog item "additional middleware node targets beyond
 `mw-posix-node` (e.g. ARM Cortex-M nodes) up the same determinism ladder"
-rests on a premise nobody had run: **that the payload computes the same
-bits under the interpreter a small target would run it on.** Rung
-**C4** is that measurement, and `docs/middleware-pin.md` already reserved
-the letter for an in-process rung ("Rungs C3/C4 stay in-process").
-
-C4 is C3 with one thing changed and everything else held: the same
-`payload.wasm` bytes, the same `binding.bin`, the same scenario source
-(`aluda_sim::robot::reference_scenarios`), the same golden file
-(`golden/robot.toml`), the same lock-step loop, the same per-tick
-`to_bits` equality against `aluda_robot_core::controller_step` from k = 0
-— under `wasm-micro` instead of wasmi. That is what makes it a rung
-rather than a second test suite: if it passes, the difference between a
-posix node and a Cortex-M node is no longer the arithmetic.
+rested on a premise nobody had run: **that the payload computes the same
+bits under the interpreter a small target would run it on**, inside the
+budgets that target gives it. Rung C4 is that measurement, and
+`docs/middleware-pin.md` already reserved the letter for an in-process
+rung ("Rungs C3/C4 stay in-process").
 
 ### 12.3 What C4 found
 
-Both answers were worth having, and only one of them was expected.
+Three answers. The first was hoped for, the second is a number nobody had,
+and the third is a margin worth knowing about.
 
 **The bits are identical.** All four reference scenarios pass the same
 gate C3 passes — per-tick `w_r`/`w_l` bit-identity against the host
 reference from tick 0, TC-1/2/4 equal to `golden/robot.toml` on every
 metric and on the FNV-1a trace digest, and TC-3's §4.3 failure signature
-reproduced exactly (never converges, clamped at all 1500 samples). The
-image is byte-for-byte the one C3, C5 and C6 run: `aluda-pil` resolves
-images through the same `ensure_images`/`image_dir_for` that `aluda-sil`
-and `aluda-hil` use, so there is no second build and nothing to drift.
+reproduced exactly (never converges, clamped at all 1500 samples,
+`min_distance` ≥ 2 cm). The image is byte-for-byte the one C3, C5 and C6
+run: `aluda-pil` resolves images through the same
+`aluda_rung::image_dir_for` the other rungs use, so there is no second
+build and nothing to drift.
 
-**The fuel is not.** Fuel is a per-interpreter count, and RL-019's budget
-is per call, so this matters:
+**The fuel is not, and that matters because RL-019's budget is per
+call.** Measured on TC-1, `default` image, 3,003 calls either way
+(1 goal + 1500 poses + the `mw_alloc` each delivery needs):
 
 | | wasmi (C3) | `wasm-micro` (C4) | ratio |
 | --- | --- | --- | --- |
-| TC-1 `max_call` | 4,274 | 2,372 | 0.56 |
-| TC-1 `total`, first 13 calls | 18,656 | 10,757 | 0.58 |
+| `max_call` | 4,004 | 2,316 | 0.58 |
+| `total` | 5,350,563 | 3,368,051 | 0.63 |
 
-(The 13-call figure is from the spike that decided this milestone — one
-goal and five poses on the `default` image — and is quoted because it is
-the measurement where both interpreters ran the same calls. The
-per-scenario numbers the rung reports are in `aluda-pil`'s test output.)
-
-`wasm-micro` charges about 0.56 of wasmi's fuel for the same work,
+`wasm-micro` charges about 0.58 of wasmi's fuel for the same work,
 because the two count different things: wasmi meters its own translated
 bytecode, `wasm-micro` meters the module's instructions as written. So
 **a fuel figure is only meaningful beside the name of the interpreter
 that produced it**, and C4 reports its own rather than reusing C3's. Both
 are two orders of magnitude inside the 1,000,000 per-call budget, so
-RL-019 is not at risk on either — which is the useful form of that
-answer: the budget is not what will stop a Cortex-M node.
+RL-019 is not what will stop a Cortex-M node — which is the useful form
+of that answer.
 
-### 12.4 How C4 avoids testing wasmi by accident
+**The payload fits an RP2040, and one row has no margin at all.** Judged
+against `models/targets/rp2040.toml`, which is
+`firmware-rp/src/chip.rs`'s `RP2040_RUNTIME` profile as data:
+
+| row | measured | the chip's limit | |
+| --- | --- | --- | --- |
+| `interpreter` | `micro` | `micro` | pass |
+| `image_bytes` | 10,667 | 32,768 | pass |
+| `payload_heap_bytes` | 103,403 | 163,840 | pass |
+| `linear_memory_bytes` | 65,536 | 65,536 | pass, **exactly** |
+| `fuel_per_call` | 2,316 | 1,000,000 | pass |
+| `worst_call_us` | unknown | 10,000 | **unknown** |
+
+The heap figure is `wasm_host::Limits::heap_needed` for this image under
+that cap — the runtime's own bound, not arithmetic this repository
+invented — and it is the measurement only a `micro` build can take for a
+`micro` target. The linear-memory row is the one to watch: the payload's
+declared memory is one 64 KiB page and `RP2040_RUNTIME` allows exactly
+one, so there is no slack. A payload that grew a second page would not
+load on that chip, and C4 is where that would now be found. The ESP32-C3
+has room (two pages, a 64 KiB image cap, a 246,544-byte heap).
+
+**And the row C4 cannot answer.** `worst_call_us` needs
+`ns_per_fuel_unit` — how long one interpreted instruction takes on that
+processor — and **no physical model declares one**, because nobody has
+run this payload on those boards. A fuel unit's cost depends on the chip,
+its flash wait states and the interpreter build, so a clock rate is not a
+substitute and deriving one would be inventing the answer. The row comes
+back as `RowStatus::Unknown` carrying what would resolve it: *one run of
+this payload on the board, timing the calls the interpreter has already
+counted*. An unknown row does not fail a verdict and does not make it a
+pass either; `TargetVerdict::unknowns` counts them so that "nothing
+contradicted this" can never be read as "this was checked".
+
+### 12.4 The interpreter row, and why it is judged
+
+A physical model's `interpreter` is not a label. It is the field that
+stops a rung claiming more than it measured, and the RP2350 is the case
+that shows why: same vendor, same pin map as the RP2040, but it *has* CAS
+atomics, so its firmware links wasmi (`firmware-rp/src/chip.rs`
+`RP2350`). A C4 measurement is therefore not about it — and
+`a_c4_run_is_not_a_verdict_on_a_wasmi_target` asserts that the
+`interpreter` row **fails** rather than the memory rows quietly passing.
+The reverse holds too: C3 cannot speak for an RP2040, which is why
+`aluda-sil` now carries `sil_runs_on_the_wasmi_interpreter`.
+
+That is also why `models/targets` ships four files and not two: both
+interpreter families have to be modelled or the row has nothing to
+discriminate, and `every_shipped_physical_model_parses_and_cites_its_source`
+asserts that both are present, that every file cites a middleware source,
+and that none of them has quietly acquired an invented
+`ns_per_fuel_unit`.
+
+### 12.5 How C4 avoids testing wasmi by accident
 
 This is the one piece of real engineering in M10, and it is worth
 recording because the failure mode is silent.
@@ -1174,31 +1260,123 @@ Three ways out were considered:
    cfg — so a configuration that lost the property fails instead of
    passing quietly.
 
-The cost is one extra cargo invocation in `make test`, `make lint`,
-`make fmt-check` and CI, which is cheap and visible. What is *not* paid
-is a forked harness: the lock-step engine, the C3/C4 bit comparison, the
-fuel rule and the image resolution live once in `aluda-rung`, which
+Two consequences follow, and both are deliberate:
+
+* **`aluda-rung` must never acquire a `wasm-host` dependency**, directly
+  or transitively, or the separate workspace buys nothing. The one crate
+  in its graph that touches `wasm-host` (`aluda-codegen-wasm`) does so
+  only in its *dev*-dependencies, which a dependency's build does not
+  resolve. That is a property of a sibling's manifest, so the assertion
+  above is what keeps it true rather than a comment.
+* **Rung C4 is a separate binary, `aluda-pil`, not an `aluda`
+  subcommand.** A binary that could run both rungs would run C3 twice.
+  The rung is a property of the binary, so the binary is the rung.
+  `aluda-pil` cannot build images for the same reason — building one
+  means driving `cargo` through `aluda-codegen-wasm` — so it reads the
+  images `aluda build` produced, which is also what keeps every rung on
+  one set of bytes.
+
+What is *not* paid for the separate workspace is a forked harness. The
+lock-step engine, the per-tick bit comparison, the fuel rule, the image
+resolution and the physical-model layer live once in `aluda-rung`, which
 depends on no interpreter at all, and the `wasm-host` session —
 `PlantDevice` and the load/deliver sequence — is **one source file**
 (`crates/aluda-sil/src/session.rs`) compiled by both rung crates, exactly
 as `aluda-robot-core` is one controller compiled by both the simulator
-and the payload. `aluda-sil` keeps its public API; `aluda-hil` and
-`aluda-cli` were not touched.
+and the payload. `aluda-sil` keeps its whole public API; `aluda-hil` and
+`aluda-cli` were not touched by the split. The cost is one extra cargo
+invocation in `make test`, `make lint`, `make fmt-check` and CI, which is
+cheap and visible.
 
-### 12.5 What C4 is not
+### 12.6 Deployments to a fleet, and evidence back from it
 
-* **Not a replacement for an MCU.** C4 runs the interpreter a Cortex-M
-  node would run, on a host, in process. It says the arithmetic travels.
-  It says nothing about flash, RAM, interrupt latency or a real plant —
-  `Limits::default()` here is a host's, and a 64 KiB fixed memory is the
-  payload's own recipe, not a chip's budget. Carrying C5's wall-clock
-  verdict onto such a target is still the backlog item it was.
-* **Not a claim about `wasm-micro`'s correctness in general.** The rung
-  exercises the instructions this payload emits. `wasm-micro` has no
+A PIL rung does not need a mesh, but M10's other half does, and the owner's
+direction is explicit: the same deploy path must be able to target a
+**fleet** — a selection of enrolled nodes — and results and evidence must
+come back **from** the members. That is buildable today; only the
+*listing* is blocked (§12.1).
+
+`aluda deploy --node <a> --node <b> --confirm-nodes 2` (or
+`--node a,b,c`) is one deploy of one signed image to a selection.
+`aluda_hil::fleet` is the whole of it, and four properties define it:
+
+**One deploy path, many nodes.** Nothing is forked per member.
+`RemoteFleet` calls the existing `deploy_remote` once per node with only
+`node_id` and the evidence tag changed, so the `mwctl` argv a member runs
+differs from its neighbour's in **exactly one token** — the value after
+`--node`. `one_deploy_path_serves_a_fleet_differing_only_in_the_node_token`
+pins that, in the same spirit as `c5_argv_is_unchanged`: a fleet deploy
+that drifted into a different verb sequence per node would not be the C6
+deploy any more.
+
+**The selection is an explicit, validated, ordered node-id list.** Each
+id must be 16 lowercase hex digits — the same check the single-node
+preflight runs, and for the same reason: on a shared mesh the id is a
+routing key, so it is never defaulted. The operator's order is kept, a
+repeat is dropped (a second signed commit of the same image is a replay
+the node refuses, §6.1), and an empty selection is an error rather than
+"all of them" — there is no enumeration to mean "all" with.
+
+**Confirmation names the member count, not a bare `--yes`.**
+`--confirm-nodes N` must equal the selection's size or nothing is
+touched, so editing the node list invalidates a stale confirmation
+instead of quietly deploying to a different fleet.
+`a_fleet_deploy_requires_a_confirmation_naming_the_member_count` asserts
+that no node is reached before the count matches.
+
+**A failure is a member's, not the fleet's.** Every member is attempted,
+including the ones after a failure: an operator needs to know which nodes
+took the image, not which node failed first. Each member's own diagnosis
+is kept, and the fleet verdict is the conjunction — eleven of twelve is
+not a pass, and the per-member rows are what make the one nameable.
+
+**The evidence comes back per member.** Each member's record is tagged
+with its node id (`evidence-c6-<tc>-<node>.json`), because the path is
+process-global and twelve members would otherwise leave one record and a
+report pointing twelve rows at it. Beside them is a roll-up,
+`fleet-c6-<tc>.json`, carrying for each member the node id **asked for**
+and the node id **the node reported** (both, so a mismatch is visible
+rather than collapsed), the ABI it reported, the digest *it* confirmed,
+and its verdict. An absent digest stays `null` with the reason beside it
+— a node serves `sys/payload/binding` only when its
+`MW_GATEWAY_SYS_ALLOW` lists the key — and is never filled in from the
+local file.
+
+### 12.7 What M10 is not, and what is honestly missing
+
+* **C4 is not an MCU.** It runs the interpreter a Cortex-M node would
+  run, on a host, in process, under that chip's memory budgets. It says
+  the arithmetic travels and the image fits. It says nothing about
+  interrupt latency, flash wait states, a real plant or a wall clock.
+  Carrying C5's wall-clock verdict onto such a target is still the
+  backlog item it was.
+* **C4 is not a claim about `wasm-micro`'s correctness in general.** The
+  rung exercises the instructions this payload emits. `wasm-micro` has no
   validator by design, and a module wasmi would refuse at load traps or
   computes garbage inside its own sandbox when the bad code runs — so
   "C4 passes" is a statement about this image, which is the only
   statement a rung ever makes.
-* **Not a new transport or a new trust claim.** Nothing in M10 touches
-  the mesh, a key, a signature or a node. The fleet view that would is
-  §12.1's, and it is waiting on the two items listed there.
+* **No timing verdict at C4, on any target.** §12.3's `worst_call_us`
+  row. What would resolve it is one run of this payload on each board,
+  timing the calls; the physical model has the field waiting
+  (`ns_per_fuel_unit`, with `provenance = "measured"` and `measured_on`),
+  and `a_measured_characterisation_predicts_the_worst_call` already
+  tests the arithmetic that would use it.
+* **The fleet rig has one node.** `MeshRig` mints one node certificate
+  and one ACL subject, so the docker-gated
+  `fleet_c6_deploys_to_a_selection_and_evidence_comes_back` proves the
+  fleet *path* end to end through a real `zenohd` and a real
+  `mw-posix-node` — the production `FleetMember`, the per-member evidence
+  tag, the roll-up, the node-confirmed digest — with one member. The
+  multi-member behaviours (order, every member attempted after a failure,
+  the confirmed count, the conjunction verdict) are pinned offline
+  against the `FleetMember` seam. **A second enrolled node is the thing
+  nobody can fake**, and a two-node rig — a second certificate, a second
+  ACL subject, a second PTY and claim — is the next increment's work.
+* **No fleet listing, and no fleet view in the app.** §12.1, with the
+  two unblocking items. The app's Deploy pane still names one node; it is
+  not pretending to know of others.
+* **Nothing in M10 touches the mesh's trust model.** No new key, no new
+  signature, no new principal. A fleet deploy is N single-node deploys of
+  one image, each verified by the node against the key it pinned, and the
+  attributable identity stays what §7 and §11 say it is.

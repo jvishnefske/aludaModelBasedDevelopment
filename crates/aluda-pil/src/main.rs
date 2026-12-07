@@ -12,7 +12,7 @@
 //! # Usage
 //!
 //! ```text
-//! aluda-pil                      # every scenario, every micro target
+//! aluda-pil                       # every scenario, every target this build speaks for
 //! aluda-pil --target rp2040       # one target
 //! aluda-pil --scenario tc1_nominal
 //! aluda-pil --list                # the shipped physical models
@@ -24,105 +24,48 @@
 //! would resolve it, and does not make the run a pass or a failure. It is
 //! the one thing a PIL run cannot answer without the board.
 //!
-//! The reference images are not built here (`aluda_pil::images_root`):
-//! run `cargo run -p aluda -- build -o target/aluda-payloads` in the
-//! parent workspace first, or set `ALUDA_SIL_WASM`.
+//! The decisions live in [`aluda_pil::cli`], which is tested; this file
+//! is the printing. The reference images are not built here
+//! (`aluda_pil::images_root`): run
+//! `cargo run -p aluda -- build -o target/aluda-payloads` in the parent
+//! workspace first, or set `ALUDA_SIL_WASM`.
 
 use std::process::ExitCode;
 
-use aluda_rung::physical::{Interpreter, PhysicalModel, RowStatus, load, shipped};
-use aluda_sim::robot::reference_scenarios;
+use aluda_pil::cli::{Args, Plan, USAGE, list_targets, speaks_for};
+use aluda_rung::physical::RowStatus;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut target: Option<String> = None;
-    let mut scenario: Option<String> = None;
-    let mut list = false;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--list" => list = true,
-            "--target" | "--scenario" => {
-                let Some(value) = args.get(i + 1) else {
-                    eprintln!("error: {} needs a value", args[i]);
-                    return ExitCode::FAILURE;
-                };
-                if args[i] == "--target" {
-                    target = Some(value.clone());
-                } else {
-                    scenario = Some(value.clone());
-                }
-                i += 1;
-            }
-            "-h" | "--help" => {
-                println!(
-                    "aluda-pil — rung C4 (processor in the loop, wasm-micro)\n\n\
-                     \x20 --target <name>      one physical model (models/targets/<name>.toml)\n\
-                     \x20 --scenario <name>    one reference scenario\n\
-                     \x20 --list               the shipped physical models\n"
-                );
-                return ExitCode::SUCCESS;
-            }
-            other => {
-                eprintln!("error: unknown argument {other:?} (try --help)");
-                return ExitCode::FAILURE;
-            }
-        }
-        i += 1;
-    }
-
-    if list {
-        return cmd_list();
-    }
-    cmd_run(target.as_deref(), scenario.as_deref())
-}
-
-fn cmd_list() -> ExitCode {
-    let names = match shipped() {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("error: {e}");
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let args = match Args::parse(&argv) {
+        Ok(a) => a,
+        Err(msg) => {
+            eprintln!("error: {msg}");
             return ExitCode::FAILURE;
         }
     };
-    println!("{:<14} {:<8} {}", "target", "interp", "provenance");
-    for name in names {
-        match load(&name) {
-            Ok(m) => println!(
-                "{:<14} {:<8} {}",
-                m.name,
-                m.interpreter.to_string(),
-                m.provenance.source()
-            ),
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
+    if args.help {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
     }
-    ExitCode::SUCCESS
-}
-
-/// The targets to judge against: the named one, or every shipped model
-/// this build can honestly speak for (the `micro` ones).
-fn targets(named: Option<&str>) -> Result<Vec<PhysicalModel>, String> {
-    match named {
-        Some(name) => load(name).map(|m| vec![m]).map_err(|e| e.to_string()),
-        None => {
-            let names = shipped().map_err(|e| e.to_string())?;
-            let mut models = Vec::new();
-            for name in names {
-                let m = load(&name).map_err(|e| e.to_string())?;
-                if m.interpreter == Interpreter::Micro {
-                    models.push(m);
+    if args.list {
+        return match list_targets() {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
                 }
+                ExitCode::SUCCESS
             }
-            Ok(models)
-        }
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                ExitCode::FAILURE
+            }
+        };
     }
+    run(&args)
 }
 
-fn cmd_run(target: Option<&str>, scenario: Option<&str>) -> ExitCode {
+fn run(args: &Args) -> ExitCode {
     let images = match aluda_pil::images_root() {
         Ok(root) => root,
         Err(e) => {
@@ -134,25 +77,13 @@ fn cmd_run(target: Option<&str>, scenario: Option<&str>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let models = match targets(target) {
-        Ok(m) if m.is_empty() => {
-            eprintln!("error: no physical model to judge against");
-            return ExitCode::FAILURE;
-        }
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {e}");
+    let plan = match Plan::resolve(args, aluda_pil::BACKEND) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("error: {msg}");
             return ExitCode::FAILURE;
         }
     };
-    let scenarios: Vec<_> = reference_scenarios()
-        .into_iter()
-        .filter(|s| scenario.is_none_or(|name| s.name == name))
-        .collect();
-    if scenarios.is_empty() {
-        eprintln!("error: no reference scenario named {scenario:?}");
-        return ExitCode::FAILURE;
-    }
 
     println!(
         "rung {} — the payload in the loop on the `{}` interpreter, plant simulated",
@@ -162,15 +93,23 @@ fn cmd_run(target: Option<&str>, scenario: Option<&str>) -> ExitCode {
 
     let mut ok = true;
     let mut unknowns = 0usize;
-    for model in &models {
+    for model in &plan.targets {
         println!("\n=== {} ({})", model.name, model.provenance.source());
+        if !speaks_for(model.interpreter, aluda_pil::BACKEND) {
+            println!(
+                "    note: this target's firmware links `{}`, not `{}`, so this run is not a \
+                 verdict on it — the interpreter row below says so",
+                model.interpreter,
+                aluda_pil::BACKEND
+            );
+        }
         if !model.golden_applies() {
             println!(
                 "    note: this model overlays the plant, so golden/robot.toml is not its \
                  baseline"
             );
         }
-        for s in &scenarios {
+        for s in &plan.scenarios {
             let dir = match aluda_rung::image_dir_for(&images, s) {
                 Ok(d) => d,
                 Err(e) => {
@@ -190,10 +129,10 @@ fn cmd_run(target: Option<&str>, scenario: Option<&str>) -> ExitCode {
                     );
                     for row in &run.verdict.rows {
                         let status = match &row.status {
-                            RowStatus::Pass => "pass".to_string(),
-                            RowStatus::Fail => "FAIL".to_string(),
-                            RowStatus::NotApplicable => "n/a".to_string(),
-                            RowStatus::Unknown(_) => "unknown".to_string(),
+                            RowStatus::Pass => "pass",
+                            RowStatus::Fail => "FAIL",
+                            RowStatus::NotApplicable => "n/a",
+                            RowStatus::Unknown(_) => "unknown",
                         };
                         println!(
                             "      {:<20} {:>12} / {:<12} {status}",
