@@ -1194,6 +1194,19 @@ one, so there is no slack. A payload that grew a second page would not
 load on that chip, and C4 is where that would now be found. The ESP32-C3
 has room (two pages, a 64 KiB image cap, a 246,544-byte heap).
 
+**The gate has teeth, checked rather than assumed.** A rung that only
+ever passes is indistinguishable from one that cannot fail, so the C4
+check was mutation-tested: one byte of the `default` image's parameter
+block nudged by a single ULP (`kv` 0.8 → 0.8000000000000002, the
+smallest change expressible). The run fails, and it fails *where*:
+`Divergence { k: 393, t_ms: 3930, wheel: "w_l", payload_bits:
+4621810535709668546, host_bits: 4621810535709668545 }` — the first
+differing sample, with bit patterns one apart. 392 samples of agreement
+preceded it, which is exactly why the check is per tick rather than on
+the final metrics: a divergence that small takes four seconds of
+simulated time to become visible in a trajectory, and the trace digest
+would say only that something was wrong somewhere.
+
 **And the row C4 cannot answer.** `worst_call_us` needs
 `ns_per_fuel_unit` — how long one interpreted instruction takes on that
 processor — and **no physical model declares one**, because nobody has
