@@ -379,10 +379,13 @@ jobs:
 
       # wasm32 because the reference payload images are built here: the
       # rung runs a real generated payload.wasm, not a fixture.
+      # llvm-tools-preview for the coverage floor at the end of this job;
+      # wasm32 because the reference images are built here.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.95.0"
           targets: wasm32-unknown-unknown
+          components: llvm-tools-preview
 
       - uses: Swatinem/rust-cache@v2
         with:
