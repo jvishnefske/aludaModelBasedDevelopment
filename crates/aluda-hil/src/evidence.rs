@@ -59,7 +59,8 @@ pub struct ImageFacts {
 pub struct RunFacts {
     /// `"C5"` or `"C6"`.
     pub rung: &'static str,
-    /// `"serial-pty"` or `"zenoh-mtls"`.
+    /// `"serial-pty"`, `"serial-tty"` (a real board on a cable) or
+    /// `"zenoh-mtls"`.
     pub transport: &'static str,
     /// The mesh router, for the rungs that have one.
     pub router_endpoint: Option<String>,
@@ -161,6 +162,25 @@ pub fn tagged_file_name(rung: &str, test_case: &str, tag: Option<&str>) -> Strin
             "evidence-{}-{test_case}-{tag}.json",
             rung.to_ascii_lowercase()
         ),
+    }
+}
+
+/// The evidence file name for a run with `facts`, tagged as
+/// [`tagged_file_name`] does.
+///
+/// [`tagged_file_name`] for the rig rungs and the mesh. A deploy to a real
+/// board on a serial cable is judged at C5 but is not the bench rig, so its
+/// record gets its own name (`evidence-c5-board-<tc>.json`) and can never
+/// overwrite the rig's.
+#[must_use]
+pub fn record_name(facts: &RunFacts, test_case: &str, tag: Option<&str>) -> String {
+    if facts.transport == crate::board::BOARD_TRANSPORT {
+        format!(
+            "evidence-{}-board-{test_case}.json",
+            facts.rung.to_ascii_lowercase()
+        )
+    } else {
+        tagged_file_name(facts.rung, test_case, tag)
     }
 }
 

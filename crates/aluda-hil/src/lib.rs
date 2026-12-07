@@ -35,6 +35,11 @@
 //! * [`verdict`]'s tolerance profile — C5's normative §7.5 row, or C6's
 //!   with the timing rows widened by measurement.
 //!
+//! A third way in shares all of C5's choices and none of its rig:
+//! [`board`] deploys to a **real board on a USB serial cable** (`aluda
+//! deploy --port`), where the node already exists and the trust record
+//! outlives the run.
+//!
 //! Everything else — [`ctl`]'s deploy verb sequence, [`plant`]'s wall-clock
 //! loop and HIL-04 statistics, [`verdict`]'s judging, [`evidence`]'s
 //! record — is written once and serves both.
@@ -51,6 +56,7 @@ use middleware::loader::sha256::ImageHash;
 use middleware::serial::frame::FrameError;
 
 pub mod binding;
+pub mod board;
 pub mod ctl;
 pub mod evidence;
 pub mod fleet;
@@ -62,6 +68,7 @@ pub mod serial;
 pub mod verdict;
 
 pub use binding::Binding;
+pub use board::{SerialDeploy, deploy_serial};
 pub use ctl::{Ctl, DeployPlan, NodeInfo, run_deploy};
 pub use evidence::{ImageFacts, RunFacts};
 pub use fleet::{Confirmation, FleetMember, FleetReport, RemoteFleet, Selection, deploy_fleet};
@@ -161,6 +168,23 @@ pub enum HilError {
         /// The count the selection actually holds.
         selected: usize,
     },
+    /// Nothing answered `mwctl info` on a board's serial port.
+    BoardSilent {
+        /// The port that was asked.
+        port: PathBuf,
+        /// What `mwctl` (or the filesystem) said.
+        detail: String,
+    },
+    /// The board has pinned a payload signing key that is not the one this
+    /// deploy would sign with.
+    PinnedElsewhere {
+        /// The board's serial port.
+        port: PathBuf,
+        /// The pinned key as the board reported it.
+        pinned: String,
+        /// The key file this deploy was given.
+        key: PathBuf,
+    },
 }
 
 impl fmt::Display for HilError {
@@ -253,6 +277,28 @@ impl fmt::Display for HilError {
                  {selected} node(s) selected. The count is confirmed rather than a bare --yes \
                  so that an edited node list invalidates a stale confirmation instead of \
                  quietly deploying to a different fleet."
+            ),
+            HilError::BoardSilent { port, detail } => write!(
+                f,
+                "no board answered on {}: {detail}\n\
+                 next: in ../middleware run `just discover usb` — it lists every board on USB \
+                 with its port and what it needs. A board that was just powered on may still be \
+                 booting (run this again in a few seconds); a port another program has open \
+                 (a terminal, a second mwctl) answers nobody; a port you may not open needs \
+                 `just provision udev` there.",
+                port.display()
+            ),
+            HilError::PinnedElsewhere { port, pinned, key } => write!(
+                f,
+                "the board on {} has already pinned a payload signing key that is not {}:\n\
+                 \x20 pinned: {pinned}\n\
+                 next: pass the key it was claimed with (`--key <that file>`; `mwctl key pub \
+                 <file>` prints a file's public key to compare). To pin a new key the old \
+                 record has to go, which needs presence, not a signature: in ../middleware \
+                 `just provision erase <index>` where the board supports it, or on a Linux \
+                 board stop mw-posix-node and delete the trust record in its state directory.",
+                port.display(),
+                key.display()
             ),
         }
     }
@@ -359,7 +405,7 @@ fn finish(
         &verdict,
         &run.stats,
     );
-    let name = evidence::tagged_file_name(facts.rung, &scenario.name, evidence_tag);
+    let name = evidence::record_name(facts, &scenario.name, evidence_tag);
     let in_run = run_dir.join(&name);
     let in_target = root.join("target/aluda-hil").join(&name);
     evidence::write(&in_run, &record)?;

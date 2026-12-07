@@ -27,6 +27,9 @@ toml = "0.8"
 # hands rustls three paths and never parses the file. Already in the lock
 # through the Zenoh stack, so this adds no new third-party code.
 x509-parser = "0.18"
+# `O_NOCTTY`, one constant, for opening a real serial port (`serial.rs`
+# `open_tty`). No `unsafe` comes with it, and it is already in the lock.
+libc = "0.2"
 
 [dev-dependencies]
 # The C6 mesh rig's three-layer test PKI, minted in process. There is no

@@ -55,6 +55,58 @@ impl PlantLink {
             .write(true)
             .open(pty)
             .map_err(|e| HilError::Io(pty.to_path_buf(), e))?;
+        Self::start(tx, pty, wheels_key)
+    }
+
+    /// Opens a **real** serial port (a USB cable to a board) for the plant
+    /// loop: raw, 8N1, at `baud`.
+    ///
+    /// A `socat` PTY is born raw; a tty is not, and an FTDI adapter goes
+    /// back to its power-on line settings when its last descriptor closes.
+    /// So the order here matters: the port is opened first and **kept
+    /// open**, `stty` sets the line through that open device, and only then
+    /// does the reader thread start — at the right baud from its first
+    /// byte. `O_NOCTTY` keeps the port from becoming this process's
+    /// controlling terminal (a line hang-up would otherwise signal us).
+    ///
+    /// `stty` is a subprocess rather than a termios call because termios
+    /// needs `unsafe` or a new dependency, and this crate takes neither for
+    /// one line of setup.
+    ///
+    /// Call this only when no `mwctl` is using the port: two readers on one
+    /// tty each get part of the bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`HilError::Io`] when the port cannot be opened,
+    /// [`HilError::Spawn`] when `stty` cannot be run, [`HilError::Deploy`]
+    /// when it refuses the settings.
+    pub fn open_tty(port: &Path, baud: u32, wheels_key: &str) -> Result<Self, HilError> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let tx = File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(port)
+            .map_err(|e| HilError::Io(port.to_path_buf(), e))?;
+        let args = stty_args(port, baud);
+        let out = std::process::Command::new("stty")
+            .args(&args)
+            .output()
+            .map_err(|e| HilError::Spawn("stty", e.to_string()))?;
+        if !out.status.success() {
+            return Err(HilError::Deploy(format!(
+                "stty {} failed ({}): {}",
+                args.join(" "),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        Self::start(tx, port, wheels_key)
+    }
+
+    /// Starts the reader thread on an open link.
+    fn start(tx: File, pty: &Path, wheels_key: &str) -> Result<Self, HilError> {
         let mut reader = tx
             .try_clone()
             .map_err(|e| HilError::Io(pty.to_path_buf(), e))?;
@@ -175,4 +227,18 @@ impl PlantTransport for PlantLink {
     fn malformed_wheels(&self) -> u32 {
         self.malformed_wheels
     }
+}
+
+/// The `stty` arguments that make `port` a raw 8N1 line at `baud`:
+/// no echo, no line discipline, no modem-control wait (`clocal`).
+#[must_use]
+pub fn stty_args(port: &Path, baud: u32) -> Vec<String> {
+    vec![
+        "-F".to_owned(),
+        port.display().to_string(),
+        baud.to_string(),
+        "raw".to_owned(),
+        "-echo".to_owned(),
+        "clocal".to_owned(),
+    ]
 }

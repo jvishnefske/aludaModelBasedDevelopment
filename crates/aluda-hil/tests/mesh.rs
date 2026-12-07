@@ -354,7 +354,10 @@ fn fleet_node_id_is_not_defaulted() {
     }
 
     // `aluda deploy --node` has no default value, so the id cannot be
-    // omitted at the CLI either.
+    // omitted at the CLI either. It is not `required` only because the
+    // `--port` form takes no node at all; a mesh deploy without one is
+    // refused by `deploy_target` (`deploy_without_a_target_names_both_forms`),
+    // and an empty selection by `Selection::parse` (AL-FLT-12).
     let cli =
         std::fs::read_to_string(aluda_hil::workspace_root().join("crates/aluda-cli/src/main.rs"))
             .expect("the CLI source");
@@ -363,8 +366,8 @@ fn fleet_node_id_is_not_defaulted() {
         .map(|(_, rest)| rest)
         .expect("the Deploy subcommand");
     // `node: Vec<String>` since M10, because the flag also builds a fleet
-    // selection; `required = true` plus no default is what keeps a single
-    // deploy's id un-guessable either way.
+    // selection; no default is what keeps a single deploy's id
+    // un-guessable either way.
     let node_arg = deploy
         .split_once("node: Vec<String>,")
         .map(|(head, _)| head)
@@ -373,11 +376,6 @@ fn fleet_node_id_is_not_defaulted() {
         !node_arg.contains("default_value"),
         "aluda deploy --node must have no default: a defaulted node id is a routing key \
          chosen by nobody"
-    );
-    assert!(
-        node_arg.contains("required = true"),
-        "aluda deploy --node must be required: an empty selection is not \"all of them\", \
-         because nothing this tool can call enumerates the nodes"
     );
 
     // And the fleet confirmation cannot be defaulted either: a

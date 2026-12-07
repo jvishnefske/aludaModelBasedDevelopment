@@ -32,8 +32,54 @@ The workspace depends on a sibling checkout of [`middleware`](https://github.com
 - **Parameter Sweeps / Monte-Carlo**: `aluda sweep` runs every cell of a declared `[[sweeps]]` batch — a cartesian grid over parameter axes, or seeded Monte-Carlo draws reproducible from the recorded seed — and prints a per-cell table with a worst-case summary; the app runs the same sweeps into a cell results grid
 - **State Machines via `state-table`**: Thermostat reference machine executed through the middleware crate's dispatch semantics (parity record in `docs/python-parity.md`)
 - **Reproducible wasm Payloads**: Model lowering and codegen produce bit-reproducible wasm images for the middleware runtime
-- **SIL/HIL Spine**: Lock-step software-in-the-loop comparison against the reference kernel, signed deploy/HIL evidence on a local posix-node (rung C5), and `aluda deploy` to a *remote* node through a mutual-TLS mesh router with a rung-C6 verdict and evidence record
+- **SIL/HIL Spine**: Lock-step software-in-the-loop comparison against the reference kernel, signed deploy/HIL evidence on a local posix-node (rung C5), `aluda deploy --port` to a board on a USB serial cable, and `aluda deploy` to a *remote* node through a mutual-TLS mesh router with a rung-C6 verdict and evidence record
 - **Requirement Traceability**: Every requirement in `design-rust.md` names a test; a CI guard fails if the test does not exist
+
+## Deploying to a board on a USB cable
+
+Three steps, and the third is one command:
+
+```bash
+# 1. the board runs middleware and its serial cable is plugged in
+#    (a Linux board: write the release image to its card and power it on)
+
+# 2. find its port — in the sibling checkout
+cd ../middleware && just discover usb
+#      1  usb   /dev/ttyUSB1   linux-aarch64  26.11.21 ABI v10 payload empty
+
+# 3. deploy, run the scenario, get the verdict
+aluda deploy --port /dev/ttyUSB1 --key ~/.mesh/payload.key
+```
+
+`aluda deploy --port` does what would otherwise be typed by hand, and
+prints each step as it completes:
+
+```text
+[1/5] board: linux-aarch64 node 3d7c6d3c1795cd3f ABI v10 on /dev/ttyUSB1
+[2/5] trust: was unclaimed; made a new key and pinned it (/home/op/.mesh/payload.key)
+[3/5] payload: image set default (sha256 …) bound, uploaded and running, signed version 1796688000
+[4/5] scenario: tc1_nominal ran over /dev/ttyUSB1 at 115200 baud, 1500 wheels messages, 0 stale ticks
+[5/5] verdict: PASS against golden/robot.toml (C5 tolerances); evidence target/aluda-hil/evidence-c5-board-tc1_nominal.json
+```
+
+The key in step 2 is the **payload signing key**. If the file does not
+exist and the board is unclaimed, it is made (`mwctl key new`) and pinned
+(`mwctl trust claim`) — the cable is the physical presence a claim needs.
+If the board has already pinned this key the step does nothing; if it has
+pinned another, the deploy stops there and says how to re-key. An
+existing key file is never overwritten. A failure at any step names the
+next command to run.
+
+This is the C5 deploy pointed at hardware: the same `mwctl` arguments,
+the same channel keys, the same image bytes and golden, judged with the
+normative C5 tolerances. The evidence record says `"transport":
+"serial-tty"` and is named `evidence-c5-board-<tc>.json`, so it cannot be
+taken for a bench-rig record. **Not yet measured on hardware:** whether
+the C5 *timing* tolerances hold over a real 115200-baud line, where each
+frame spends a few milliseconds on the wire against a 10 ms control
+interval. The test suite runs this path over a PTY, which has no baud
+rate; a FAIL on the timing rows over a cable is a measurement, not yet a
+defect.
 
 ## Deploying to the fleet
 
@@ -62,8 +108,10 @@ cp ~/.mesh/tool.key ~/.mesh/tls/key                # enroll writes cert, ca, ser
 
 # 2. once per node: the payload signing key, pinned with presence
 mwctl key new ~/.mesh/payload.key                  # a different key; see below
-#    then, over the node's serial port or as root on the node:
-#      mwctl --port /dev/ttyUSB0 trust claim --key ~/.mesh/payload.key
+#    then, with the node's serial cable plugged in (the section above):
+#      aluda deploy --port /dev/ttyUSB0 --key ~/.mesh/payload.key
+#    which pins the key (mwctl trust claim) and proves a deploy over the
+#    cable; or, as root on the node:
 #      mw-posix-node trust accept <fingerprint>
 
 # 3. every deploy
@@ -191,7 +239,7 @@ aluda/
 │   ├── aluda-codegen-wasm/  # Reproducible wasm payload generation
 │   ├── aluda-robot-core/    # Shared robot controller core
 │   ├── aluda-sil/       # Lock-step software-in-the-loop harness
-│   ├── aluda-hil/       # Hardware-in-the-loop on posix-node (C5 local, C6 remote)
+│   ├── aluda-hil/       # Hardware-in-the-loop on posix-node (C5 local, a board on a cable, C6 remote)
 │   ├── aluda-app/       # egui editor/scenario app (trunk wasm build)
 │   └── aluda-cli/       # aluda CLI + traceability guard
 ├── models/              # System models (robot.toml, thermostat.toml)

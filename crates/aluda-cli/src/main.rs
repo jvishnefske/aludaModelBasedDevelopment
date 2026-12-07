@@ -9,14 +9,14 @@
 //! payload images with `aluda-codegen-wasm`), `template` (build only the
 //! template image, the one compiled artifact the browser app patches),
 //! `deploy` (send a signed
-//! payload to a *remote* `mw-posix-node` through a mutual-TLS mesh router,
-//! run a reference scenario against it and write a rung-C6 evidence
-//! record — the `deploy` feature, on by default). `deploy` takes one node
-//! or a **fleet**: repeat `--node`, or pass a comma-separated list, and
-//! confirm the member count with `--confirm-nodes N`; each member gets the
-//! same signed image through the same verb sequence and leaves its own
-//! evidence record, with a roll-up naming every member
-//! (`aluda_hil::fleet`).
+//! payload to a board on a USB serial cable with `--port`, or to a *remote*
+//! `mw-posix-node` through a mutual-TLS mesh router with `--node`, run a
+//! reference scenario against it and write an evidence record — the
+//! `deploy` feature, on by default). The mesh form takes one node or a
+//! **fleet**: repeat `--node`, or pass a comma-separated list, and confirm
+//! the member count with `--confirm-nodes N`; each member gets the same
+//! signed image through the same verb sequence and leaves its own evidence
+//! record, with a roll-up naming every member (`aluda_hil::fleet`).
 //!
 //! Rung C4 (processor in the loop) is **not** a subcommand here: the
 //! interpreter under `wasm-host` is a property of the build, so it is its
@@ -102,16 +102,31 @@ enum Cmd {
         #[arg(short, long, default_value = "target/aluda-payloads")]
         output: std::path::PathBuf,
     },
-    /// Deploy a signed payload to a remote mw-posix-node through a
-    /// mutual-TLS mesh router, run a reference scenario against it and
-    /// write a rung-C6 evidence record.
+    /// Deploy a signed payload to a node, run a reference scenario against
+    /// it and write an evidence record. Two forms:
     ///
-    /// No address is built in: --router defaults to $MW_ZENOH_ROUTER.
-    /// The node must already have pinned the signing key — claiming is out
-    /// of band by design (docs/fleet-rung.md §4), and this command reports
-    /// an unclaimed node with the remedy rather than trying.
+    ///   aluda deploy --port <TTY> --key <KEYFILE>
+    ///       a board on a USB serial cable. Five steps, each reported as it
+    ///       completes: reach the board, pin the key (a new key file is
+    ///       made if <KEYFILE> does not exist and the board is unclaimed),
+    ///       bind + upload + start, run the scenario over the cable, judge.
+    ///       In ../middleware, `just discover usb` names the port.
+    ///
+    ///   aluda deploy --node <ID> --creds <DIR> --key <KEYFILE> [--router <LOCATOR>]
+    ///       a remote node through a mutual-TLS mesh router (rung C6), or a
+    ///       fleet: repeat --node (or a comma-separated list) and confirm
+    ///       the count with --confirm-nodes N. No
+    ///       address is built in: --router defaults to $MW_ZENOH_ROUTER.
+    ///       The node must already have pinned the key — claiming is out of
+    ///       band by design (docs/fleet-rung.md §4), which is what the
+    ///       --port form does over the cable.
     #[cfg(feature = "deploy")]
+    #[command(verbatim_doc_comment)]
     Deploy {
+        /// A board's serial port (`/dev/ttyUSB1`): deploy over the cable.
+        /// Not with --node, --confirm-nodes, --router or --creds.
+        #[arg(long, conflicts_with_all = ["node", "confirm_nodes", "router", "creds"])]
+        port: Option<std::path::PathBuf>,
         /// A node id: 16 lowercase hex digits, as `mwctl info` reports it
         /// and as its certificate CN names it. Never defaulted.
         ///
@@ -119,7 +134,7 @@ enum Cmd {
         /// fleet; a fleet then needs --confirm-nodes. The selection is an
         /// explicit list because nothing this tool can call enumerates the
         /// enrolled nodes (docs/fleet-rung.md §12.1).
-        #[arg(long, required = true)]
+        #[arg(long)]
         node: Vec<String>,
         /// Confirm a fleet deploy by naming how many nodes it has.
         ///
@@ -136,11 +151,11 @@ enum Cmd {
         /// The mesh identity directory: `ca`, `cert` (leaf then issuing
         /// CA) and `key`, PEM.
         #[arg(long)]
-        creds: std::path::PathBuf,
+        creds: Option<std::path::PathBuf>,
         /// The payload signing key (`mwctl key new`), which is NOT the
-        /// mesh identity key.
+        /// mesh identity key. With --port, created if it does not exist.
         #[arg(long)]
-        key: std::path::PathBuf,
+        key: Option<std::path::PathBuf>,
         /// Reference scenario to run against the node.
         #[arg(long, default_value = "tc1_nominal")]
         scenario: String,
@@ -149,10 +164,112 @@ enum Cmd {
         #[arg(long)]
         images: Option<std::path::PathBuf>,
         /// Where to write the evidence record, beyond the standard
-        /// `target/aluda-hil/evidence-c6-<tc>.json`.
+        /// `target/aluda-hil/evidence-<rung>-<tc>.json`.
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
+}
+
+/// What `aluda deploy` says when its arguments name neither form, or half
+/// of one: both forms, and where each value comes from.
+#[cfg(feature = "deploy")]
+const DEPLOY_FORMS: &str = "\
+aluda deploy takes one of two forms:
+
+  a board on a USB serial cable (reach, pin the key, upload, run, judge):
+      aluda deploy --port <TTY> --key <KEYFILE>
+    <TTY>      the board's serial port; in ../middleware, `just discover usb` names it
+    <KEYFILE>  the payload signing key; made for you if the file does not exist
+
+  a remote node through the mesh router (rung C6):
+      aluda deploy --node <ID> --creds <DIR> --key <KEYFILE> [--router tls/<host>:<port>]
+    <ID>       the node's 16 hex digits, as `mwctl info` prints them; repeat --node
+               (or list them, comma-separated) for a fleet, with --confirm-nodes <N>
+    <DIR>      the mesh identity directory (ca, cert, key) from `mwctl enroll`
+    --router   defaults to $MW_ZENOH_ROUTER";
+
+/// Which node `aluda deploy` was pointed at.
+#[cfg(feature = "deploy")]
+#[derive(Debug)]
+enum DeployTarget {
+    Board(aluda_hil::SerialDeploy),
+    Remote(RemoteTarget),
+}
+
+/// The mesh form: one deploy template and the node selection it goes to.
+/// The selection is validated and confirmed by [`cmd_deploy_selection`].
+#[cfg(feature = "deploy")]
+#[derive(Debug)]
+struct RemoteTarget {
+    /// Everything but the node id, which the selection fills in.
+    template: aluda_hil::RemoteDeploy,
+    /// `--node`, as given (repeated and/or comma-separated).
+    nodes: Vec<String>,
+    /// `--confirm-nodes`.
+    confirm_nodes: Option<usize>,
+}
+
+/// The parsed `deploy` arguments, before they are checked against the two
+/// forms.
+#[cfg(feature = "deploy")]
+struct DeployArgs {
+    port: Option<std::path::PathBuf>,
+    node: Vec<String>,
+    confirm_nodes: Option<usize>,
+    router: Option<String>,
+    creds: Option<std::path::PathBuf>,
+    key: Option<std::path::PathBuf>,
+    scenario: String,
+    images: Option<std::path::PathBuf>,
+    out: Option<std::path::PathBuf>,
+}
+
+/// Resolves the arguments into one of the two forms, or says what is
+/// missing and shows both ([`DEPLOY_FORMS`]). `env_router` is
+/// `$MW_ZENOH_ROUTER`, passed in so this stays a pure function.
+#[cfg(feature = "deploy")]
+fn deploy_target(a: DeployArgs, env_router: Option<String>) -> Result<DeployTarget, String> {
+    let missing = |what: &str| format!("error: {what}\n\n{DEPLOY_FORMS}");
+    let Some(key) = a.key else {
+        return Err(missing("no --key <KEYFILE>"));
+    };
+    if let Some(port) = a.port {
+        return Ok(DeployTarget::Board(aluda_hil::SerialDeploy {
+            port,
+            key,
+            scenario: a.scenario,
+            images: a.images,
+            evidence_out: a.out,
+        }));
+    }
+    match (a.node.is_empty(), a.creds) {
+        (false, Some(creds)) => match a.router.or(env_router) {
+            // One template, whatever the member count: the fleet path
+            // changes the node id and the evidence tag and nothing else
+            // (`aluda_hil::fleet`).
+            Some(router) => Ok(DeployTarget::Remote(RemoteTarget {
+                template: aluda_hil::RemoteDeploy {
+                    node_id: String::new(),
+                    router,
+                    creds,
+                    key,
+                    scenario: a.scenario,
+                    images: a.images,
+                    evidence_out: a.out,
+                    evidence_tag: None,
+                },
+                nodes: a.node,
+                confirm_nodes: a.confirm_nodes,
+            })),
+            None => Err(
+                "error: no router: pass --router tls/<host>:<port> or set MW_ZENOH_ROUTER"
+                    .to_owned(),
+            ),
+        },
+        (true, None) => Err(missing("neither --port <TTY> nor --node <ID>")),
+        (false, None) => Err(missing("--node needs --creds <DIR>")),
+        (true, Some(_)) => Err(missing("--creds needs --node <ID>")),
+    }
 }
 
 fn main() -> ExitCode {
@@ -166,6 +283,7 @@ fn main() -> ExitCode {
         Cmd::Template { output } => cmd_template(&output),
         #[cfg(feature = "deploy")]
         Cmd::Deploy {
+            port,
             node,
             confirm_nodes,
             router,
@@ -174,30 +292,29 @@ fn main() -> ExitCode {
             scenario,
             images,
             out,
-        } => match router_from(router) {
-            Some(router) => {
-                // One template, whatever the member count: the fleet path
-                // changes the node id and the evidence tag and nothing
-                // else (`aluda_hil::fleet`).
-                let template = aluda_hil::RemoteDeploy {
-                    node_id: String::new(),
-                    router,
-                    creds,
-                    key,
-                    scenario,
-                    images,
-                    evidence_out: out,
-                    evidence_tag: None,
-                };
-                cmd_deploy_selection(&node, confirm_nodes, template)
+        } => {
+            let args = DeployArgs {
+                port,
+                node,
+                confirm_nodes,
+                router,
+                creds,
+                key,
+                scenario,
+                images,
+                out,
+            };
+            match deploy_target(args, router_from(None)) {
+                Ok(DeployTarget::Board(opts)) => cmd_deploy_board(&opts),
+                Ok(DeployTarget::Remote(r)) => {
+                    cmd_deploy_selection(&r.nodes, r.confirm_nodes, r.template)
+                }
+                Err(msg) => {
+                    eprintln!("{msg}");
+                    ExitCode::FAILURE
+                }
             }
-            None => {
-                eprintln!(
-                    "error: no router: pass --router tls/<host>:<port> or set MW_ZENOH_ROUTER"
-                );
-                ExitCode::FAILURE
-            }
-        },
+        }
     }
 }
 
@@ -827,22 +944,41 @@ fn cmd_deploy_fleet(
 
 #[cfg(feature = "deploy")]
 fn cmd_deploy(opts: &aluda_hil::RemoteDeploy) -> ExitCode {
-    let outcome = match aluda_hil::deploy_remote(opts) {
-        Ok(o) => o,
+    match aluda_hil::deploy_remote(opts) {
+        Ok(outcome) => {
+            let whereabouts = format!("node {} through {}", opts.node_id, opts.router);
+            print_outcome(&outcome, &whereabouts)
+        }
         Err(err) => {
             eprintln!("error: {err}");
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
         }
-    };
+    }
+}
 
+/// `aluda deploy --port`: a board on a serial cable, each step reported as
+/// it completes (`aluda_hil::board`).
+#[cfg(feature = "deploy")]
+fn cmd_deploy_board(opts: &aluda_hil::SerialDeploy) -> ExitCode {
+    let mut say = |line: &str| println!("{line}");
+    match aluda_hil::deploy_serial(opts, &mut say) {
+        Ok(outcome) => {
+            let whereabouts = format!("the board on {}", opts.port.display());
+            print_outcome(&outcome, &whereabouts)
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The verdict table, the HIL-04 line and the evidence path of one deploy.
+#[cfg(feature = "deploy")]
+fn print_outcome(outcome: &aluda_hil::HilOutcome, whereabouts: &str) -> ExitCode {
     println!(
-        "rung {} verdict — {} on node {} through {} (image set {}, sha256 {})",
-        outcome.rung,
-        outcome.scenario,
-        opts.node_id,
-        opts.router,
-        outcome.image.set,
-        outcome.image.sha256
+        "rung {} verdict — {} on {whereabouts} (image set {}, sha256 {})",
+        outcome.rung, outcome.scenario, outcome.image.set, outcome.image.sha256
     );
     println!(
         "{:<22} {:>14} {:>14} {:>12} {:>10}  verdict",
@@ -928,5 +1064,118 @@ fn cmd_build(output: &std::path::Path) -> ExitCode {
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(all(test, feature = "deploy"))]
+mod deploy_args {
+    use super::*;
+
+    fn target(argv: &[&str], env_router: Option<&str>) -> Result<DeployTarget, String> {
+        let mut all = vec!["aluda", "deploy"];
+        all.extend_from_slice(argv);
+        let cli = Cli::try_parse_from(all).map_err(|e| e.to_string())?;
+        match cli.cmd {
+            Cmd::Deploy {
+                port,
+                node,
+                confirm_nodes,
+                router,
+                creds,
+                key,
+                scenario,
+                images,
+                out,
+            } => deploy_target(
+                DeployArgs {
+                    port,
+                    node,
+                    confirm_nodes,
+                    router,
+                    creds,
+                    key,
+                    scenario,
+                    images,
+                    out,
+                },
+                env_router.map(str::to_owned),
+            ),
+            _ => Err("not deploy".to_owned()),
+        }
+    }
+
+    /// AL-BRD-01. `--port` and `--key` are the whole of the board form, and
+    /// the mesh form is unchanged beside it.
+    #[test]
+    fn deploy_port_selects_the_board_form() {
+        match target(&["--port", "/dev/ttyUSB1", "--key", "k"], None) {
+            Ok(DeployTarget::Board(b)) => {
+                assert_eq!(b.port, std::path::PathBuf::from("/dev/ttyUSB1"));
+                assert_eq!(b.key, std::path::PathBuf::from("k"));
+                assert_eq!(b.scenario, "tc1_nominal");
+            }
+            other => panic!("not the board form: {other:?}"),
+        }
+        // A router in the environment does not turn a --port deploy into a
+        // mesh one.
+        assert!(matches!(
+            target(
+                &["--port", "/dev/ttyUSB1", "--key", "k"],
+                Some("tls/r.example.com:7447")
+            ),
+            Ok(DeployTarget::Board(_))
+        ));
+        match target(
+            &["--node", "0a1b2c3d4e5f6071", "--creds", "c", "--key", "k"],
+            Some("tls/r.example.com:7447"),
+        ) {
+            Ok(DeployTarget::Remote(r)) => {
+                assert_eq!(r.nodes, ["0a1b2c3d4e5f6071"]);
+                assert_eq!(r.confirm_nodes, None);
+                assert_eq!(r.template.router, "tls/r.example.com:7447");
+            }
+            other => panic!("not the mesh form: {other:?}"),
+        }
+        // The two forms do not mix.
+        for mesh_only in [
+            ["--node", "0a1b2c3d4e5f6071"],
+            ["--confirm-nodes", "2"],
+            ["--creds", "c"],
+            ["--router", "tls/r.example.com:7447"],
+        ] {
+            let mut argv = vec!["--port", "/dev/ttyUSB1", "--key", "k"];
+            argv.extend_from_slice(&mesh_only);
+            let err = target(&argv, None).expect_err("--port with a mesh option");
+            assert!(err.contains("cannot be used with"), "{err}");
+        }
+    }
+
+    /// AL-BRD-02. Arguments that name neither form, or half of one, get
+    /// both forms and where each value comes from — not a bare usage line.
+    #[test]
+    fn deploy_without_a_target_names_both_forms() {
+        for (argv, what) in [
+            (vec![], "no --key"),
+            (vec!["--key", "k"], "neither --port <TTY> nor --node <ID>"),
+            (vec!["--key", "k", "--node", "0a1b2c3d4e5f6071"], "--creds"),
+            (vec!["--key", "k", "--creds", "c"], "--node"),
+        ] {
+            let err = target(&argv, None).expect_err("an incomplete deploy");
+            assert!(err.contains(what), "{argv:?}: {err}");
+            for form in [
+                "aluda deploy --port <TTY> --key <KEYFILE>",
+                "aluda deploy --node <ID> --creds <DIR> --key <KEYFILE>",
+                "just discover usb",
+            ] {
+                assert!(err.contains(form), "{argv:?} does not show {form:?}: {err}");
+            }
+        }
+        // The mesh form with no router still says exactly that.
+        let err = target(
+            &["--node", "0a1b2c3d4e5f6071", "--creds", "c", "--key", "k"],
+            None,
+        )
+        .expect_err("no router");
+        assert!(err.contains("MW_ZENOH_ROUTER"), "{err}");
     }
 }
