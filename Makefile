@@ -14,10 +14,10 @@ MEMBERS := -p aluda-model -p aluda-ir -p aluda-robot-core -p aluda-sim \
 # raise it as coverage improves, never lower it to get green.
 #
 # 85 since M9 (measured 85.14%, up from 82.43%). Note the C6 mesh tests
-# need a container runtime: with one, coverage is 79.74%; without one they
-# skip and it falls to about 76%, so `make coverage` on a machine with no
-# docker fails the floor. That is the honest reading -- the uncovered lines
-# really are uncovered there -- and CI's runners always have a daemon.
+# need a container runtime: without one they skip and the figure falls by
+# several points, so `make coverage` on a machine with no docker fails the
+# floor. That is the honest reading -- the uncovered lines really are
+# uncovered there -- and CI's runners always have a daemon.
 COVERAGE_FLOOR := 85
 
 # Everything CI gates, in the order it can safely run (one target dir).

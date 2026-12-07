@@ -736,6 +736,18 @@ impl SignIn {
     pub fn is_in(&self) -> bool {
         matches!(self, SignIn::In)
     }
+
+    /// Whether an answer is still owed by the provider.
+    ///
+    /// Both non-terminal states, and both need the frame loop pumped:
+    /// [`SignIn::Starting`] is waiting for the device code and
+    /// [`SignIn::Prompt`] is polling for the approval, and each outcome
+    /// arrives from a JavaScript promise rather than from an input event
+    /// ([`DeployState::poll`]).
+    #[must_use]
+    pub fn is_waiting(&self) -> bool {
+        matches!(self, SignIn::Starting | SignIn::Prompt { .. })
+    }
 }
 
 impl DeployState {
@@ -822,10 +834,32 @@ impl DeployState {
                 DeployEvent::SignedIn(state) => self.sign_in = state,
             }
         }
-        if self.in_flight {
-            // Events arrive from JS promises, outside the frame loop.
+        if self.needs_frames() {
             ctx.request_repaint();
         }
+    }
+
+    /// Whether something is in flight whose outcome arrives from outside
+    /// the frame loop, so the loop has to be kept running.
+    ///
+    /// eframe's web runner runs the loop only when a repaint was asked
+    /// for, and every asynchronous answer here comes from a JavaScript
+    /// promise rather than from an input event. A sign-in needs this as
+    /// much as a deploy does: a device grant is a prompt that arrives,
+    /// then an approval that completes minutes later. Without the pump
+    /// the pane sits on "asking the provider for a device code" — or,
+    /// worse, on "enter the code" with the token already in hand and
+    /// `Sign and upload` still hidden — until some unrelated input event
+    /// happens to request a frame.
+    ///
+    /// A predicate rather than an expression inlined in [`Self::poll`]
+    /// because a fresh `egui::Context` already reports a pending repaint,
+    /// so a test asserting `has_requested_repaint` after one `poll`
+    /// asserts nothing. This is the decision, and it is tested directly;
+    /// `tests/live.rs` covers the frame loop consuming it.
+    #[must_use]
+    pub fn needs_frames(&self) -> bool {
+        self.in_flight || self.sign_in.is_waiting()
     }
 
     /// Patch the template to `params`, recording the image or the refusal.
@@ -1875,6 +1909,52 @@ mod tests {
         };
         assert!(text.contains("mwctl"), "{text}");
         assert!(!text.contains("C7"), "no rung may be named: {text}");
+    }
+
+    /// A sign-in in flight has to pump the frame loop, because its
+    /// outcome arrives from a JavaScript promise and eframe's web runner
+    /// runs the loop only when a repaint was asked for. Without this the
+    /// pane sits on "asking the provider for a device code" — and after
+    /// the operator approves at the provider, on "enter the code" with
+    /// the token already in hand and `Sign and upload` still hidden —
+    /// until some unrelated input event happens to request a frame.
+    ///
+    /// Both non-terminal states are checked, because `Prompt` is the one
+    /// with no spinner on screen to request frames by accident, and it is
+    /// the one that waits for minutes rather than for a round trip.
+    #[test]
+    fn a_sign_in_in_flight_keeps_the_frame_loop_running() {
+        let prompt = SignIn::Prompt {
+            user_code: "WDJB-MJHT".to_owned(),
+            verification_uri: "https://idp.example.com/device".to_owned(),
+        };
+        for state in [&SignIn::Starting, &prompt] {
+            assert!(state.is_waiting(), "{state:?}");
+        }
+        for state in [SignIn::Out, SignIn::In, SignIn::Failed("no".to_owned())] {
+            assert!(!state.is_waiting(), "{state:?}");
+        }
+
+        let mut state = DeployState::with(
+            Box::new(FakeBackend::scripted(Capabilities::ALL, Vec::new())),
+            Template::from_bytes("ok", fake_template()),
+        );
+        assert!(
+            !state.needs_frames(),
+            "an idle pane must not hold the loop awake"
+        );
+        for sign_in in [SignIn::Starting, prompt] {
+            state.sign_in = sign_in.clone();
+            assert!(
+                state.needs_frames(),
+                "a {sign_in:?} sign-in must keep the loop running"
+            );
+        }
+        // A settled sign-in has nothing to wait for; a deploy still does.
+        state.sign_in = SignIn::In;
+        assert!(!state.needs_frames());
+        state.in_flight = true;
+        assert!(state.needs_frames(), "the deploy's own reason is unchanged");
     }
 
     #[test]
