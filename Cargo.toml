@@ -8,11 +8,18 @@ members = [
   "crates/aluda-sim",
   "crates/aluda-lower",
   "crates/aluda-codegen-wasm",
+  "crates/aluda-rung",
   "crates/aluda-sil",
   "crates/aluda-hil",
   "crates/aluda-app",
   "crates/aluda-cli",
 ]
+# Rung C4 (PIL) is its own workspace, and must be: it needs `wasm-host`
+# built on the `micro` interpreter, and cargo unifies features across the
+# packages one resolve builds — wasmi wins when both are on, so an
+# `aluda-pil` resolved beside `aluda-sil` would silently run C3 twice and
+# report it as C4. See docs/fleet-rung.md §12.5.
+exclude = ["crates/aluda-pil"]
 
 [workspace.package]
 version = "0.1.0"
@@ -28,6 +35,7 @@ aluda-payload-image = { path = "crates/aluda-payload-image" }
 aluda-sim = { path = "crates/aluda-sim" }
 aluda-lower = { path = "crates/aluda-lower" }
 aluda-codegen-wasm = { path = "crates/aluda-codegen-wasm" }
+aluda-rung = { path = "crates/aluda-rung" }
 aluda-sil = { path = "crates/aluda-sil" }
 aluda-hil = { path = "crates/aluda-hil" }
 
