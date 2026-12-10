@@ -52,7 +52,7 @@ prefix (`aluda_hil::link::CtlLink`) plus the channel→key binding
    │     ├── aluda-hil::plant    ──► the plant loop + C6 verdict + evidence   │
    │     └── mwctl (subprocess, --features zenoh)                             │
    │           --zenoh tls/<router>  --zenoh-tls-dir <creds>  --node <id>     │
-   │           --key <payload signing key>                                    │
+   │           [--key <file> | --pkcs11 <label>]; default: MW_SIGNER          │
    └───────────────────────────────────┬──────────────────────────────────────┘
                                        │  mutual TLS, zenoh client session
                                        ▼
@@ -143,6 +143,28 @@ is refused for payload signing, because whoever reads the file has the
 key. Payload signing uses `--key <KEYFILE>` (Ed25519 seed) or
 `--pkcs11 <LABEL>` (a P-256 token key). This is a deliberate policy at
 the CLI, not a protocol limit — the protocol accepts either curve.
+
+The signer is named **once**, to `mwctl`: `MW_SIGNER=pkcs11:<LABEL>` (or
+a key file path), else `signer = "…"` in `~/.config/mwctl/config.toml`;
+a `--key` or `--pkcs11` flag overrides both for one command, and
+`mwctl signer` prints the signer in effect and its public key.
+`aluda deploy` takes the same two flags, both optional, and passes
+whichever is given straight through. With neither it passes no key flag
+at all — `mwctl` resolves the signer from the environment it inherits —
+and first runs `mwctl signer`, so a machine with no signer is refused
+before any node is reached:
+
+```text
+error: no payload signer: set MW_SIGNER=pkcs11:<LABEL> (or a key file), or pass --key/--pkcs11
+```
+
+An `mwctl` that predates `signer` is reported as too old rather than as
+unconfigured. The evidence record's `signer` block says how the signer
+was named (`explicit --key`, `explicit --pkcs11` or `mwctl default
+signer`) and the public key `mwctl` reported for it; the attributable
+identity is still `trust.pinned_key`, the key the node verified. Tests
+never use the default: the C5 and C6 rigs claim their nodes with their
+own throwaway key and name it with `--key`.
 
 ### 3.3 The OIDC session — who may ask for a certificate
 
@@ -587,9 +609,10 @@ mwctl enroll --profile tool --cn tool-<name> \
       --p256 ~/.mesh/tool.key --out-dir ~/.mesh/tls
 cp ~/.mesh/tool.key ~/.mesh/tls/key               # enroll writes cert, ca, serial — not key
 
-# 2. once per node: pin the payload signing key, with presence
-mwctl key new ~/.mesh/payload.key                 # the payload signing key (separate!)
-#   then, on the node, as root:
+# 2. once per operator: name the payload signing key (separate!) to mwctl
+export MW_SIGNER=pkcs11:<label>                   # or a key file from `mwctl key new`
+mwctl signer                                      # the signer in effect, and its public key
+#   once per node, pin it: on the node, as root:
 #     mw-posix-node trust accept <fingerprint>
 
 # 3. every deploy
@@ -597,7 +620,6 @@ export MW_ZENOH_ROUTER=tls/router.example.com:7447
 aluda deploy --node <kd240-node-id> \
              --router "$MW_ZENOH_ROUTER" \
              --creds ~/.mesh/tls \
-             --key ~/.mesh/payload.key \
              --scenario tc1_nominal
 ```
 

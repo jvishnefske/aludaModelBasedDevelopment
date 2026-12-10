@@ -13,6 +13,19 @@
 //! --start` → poll until `payload status: running` — is the same sequence
 //! on both rungs, with claiming the one step C6 leaves out (it is refused
 //! over the mesh by design; see [`DeployPlan::claim`]).
+//!
+//! # Who signs
+//!
+//! aluda never signs. The signer is `mwctl`'s, named once — `MW_SIGNER`
+//! (`pkcs11:<LABEL>` or a key file), else `signer = "…"` in
+//! `~/.config/mwctl/config.toml` — and every verb that signs picks it up
+//! from there. [`Signer`] is what a deploy passes through: nothing for
+//! that default, or one explicit `--key <KEYFILE>` / `--pkcs11 <LABEL>`
+//! override. `mwctl` runs with this process's environment (nothing here
+//! clears it), which is how `MW_SIGNER` reaches it. With no flag the
+//! deploy first asks `mwctl signer` ([`signer_facts`]), so a missing
+//! signer is refused before any node is touched rather than at the first
+//! signed verb.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -175,6 +188,188 @@ pub fn parse_trust(text: &str) -> Option<NodeTrust> {
             .find_map(|l| l.strip_prefix("pinned key:"))
             .map(|v| v.trim().to_owned()),
     })
+}
+
+/// What signs a deploy's bind, commit and start: `mwctl`'s default
+/// signer, or one explicit override passed through to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Signer {
+    /// `--key <KEYFILE>`: an Ed25519 seed from `mwctl key new` (or a P-256
+    /// file).
+    KeyFile(PathBuf),
+    /// `--pkcs11 <LABEL>`: a key in a PKCS#11 token.
+    Pkcs11(String),
+    /// No flag: `mwctl` resolves `MW_SIGNER`, then its config file.
+    MwctlDefault,
+}
+
+impl Signer {
+    /// The flags this signer adds to a signing verb: `--key <KEYFILE>`,
+    /// `--pkcs11 <LABEL>`, or none.
+    #[must_use]
+    pub fn flags(&self) -> Vec<String> {
+        match self {
+            Signer::KeyFile(path) => vec!["--key".to_owned(), path_str(path)],
+            Signer::Pkcs11(label) => vec!["--pkcs11".to_owned(), label.clone()],
+            Signer::MwctlDefault => Vec::new(),
+        }
+    }
+
+    /// How the signer was named, as an evidence record says it.
+    #[must_use]
+    pub fn source(&self) -> &'static str {
+        match self {
+            Signer::KeyFile(_) => "explicit --key",
+            Signer::Pkcs11(_) => "explicit --pkcs11",
+            Signer::MwctlDefault => "mwctl default signer",
+        }
+    }
+}
+
+/// What `mwctl signer` printed: the signer in effect and its public key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignerReport {
+    /// The signer as `mwctl` names it (`pkcs11:<LABEL>` or a path, and
+    /// where it came from), when it said.
+    pub named: Option<String>,
+    /// Its public key, lowercase hex, when it printed one.
+    pub public_key: Option<String>,
+}
+
+/// Parses `mwctl signer` output: a `signer:` line (else the first line
+/// that is not the key) and a `public key:` line (else a line that is
+/// nothing but hex). Lenient on purpose: the command is newer than the
+/// rest of this contract, and a public key it cannot find is reported as
+/// absent, never guessed.
+#[must_use]
+pub fn parse_signer(text: &str) -> SignerReport {
+    let field = |prefix: &str| {
+        text.lines().find_map(|l| {
+            let l = l.trim();
+            l.get(..prefix.len())
+                .filter(|p| p.eq_ignore_ascii_case(prefix))
+                .map(|_| l[prefix.len()..].trim())
+        })
+    };
+    let public_key = field("public key:")
+        .and_then(|v| v.split_whitespace().next())
+        .filter(|v| is_hex_key(v))
+        .or_else(|| text.lines().map(str::trim).find(|l| is_hex_key(l)))
+        .map(str::to_ascii_lowercase);
+    let named = field("signer:").map(str::to_owned).or_else(|| {
+        text.lines()
+            .map(str::trim)
+            .find(|l| {
+                !l.is_empty()
+                    && !is_hex_key(l)
+                    && !l.to_ascii_lowercase().starts_with("public key:")
+            })
+            .map(str::to_owned)
+    });
+    SignerReport { named, public_key }
+}
+
+/// Who signed a deploy, as its evidence record says it.
+///
+/// Not the attributable identity: that is the key the node pinned and
+/// verifies against ([`NodeTrust::pinned_key`]). This is what `mwctl` was
+/// told to sign with, and the public key it reported for that signer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignerFacts {
+    /// [`Signer::source`].
+    pub source: &'static str,
+    /// The key file, the token label, or what `mwctl signer` named.
+    pub named: String,
+    /// The signer's public key (lowercase hex), when it was read: `mwctl
+    /// key pub` for a flag, `mwctl signer` for the default. `None` for a
+    /// key file that does not exist yet.
+    pub public_key: Option<String>,
+}
+
+impl SignerFacts {
+    /// How a progress line or an error names this signer.
+    #[must_use]
+    pub fn shown(&self) -> String {
+        match self.source {
+            "mwctl default signer" => format!("mwctl default signer: {}", self.named),
+            _ => self.named.clone(),
+        }
+    }
+}
+
+/// Whether `s` reads as a public key in hex: at least 16 bytes' worth,
+/// whole bytes, hex digits only.
+fn is_hex_key(s: &str) -> bool {
+    s.len() >= 32 && s.len().is_multiple_of(2) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The first hex public key in `mwctl key pub` / `key new` output,
+/// lowercased.
+#[must_use]
+pub fn public_of(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .find(|w| is_hex_key(w))
+        .map(str::to_ascii_lowercase)
+}
+
+/// Resolves `signer` to what a record says about it, and **refuses early**
+/// when it is mwctl's default and there is none.
+///
+/// For the default this is `mwctl signer`, a local command (no link
+/// prefix), so it runs before any node is reached. An `mwctl` that
+/// predates the command answers `unknown command`, which is reported as
+/// [`HilError::SignerUnsupported`] rather than as a missing signer. For
+/// `--pkcs11` it is `mwctl key pub --pkcs11 <LABEL>`; for `--key`, `mwctl
+/// key pub <KEYFILE>` when the file exists (a board deploy may still make
+/// it).
+///
+/// # Errors
+///
+/// [`HilError::NoSigner`], [`HilError::SignerUnsupported`], or the
+/// failing `mwctl` call.
+pub fn signer_facts(ctl: &Ctl, signer: &Signer) -> Result<SignerFacts, HilError> {
+    match signer {
+        Signer::KeyFile(path) => Ok(SignerFacts {
+            source: signer.source(),
+            named: path_str(path),
+            public_key: if path.exists() {
+                public_of(&ctl.run_global(&["key", "pub", &path_str(path)])?)
+            } else {
+                None
+            },
+        }),
+        Signer::Pkcs11(label) => Ok(SignerFacts {
+            source: signer.source(),
+            named: format!("pkcs11:{label}"),
+            public_key: public_of(&ctl.run_global(&["key", "pub", "--pkcs11", label])?),
+        }),
+        Signer::MwctlDefault => {
+            let text = match ctl.run_global(&["signer"]) {
+                Ok(text) => text,
+                Err(HilError::Mwctl { output, .. }) if output.contains("unknown command") => {
+                    return Err(HilError::SignerUnsupported(ctl.mwctl.clone()));
+                }
+                Err(HilError::Mwctl { output, .. }) => {
+                    return Err(HilError::NoSigner(output.trim().to_owned()));
+                }
+                Err(e) => return Err(e),
+            };
+            let report = parse_signer(&text);
+            if report.public_key.is_none() {
+                return Err(HilError::Deploy(format!(
+                    "`mwctl signer` printed no public key, so the board's pinned key cannot be \
+                     compared with it:\n{text}"
+                )));
+            }
+            Ok(SignerFacts {
+                source: signer.source(),
+                named: report
+                    .named
+                    .unwrap_or_else(|| "MW_SIGNER or the mwctl config".to_owned()),
+                public_key: report.public_key,
+            })
+        }
+    }
 }
 
 /// One transport's `mwctl`, plus whatever local diagnostic context the rig
@@ -369,9 +564,9 @@ pub struct DeployPlan<'a> {
     pub image_dir: &'a Path,
     /// The channel→key map to bind (see [`crate::binding`]).
     pub binding: &'a Binding,
-    /// The payload signing key `mwctl` signs the bind, the commit and the
-    /// start with.
-    pub key: &'a Path,
+    /// Who signs the bind, the commit and the start: its flags are passed
+    /// through to each, and to `trust claim`.
+    pub signer: &'a Signer,
     /// The version signed into `sys/payload/bind`.
     pub binding_version: u64,
     /// The version signed into the upload's commit.
@@ -402,7 +597,8 @@ pub fn run_deploy(
     plan: &DeployPlan<'_>,
     health: &mut dyn FnMut() -> Option<String>,
 ) -> Result<NodeInfo, HilError> {
-    let key = path_str(plan.key);
+    let flags = plan.signer.flags();
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
 
     // The node answers `sys/info` once its device thread serves the link;
     // on C5 the gateway and Zenoh session come up first, on C6 the node has
@@ -410,7 +606,9 @@ pub fn run_deploy(
     ctl.poll_info(health)?;
 
     if plan.claim {
-        ctl.run(&["trust", "claim", "--key", &key])?;
+        let mut claim = vec!["trust", "claim"];
+        claim.extend_from_slice(&flags);
+        ctl.run(&claim)?;
     }
 
     // Bind the three channels; the record applies at the payload's next
@@ -423,19 +621,15 @@ pub fn run_deploy(
     for s in &specs {
         bind_args.push(s);
     }
-    bind_args.extend_from_slice(&["--key", &key, "--version", &bind_version]);
+    bind_args.extend_from_slice(&flags);
+    bind_args.extend_from_slice(&["--version", &bind_version]);
     ctl.run(&bind_args)?;
 
     let upload_version = plan.upload_version.to_string();
-    ctl.run(&[
-        "upload",
-        &wasm_s,
-        "--key",
-        &key,
-        "--version",
-        &upload_version,
-        "--start",
-    ])?;
+    let mut upload = vec!["upload", wasm_s.as_str()];
+    upload.extend_from_slice(&flags);
+    upload.extend_from_slice(&["--version", &upload_version, "--start"]);
+    ctl.run(&upload)?;
 
     let info = ctl.poll_status("running", health)?;
     parse_info(&info)

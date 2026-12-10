@@ -22,7 +22,7 @@ use aluda_hil::board::{
     self, BOARD_BAUD, BOARD_TRANSPORT, SerialDeploy, TrustStep, abi_mismatch, chip_of,
     deploy_steps, last_version, next_version, step_line, trust_step,
 };
-use aluda_hil::ctl::{self, Ctl, parse_trust};
+use aluda_hil::ctl::{self, Ctl, Signer, parse_trust};
 use aluda_hil::link::CtlLink;
 use aluda_hil::{HilError, MiddlewareTools, Rig};
 
@@ -121,7 +121,7 @@ fn board_messages_name_the_next_command() {
     let elsewhere = HilError::PinnedElsewhere {
         port: PathBuf::from("/dev/ttyUSB1"),
         pinned: format!("{THEIRS} (ed25519)"),
-        key: PathBuf::from("/home/op/payload.key"),
+        signer: "/home/op/payload.key".to_owned(),
     }
     .to_string();
     for part in [
@@ -129,7 +129,10 @@ fn board_messages_name_the_next_command() {
         THEIRS,
         "/home/op/payload.key",
         "--key",
+        "--pkcs11",
+        "MW_SIGNER",
         "mwctl key pub",
+        "mwctl signer",
         "just provision erase",
     ] {
         assert!(elsewhere.contains(part), "no {part:?} in: {elsewhere}");
@@ -168,8 +171,12 @@ const IMAGE_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 /// A stand-in board: `<dir>/mwctl` records its argv in `<dir>/argv`, keeps
 /// the trust record in `<dir>/trust` (what `trust info` prints; `trust
 /// claim` rewrites it as pinned to [`OURS`]), makes the key file on `key
-/// new`, and answers `key pub` with [`OURS`]. Also a `<dir>/images` root
-/// with a `default` set and a `<dir>/port` to stand for the device node.
+/// new`, and answers `key pub` with [`OURS`]. `signer` prints
+/// `<dir>/signer.out` when there is one (a configured default signer),
+/// answers as an `mwctl` that predates the command when there is a
+/// `<dir>/signer.old`, and otherwise fails as `mwctl` does with no signer
+/// configured. Also a `<dir>/images` root with a `default` set and a
+/// `<dir>/port` to stand for the device node.
 fn fake_board(what: &str, trust: &str) -> (PathBuf, Ctl, SerialDeploy) {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -187,10 +194,13 @@ fn fake_board(what: &str, trust: &str) -> (PathBuf, Ctl, SerialDeploy) {
         "#!/bin/sh\n\
          printf '%s\\n' \"$*\" >> {d}/argv\n\
          case \"$*\" in\n\
+         \x20 signer) if [ -f {d}/signer.out ]; then cat {d}/signer.out; exit 0; fi\n\
+         \x20   if [ -f {d}/signer.old ]; then echo \"mwctl: unknown command 'signer'\" >&2; exit 2; fi\n\
+         \x20   echo 'mwctl: no payload signer: pass --key or --pkcs11, or set MW_SIGNER' >&2; exit 1 ;;\n\
          \x20 'key new '*) : > \"$3\"; echo {OURS} ;;\n\
          \x20 'key pub '*) echo {OURS} ;;\n\
          \x20 *' trust info') cat {d}/trust ;;\n\
-         \x20 *' trust claim '*) printf 'trust:            claimed\\nlast version:     0\\n\
+         \x20 *' trust claim'*) printf 'trust:            claimed\\nlast version:     0\\n\
          pinned key:       {OURS} (ed25519)\\n' > {d}/trust ;;\n\
          \x20 *' binding') printf 'image:   {IMAGE_SHA}\\nversion: 1\\n' ;;\n\
          \x20 *' info') printf 'chip:             linux-aarch64\\nfirmware:         26.11.21\\n\
@@ -209,12 +219,20 @@ fn fake_board(what: &str, trust: &str) -> (PathBuf, Ctl, SerialDeploy) {
     let ctl = Ctl::new(mwctl, CtlLink::serial(&port), None);
     let opts = SerialDeploy {
         port,
-        key: dir.join("keys/payload.key"),
+        signer: Signer::KeyFile(dir.join("keys/payload.key")),
         scenario: "tc1_nominal".to_owned(),
         images: Some(dir.join("images")),
         evidence_out: None,
     };
     (dir, ctl, opts)
+}
+
+/// The key file a stand-in deploy signs with.
+fn key_of(opts: &SerialDeploy) -> PathBuf {
+    match &opts.signer {
+        Signer::KeyFile(path) => path.clone(),
+        other => panic!("not a key file: {other:?}"),
+    }
 }
 
 fn recorded(dir: &Path) -> Vec<String> {
@@ -248,7 +266,7 @@ fn board_deploy_claims_an_unclaimed_board_then_uploads() {
     let d = deploy_steps(&ctl, &opts, &mut say).expect("steps 1-3");
 
     let port = format!("--port {} --timeout 2000", opts.port.display());
-    let key = ctl::path_str(&opts.key);
+    let key = ctl::path_str(&key_of(&opts));
     let wasm = ctl::path_str(&dir.join("images/default/payload.wasm"));
     let got = recorded(&dir);
     let v = d.version;
@@ -271,7 +289,7 @@ fn board_deploy_claims_an_unclaimed_board_then_uploads() {
         ]
     );
     // The key's directory was made for it, and the file exists.
-    assert!(opts.key.is_file());
+    assert!(key_of(&opts).is_file());
     assert!(d.trust.claimed);
     assert_eq!(d.info.node_id, NODE);
     assert_eq!(d.confirmed_sha256.as_deref(), Some(IMAGE_SHA));
@@ -315,8 +333,9 @@ fn board_deploy_never_reclaims_and_stops_on_a_foreign_key() {
     // ---- already ours, and last deployed "in the future".
     let far = 9_000_000_000_u64;
     let (dir, ctl, opts) = fake_board("ours", &claimed(OURS, far));
-    std::fs::create_dir_all(opts.key.parent().unwrap()).unwrap();
-    std::fs::write(&opts.key, b"seed").unwrap();
+    let key = key_of(&opts);
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, b"seed").unwrap();
     let mut lines = Vec::new();
     let mut say = |l: &str| lines.push(l.to_owned());
     let d = deploy_steps(&ctl, &opts, &mut say).expect("steps 1-3");
@@ -326,7 +345,7 @@ fn board_deploy_never_reclaims_and_stops_on_a_foreign_key() {
             .any(|l| l.contains("trust claim") || l.starts_with("key new")),
         "{got:?}"
     );
-    assert_eq!(std::fs::read(&opts.key).unwrap(), b"seed");
+    assert_eq!(std::fs::read(&key).unwrap(), b"seed");
     assert_eq!(d.version, far + 1);
     let upload = got.iter().find(|l| l.contains(" upload ")).expect("upload");
     assert_eq!(version_in(upload), far + 1);
@@ -355,7 +374,7 @@ fn board_deploy_never_reclaims_and_stops_on_a_foreign_key() {
         "{got:?}"
     );
     // No key was made to sign with a board that would refuse it.
-    assert!(!opts.key.exists());
+    assert!(!key_of(&opts).exists());
     assert_eq!(lines.len(), 1, "only step 1 completed: {lines:?}");
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -367,6 +386,164 @@ fn board_deploy_never_reclaims_and_stops_on_a_foreign_key() {
     assert!(matches!(err, HilError::BoardSilent { .. }), "{err:?}");
     assert!(recorded(&dir).is_empty(), "mwctl ran for an absent port");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a configured `mwctl signer` prints: the signer in effect, where
+/// it came from, and its public key.
+fn configured_signer(public: &str) -> String {
+    format!("signer:     pkcs11:ops-signer (MW_SIGNER)\npublic key: {public}\n")
+}
+
+/// AL-SGN-02. With no `--key` and no `--pkcs11`, the deploy asks
+/// `mwctl signer` first and, when there is none — or the `mwctl` is too
+/// old to say — refuses before it reaches the board, naming the remedy.
+/// The mesh form shares the check (`ctl::signer_facts`), which runs
+/// there before the node is queried.
+#[test]
+fn deploy_without_a_signer_refuses_before_reaching_the_node() {
+    let _exec = exec_stub_lock();
+
+    // ---- none configured.
+    let (dir, ctl, mut opts) = fake_board("nosigner", UNCLAIMED);
+    opts.signer = Signer::MwctlDefault;
+    let mut lines = Vec::new();
+    let mut say = |l: &str| lines.push(l.to_owned());
+    let err = deploy_steps(&ctl, &opts, &mut say).expect_err("no signer");
+    assert!(matches!(err, HilError::NoSigner(_)), "{err:?}");
+    let text = err.to_string();
+    assert!(
+        text.starts_with(
+            "no payload signer: set MW_SIGNER=pkcs11:<LABEL> (or a key file), or pass \
+             --key/--pkcs11"
+        ),
+        "{text}"
+    );
+    // mwctl's own words ride along.
+    assert!(text.contains("mwctl: no payload signer"), "{text}");
+    assert_eq!(recorded(&dir), vec!["signer".to_owned()]);
+    assert!(lines.is_empty(), "{lines:?}");
+
+    // ---- an mwctl that predates `signer`.
+    std::fs::remove_file(dir.join("argv")).unwrap();
+    std::fs::write(dir.join("signer.old"), b"").unwrap();
+    let err = deploy_steps(&ctl, &opts, &mut |_: &str| {}).expect_err("an old mwctl");
+    assert!(matches!(err, HilError::SignerUnsupported(_)), "{err:?}");
+    let text = err.to_string();
+    for part in [
+        "too old",
+        "no `signer` command",
+        "--key <KEYFILE>",
+        "--pkcs11 <LABEL>",
+        "cargo build -p mwctl",
+    ] {
+        assert!(text.contains(part), "no {part:?} in: {text}");
+    }
+    assert_eq!(recorded(&dir), vec!["signer".to_owned()]);
+
+    // ---- the same check on the mesh link: `signer` is a local command, so
+    // no link prefix, and nothing is asked of the node.
+    std::fs::remove_file(dir.join("argv")).unwrap();
+    std::fs::remove_file(dir.join("signer.old")).unwrap();
+    let mwctl = dir.join("mwctl");
+    let mesh = Ctl::new(
+        mwctl,
+        CtlLink::mesh("tls/router.example.com:7447", &dir, "0a1b2c3d4e5f6071"),
+        None,
+    );
+    let err = ctl::signer_facts(&mesh, &Signer::MwctlDefault).expect_err("no signer");
+    assert!(matches!(err, HilError::NoSigner(_)), "{err:?}");
+    assert_eq!(recorded(&dir), vec!["signer".to_owned()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// AL-SGN-03. With the default signer, no key flag reaches any `mwctl`
+/// verb — the claim, the bind and the upload are signed by whatever
+/// `mwctl` resolves — and the trust step compares the board's pinned key
+/// with the public key `mwctl signer` reported. Nothing is made: a key
+/// is only ever created for a `--key` file that does not exist.
+#[test]
+fn board_deploy_with_the_default_signer_passes_no_key_flag() {
+    let _exec = exec_stub_lock();
+
+    // ---- unclaimed: claimed with the default signer.
+    let (dir, ctl, mut opts) = fake_board("default", UNCLAIMED);
+    opts.signer = Signer::MwctlDefault;
+    std::fs::write(dir.join("signer.out"), configured_signer(OURS)).unwrap();
+    let mut lines = Vec::new();
+    let mut say = |l: &str| lines.push(l.to_owned());
+    let d = deploy_steps(&ctl, &opts, &mut say).expect("steps 1-3");
+
+    let port = format!("--port {} --timeout 2000", opts.port.display());
+    let wasm = ctl::path_str(&dir.join("images/default/payload.wasm"));
+    let v = d.version;
+    assert_eq!(
+        recorded(&dir),
+        vec![
+            "signer".to_owned(),
+            format!("{port} info"),
+            format!("{port} trust info"),
+            format!("{port} trust claim"),
+            format!("{port} trust info"),
+            format!("{port} info"),
+            format!(
+                "{port} bind {wasm} pose=key:robot/pose goal=key:robot/goal \
+                 wheels=key:robot/wheels --version {v}"
+            ),
+            format!("{port} upload {wasm} --version {v} --start"),
+            format!("{port} info"),
+            format!("{port} binding"),
+        ]
+    );
+    assert_eq!(d.signer.source, "mwctl default signer");
+    assert_eq!(d.signer.named, "pkcs11:ops-signer (MW_SIGNER)");
+    assert_eq!(d.signer.public_key.as_deref(), Some(OURS));
+    assert_eq!(
+        lines[1],
+        "[2/5] trust: was unclaimed; pinned this key (mwctl default signer: \
+         pkcs11:ops-signer (MW_SIGNER))"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // ---- claimed by the default signer's key: nothing to do.
+    let (dir, ctl, mut opts) = fake_board("default-ours", &claimed(OURS, 3));
+    opts.signer = Signer::MwctlDefault;
+    std::fs::write(dir.join("signer.out"), configured_signer(OURS)).unwrap();
+    let mut lines = Vec::new();
+    let mut say = |l: &str| lines.push(l.to_owned());
+    deploy_steps(&ctl, &opts, &mut say).expect("steps 1-3");
+    assert!(
+        lines[1].starts_with("[2/5] trust: already pinned to this key"),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        !recorded(&dir).iter().any(|l| l.contains("trust claim")),
+        "re-claimed"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // ---- claimed by another key: stop, and say which signer was tried.
+    let (dir, ctl, mut opts) = fake_board("default-theirs", &claimed(THEIRS, 3));
+    opts.signer = Signer::MwctlDefault;
+    std::fs::write(dir.join("signer.out"), configured_signer(OURS)).unwrap();
+    let err = deploy_steps(&ctl, &opts, &mut |_: &str| {}).expect_err("a foreign key");
+    let text = err.to_string();
+    assert!(text.contains("mwctl default signer"), "{text}");
+    assert!(text.contains(THEIRS), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // ---- `mwctl signer`'s output, as parsed.
+    let report = ctl::parse_signer(&configured_signer(OURS));
+    assert_eq!(
+        report.named.as_deref(),
+        Some("pkcs11:ops-signer (MW_SIGNER)")
+    );
+    assert_eq!(report.public_key.as_deref(), Some(OURS));
+    // A bare hex line is still a public key; prose is not.
+    let bare = ctl::parse_signer(&format!("/home/op/payload.key\n{OURS}\n"));
+    assert_eq!(bare.named.as_deref(), Some("/home/op/payload.key"));
+    assert_eq!(bare.public_key.as_deref(), Some(OURS));
+    assert_eq!(ctl::parse_signer("signer: none\n").public_key, None);
 }
 
 /// AL-BRD-07. The whole command against a real `mw-posix-node`: the C5
@@ -395,7 +572,9 @@ fn board_deploy_runs_tc1_over_a_serial_port() {
     let mut rig = Rig::deploy(&image_dir, true).expect("the C5 rig");
     let opts = SerialDeploy {
         port: rig.host_pty.clone(),
-        key: rig.run_dir.join("dev.key"),
+        // The rig's throwaway key, named explicitly: a test owns its key
+        // and never reaches for the operator's default signer.
+        signer: Signer::KeyFile(rig.run_dir.join("dev.key")),
         scenario: "tc1_nominal".to_owned(),
         images: Some(images),
         evidence_out: Some(rig.run_dir.join("copy/evidence.json")),

@@ -182,9 +182,16 @@ pub enum HilError {
         port: PathBuf,
         /// The pinned key as the board reported it.
         pinned: String,
-        /// The key file this deploy was given.
-        key: PathBuf,
+        /// The signer this deploy would sign with, as shown to the
+        /// operator (a key file, `pkcs11:<LABEL>`, or mwctl's default).
+        signer: String,
     },
+    /// No signer flag was given and `mwctl signer` says there is no
+    /// default signer. Carries `mwctl`'s own words.
+    NoSigner(String),
+    /// No signer flag was given and this `mwctl` predates `mwctl signer`,
+    /// so it cannot say what its default signer is.
+    SignerUnsupported(PathBuf),
 }
 
 impl fmt::Display for HilError {
@@ -288,17 +295,42 @@ impl fmt::Display for HilError {
                  `just provision udev` there.",
                 port.display()
             ),
-            HilError::PinnedElsewhere { port, pinned, key } => write!(
+            HilError::PinnedElsewhere {
+                port,
+                pinned,
+                signer,
+            } => write!(
                 f,
-                "the board on {} has already pinned a payload signing key that is not {}:\n\
+                "the board on {} has already pinned a payload signing key that is not the one \
+                 this deploy signs with ({signer}):\n\
                  \x20 pinned: {pinned}\n\
-                 next: pass the key it was claimed with (`--key <that file>`; `mwctl key pub \
-                 <file>` prints a file's public key to compare). To pin a new key the old \
-                 record has to go, which needs presence, not a signature: in ../middleware \
-                 `just provision erase <index>` where the board supports it, or on a Linux \
-                 board stop mw-posix-node and delete the trust record in its state directory.",
-                port.display(),
-                key.display()
+                 next: sign with the key it was claimed with (`--key <that file>`, `--pkcs11 \
+                 <LABEL>`, or MW_SIGNER; `mwctl key pub <file>` and `mwctl signer` print a \
+                 public key to compare). To pin a new key the old record has to go, which \
+                 needs presence, not a signature: in ../middleware `just provision erase \
+                 <index>` where the board supports it, or on a Linux board stop mw-posix-node \
+                 and delete the trust record in its state directory.",
+                port.display()
+            ),
+            HilError::NoSigner(said) => {
+                write!(
+                    f,
+                    "no payload signer: set MW_SIGNER=pkcs11:<LABEL> (or a key file), or pass \
+                     --key/--pkcs11"
+                )?;
+                if said.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, "\n  `mwctl signer` said: {said}")
+                }
+            }
+            HilError::SignerUnsupported(mwctl) => write!(
+                f,
+                "no signer flag was given, and {} is too old to name a default signer: it has \
+                 no `signer` command, so MW_SIGNER and its config file mean nothing to it. \
+                 Pass --key <KEYFILE> or --pkcs11 <LABEL>, or update mwctl (in ../middleware: \
+                 `cargo build -p mwctl`).",
+                mwctl.display()
             ),
         }
     }
@@ -456,9 +488,9 @@ pub struct RemoteDeploy {
     pub router: String,
     /// The mesh identity directory (`ca`, `cert`, `key`).
     pub creds: PathBuf,
-    /// The payload signing key `mwctl` signs the bind, commit and start
-    /// with (an Ed25519 seed from `mwctl key new`, or a P-256 file).
-    pub key: PathBuf,
+    /// Who signs the bind, commit and start: mwctl's default signer, or a
+    /// `--key` / `--pkcs11` override (`ctl::Signer`).
+    pub signer: ctl::Signer,
     /// The reference scenario to run.
     pub scenario: String,
     /// A prebuilt `aluda build -o` root, or `None` to build.
@@ -489,9 +521,11 @@ pub struct RemoteDeploy {
 /// 3. the credentials directory is complete and the chain has its issuing
 ///    CA — before any connection (AL-FLT-09);
 /// 4. the certificate's CN is read, so a later denial can name it;
-/// 5. the node is reached and *identifies itself*; a failure here is
+/// 5. the signer is resolved — with no flag, `mwctl signer` must name
+///    one, or the deploy stops here before the node is asked anything;
+/// 6. the node is reached and *identifies itself*; a failure here is
 ///    classified into router / operator / node (AL-FLT-06/07/08);
-/// 6. the node is already claimed — otherwise the remedy is named and
+/// 7. the node is already claimed — otherwise the remedy is named and
 ///    nothing is attempted over the mesh (`docs/fleet-rung.md` §4).
 ///
 /// Only then does the shared deploy sequence run.
@@ -509,6 +543,7 @@ pub fn deploy_remote(opts: &RemoteDeploy) -> Result<HilOutcome, HilError> {
     let link = mesh::mesh_link(&opts.router, &creds, &opts.node_id);
     // No local node log: a remote node's log is not ours to read.
     let ctl = Ctl::new(tools.mwctl.clone(), link.clone(), None);
+    let signer = ctl::signer_facts(&ctl, &opts.signer)?;
     let node = mesh::reach(&ctl, &creds, &cert)?;
     if !node.trust.claimed {
         return Err(HilError::Unclaimed(opts.node_id.clone()));
@@ -523,7 +558,7 @@ pub fn deploy_remote(opts: &RemoteDeploy) -> Result<HilOutcome, HilError> {
     let plan = DeployPlan {
         image_dir: &image.dir,
         binding: &binding,
-        key: &opts.key,
+        signer: &opts.signer,
         binding_version: now,
         upload_version: now,
         // Never over the mesh: see DeployPlan::claim.
@@ -555,6 +590,7 @@ pub fn deploy_remote(opts: &RemoteDeploy) -> Result<HilOutcome, HilError> {
         upload_version: now,
         binding: binding.clone(),
         operator: Some(cert),
+        signer: Some(signer),
         tools,
     };
     // A scratch directory for this run's copy of the record; the mirror

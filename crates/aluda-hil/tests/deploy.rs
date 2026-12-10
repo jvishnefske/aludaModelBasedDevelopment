@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use aluda_hil::ctl::{
-    self, Ctl, DeployPlan, NODE_STATUS_KEY, parse_binding, parse_info, parse_node_status,
+    self, Ctl, DeployPlan, NODE_STATUS_KEY, Signer, parse_binding, parse_info, parse_node_status,
     parse_trust, run_deploy,
 };
 use aluda_hil::link::CtlLink;
@@ -131,6 +131,7 @@ fn deploy_sequence_is_key_claim_bind_upload_then_running() {
     std::fs::create_dir_all(&image_dir).unwrap();
     std::fs::write(image_dir.join("payload.wasm"), b"\0asm").unwrap();
     let key = dir.join("dev.key");
+    let signer = Signer::KeyFile(key.clone());
 
     // ---- C5, over a PTY, with the claim.
     let ctl = Ctl::new(
@@ -142,7 +143,7 @@ fn deploy_sequence_is_key_claim_bind_upload_then_running() {
     let plan = DeployPlan {
         image_dir: &image_dir,
         binding: &local,
-        key: &key,
+        signer: &signer,
         binding_version: 7,
         upload_version: 8,
         claim: true,
@@ -209,6 +210,77 @@ fn deploy_sequence_is_key_claim_bind_upload_then_running() {
         "a C6 deploy must not claim over the mesh"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// AL-SGN-04. Whatever names the signer is passed through unchanged
+/// wherever a key flag goes — `trust claim`, `bind` and `upload` — and
+/// nothing else in the sequence moves: `--pkcs11 <LABEL>` as
+/// `--pkcs11 <LABEL>`, and mwctl's default signer as no flag at all, so
+/// `mwctl` resolves `MW_SIGNER` or its config file from the environment
+/// it inherits.
+#[test]
+fn deploy_sequence_passes_the_signer_through() {
+    let _exec = exec_stub_lock();
+    let dir = scratch("signer");
+    let mwctl = fake_mwctl(&dir, "running", "a1da000000000001");
+    let image_dir = dir.join("images/default");
+    std::fs::create_dir_all(&image_dir).unwrap();
+    std::fs::write(image_dir.join("payload.wasm"), b"\0asm").unwrap();
+    let wasm = ctl::path_str(&image_dir.join("payload.wasm"));
+    let port = "--port /tmp/host.pty --timeout 2000";
+    let ctl = Ctl::new(mwctl, CtlLink::serial(Path::new("/tmp/host.pty")), None);
+    let local = Binding::local();
+    let mut none = || None;
+
+    for (signer, flag) in [
+        (
+            Signer::Pkcs11("ops-signer".to_owned()),
+            " --pkcs11 ops-signer",
+        ),
+        (Signer::MwctlDefault, ""),
+    ] {
+        let _ = std::fs::remove_file(dir.join("argv"));
+        let plan = DeployPlan {
+            image_dir: &image_dir,
+            binding: &local,
+            signer: &signer,
+            binding_version: 7,
+            upload_version: 8,
+            claim: true,
+        };
+        run_deploy(&ctl, &plan, &mut none).expect("the sequence");
+        assert_eq!(
+            recorded(&dir),
+            vec![
+                format!("{port} info"),
+                format!("{port} trust claim{flag}"),
+                format!(
+                    "{port} bind {wasm} pose=key:robot/pose goal=key:robot/goal \
+                     wheels=key:robot/wheels{flag} --version 7"
+                ),
+                format!("{port} upload {wasm}{flag} --version 8 --start"),
+                format!("{port} info"),
+            ],
+            "{signer:?}"
+        );
+    }
+    // The flags each signer contributes, and how a record names it.
+    assert_eq!(
+        Signer::KeyFile("/k".into()).flags(),
+        vec!["--key".to_owned(), "/k".to_owned()]
+    );
+    assert_eq!(Signer::KeyFile("/k".into()).source(), "explicit --key");
+    assert_eq!(
+        Signer::Pkcs11("ops".to_owned()).flags(),
+        vec!["--pkcs11".to_owned(), "ops".to_owned()]
+    );
+    assert_eq!(
+        Signer::Pkcs11("ops".to_owned()).source(),
+        "explicit --pkcs11"
+    );
+    assert!(Signer::MwctlDefault.flags().is_empty());
+    assert_eq!(Signer::MwctlDefault.source(), "mwctl default signer");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -454,7 +526,7 @@ fn deploy_remote_refuses_a_malformed_node_id_first() {
         // Deliberately absent: if the order were wrong, this would be the
         // error instead.
         creds: PathBuf::from("/nonexistent/creds"),
-        key: PathBuf::from("/nonexistent/key"),
+        signer: Signer::KeyFile(PathBuf::from("/nonexistent/key")),
         scenario: "tc1_nominal".to_owned(),
         images: Some(PathBuf::from("/nonexistent/images")),
         evidence_out: None,
@@ -515,6 +587,14 @@ fn every_error_names_a_remedy() {
         (
             HilError::Creds(PathBuf::from("/creds"), "no ca file".to_owned()),
             "/creds",
+        ),
+        (
+            HilError::NoSigner(String::new()),
+            "MW_SIGNER=pkcs11:<LABEL>",
+        ),
+        (
+            HilError::SignerUnsupported(PathBuf::from("/bin/mwctl")),
+            "cargo build -p mwctl",
         ),
     ];
     for (err, remedy) in cases {
