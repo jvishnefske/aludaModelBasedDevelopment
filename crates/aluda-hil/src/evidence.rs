@@ -29,6 +29,11 @@
 //!
 //! The attributable operator identity is `trust.pinned_key`: the payload
 //! signing key the node itself pinned and verifies every deploy against.
+//! Beside it, `signer` says how this deploy named its signer — an explicit
+//! `--key` or `--pkcs11`, or mwctl's default signer (`MW_SIGNER` or its
+//! config) — and the public key `mwctl` reported for it (`key pub`, or
+//! `mwctl signer`). That is what the tool was told to sign with; whether
+//! the node accepted it is `trust.pinned_key`'s to say.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -83,6 +88,10 @@ pub struct RunFacts {
     /// The certificate this tool presented to the router, when there was
     /// one. Self-asserted; see the module docs.
     pub operator: Option<OperatorCert>,
+    /// Who signed, and how that signer was named. `None` where the run
+    /// does not record it (the C5 bench rig, which signs with its own
+    /// throwaway key).
+    pub signer: Option<crate::ctl::SignerFacts>,
     /// Tool paths and provenance.
     pub tools: MiddlewareTools,
 }
@@ -214,6 +223,16 @@ pub fn build(
                     the attributable identity is trust.pinned_key",
         })
     });
+    let signer = facts.signer.as_ref().map(|s| {
+        json!({
+            "source": s.source,
+            "named": s.named,
+            "public_key": s.public_key,
+            "attributable_identity": "trust.pinned_key: the key the node pinned and verified \
+                                      this deploy against; this block is what mwctl was told \
+                                      to sign with",
+        })
+    });
     let trust = facts.trust.as_ref().map(|t| {
         json!({
             "claimed": t.claimed,
@@ -246,6 +265,7 @@ pub fn build(
         },
         "operator": operator,
         "trust": trust,
+        "signer": signer,
         "middleware": {
             "git_describe": facts.tools.describe(),
             "git_commit": facts.tools.commit(),

@@ -20,7 +20,7 @@ use middleware::zenoh::{SessionConfig, ZenohTransport};
 
 use crate::HilError;
 use crate::binding::Binding;
-use crate::ctl::{Ctl, DeployPlan, NodeInfo, path_str, run_deploy};
+use crate::ctl::{Ctl, DeployPlan, NodeInfo, Signer, path_str, run_deploy};
 use crate::evidence::RunFacts;
 use crate::link::CtlLink;
 
@@ -406,10 +406,13 @@ impl Rig {
         let ctl = rig.ctl();
         ctl.run_global(&["key", "new", &path_str(&key)])?;
 
+        // The rig's own throwaway key, named explicitly: a test owns its
+        // key and never signs with the operator's default signer.
+        let signer = Signer::KeyFile(key);
         let plan = DeployPlan {
             image_dir,
             binding: &rig.binding,
-            key: &key,
+            signer: &signer,
             binding_version: rig.binding_version,
             upload_version: rig.upload_version,
             // The PTY is this rig's physical presence: claiming over it is
@@ -461,6 +464,7 @@ impl Rig {
             upload_version: self.upload_version,
             binding: self.binding.clone(),
             operator: None,
+            signer: None,
             tools: self.tools.clone(),
         }
     }

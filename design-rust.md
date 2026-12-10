@@ -92,13 +92,18 @@ sections from being confused.
 - [x] AL-FLT-09 a credentials dir missing `ca`, `cert` or `key` is reported before any connection attempt — fleet_incomplete_credentials_are_caught_early
 - [x] AL-FLT-10 a `mwctl` built without the zenoh feature is detected before a target is called reachable — fleet_requires_a_zenoh_capable_mwctl
 - [x] AL-FLT-11 the remote rig's node id is discovered, never defaulted — fleet_node_id_is_not_defaulted
-- [x] AL-BRD-01 `aluda deploy --port <TTY> --key <KEYFILE>` selects the serial-cable form, the mesh form is unchanged beside it, and the two do not mix — deploy_port_selects_the_board_form
+- [x] AL-BRD-01 `aluda deploy --port <TTY>` selects the serial-cable form, the mesh form is unchanged beside it, and the two do not mix — deploy_port_selects_the_board_form
 - [x] AL-BRD-02 a deploy that names neither form, or half of one, is answered with both forms and where each value comes from — deploy_without_a_target_names_both_forms
 - [x] AL-BRD-03 the trust step is decided by the board's own record: claim when unclaimed (making the key only if the file is missing), go on when it pinned this key, stop when it pinned another; the signed version always exceeds the board's last — board_trust_step_is_decided_by_the_boards_own_record
 - [x] AL-BRD-04 every failure a board deploy stops on names the next command, and progress lines are numbered out of five — board_messages_name_the_next_command
 - [x] AL-BRD-05 on an unclaimed board the `mwctl` sequence is info, trust info, key new, trust claim, then the C5 bind and upload on the C5 argv — board_deploy_claims_an_unclaimed_board_then_uploads
 - [x] AL-BRD-06 a board already pinned to this key is never re-claimed and the key file never rewritten; a board pinned to another key stops before bind or upload; an absent port stops before `mwctl` runs — board_deploy_never_reclaims_and_stops_on_a_foreign_key
 - [x] AL-BRD-07 the whole `--port` deploy runs TC-1 against a real posix-node over a serial device and writes a record labelled `serial-tty` under its own name (a PTY stands in for the cable; timing over a real 115200-baud line is not covered) — board_deploy_runs_tc1_over_a_serial_port
+- [x] AL-SGN-01 the payload signer is named once, to `mwctl`: `aluda deploy` with neither `--key` nor `--pkcs11` uses mwctl's default signer (`MW_SIGNER`, else its config), either flag overrides it for one deploy, and both together are a usage error — deploy_signer_is_named_once
+- [x] AL-SGN-02 with no signer flag a deploy runs `mwctl signer` first and refuses before reaching the node when none is configured, or when the `mwctl` predates the command, naming the remedy — deploy_without_a_signer_refuses_before_reaching_the_node
+- [x] AL-SGN-03 with mwctl's default signer no key flag reaches any `mwctl` verb, nothing is created, and the board's trust step compares its pinned key with the public key `mwctl signer` reports — board_deploy_with_the_default_signer_passes_no_key_flag
+- [x] AL-SGN-04 `--pkcs11 <LABEL>` is passed through as `--pkcs11 <LABEL>` wherever `--key` goes, and the default signer as no flag, with the verb sequence otherwise unchanged — deploy_sequence_passes_the_signer_through
+- [x] AL-SGN-05 the evidence record names the signer's source (`--key`, `--pkcs11` or mwctl default) and the public key `mwctl` reported, and keeps `trust.pinned_key` as the attributable identity — evidence_records_who_signed
 - [x] AL-WEB-01 producing a deployable image runs with no filesystem and no subprocess — image_production_is_pure
 - [x] AL-WEB-02 the pure half of the payload pipeline builds for wasm32-unknown-unknown (opt-in: `ALUDA_WASM32_CHECK=1`, set by the `Wasm + app` job; skips with a printed reason elsewhere) — payload_image_builds_for_wasm32
 - [x] AL-WEB-03 an image produced by patching the template is byte-identical to a compiler build of the same parameters — template_patching_equals_a_baked_build

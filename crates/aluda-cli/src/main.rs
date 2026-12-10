@@ -105,14 +105,13 @@ enum Cmd {
     /// Deploy a signed payload to a node, run a reference scenario against
     /// it and write an evidence record. Two forms:
     ///
-    ///   aluda deploy --port <TTY> --key <KEYFILE>
+    ///   aluda deploy --port <TTY>
     ///       a board on a USB serial cable. Five steps, each reported as it
-    ///       completes: reach the board, pin the key (a new key file is
-    ///       made if <KEYFILE> does not exist and the board is unclaimed),
-    ///       bind + upload + start, run the scenario over the cable, judge.
-    ///       In ../middleware, `just discover usb` names the port.
+    ///       completes: reach the board, pin the key, bind + upload +
+    ///       start, run the scenario over the cable, judge. In
+    ///       ../middleware, `just discover usb` names the port.
     ///
-    ///   aluda deploy --node <ID> --creds <DIR> --key <KEYFILE> [--router <LOCATOR>]
+    ///   aluda deploy --node <ID> --creds <DIR> [--router <LOCATOR>]
     ///       a remote node through a mutual-TLS mesh router (rung C6), or a
     ///       fleet: repeat --node (or a comma-separated list) and confirm
     ///       the count with --confirm-nodes N. No
@@ -120,6 +119,16 @@ enum Cmd {
     ///       The node must already have pinned the key — claiming is out of
     ///       band by design (docs/fleet-rung.md §4), which is what the
     ///       --port form does over the cable.
+    ///
+    /// aluda never signs; mwctl does, with the signer named once for it:
+    ///
+    ///   export MW_SIGNER=pkcs11:<LABEL>     (or a key file path; or
+    ///                                        signer = "..." in ~/.config/mwctl/config.toml)
+    ///   mwctl signer                        the signer in effect and its public key
+    ///
+    /// With no --key and no --pkcs11 a deploy runs `mwctl signer` first and
+    /// stops, before reaching the node, if there is none. --key <KEYFILE>
+    /// or --pkcs11 <LABEL> overrides it for one deploy.
     #[cfg(feature = "deploy")]
     #[command(verbatim_doc_comment)]
     Deploy {
@@ -152,10 +161,15 @@ enum Cmd {
         /// CA) and `key`, PEM.
         #[arg(long)]
         creds: Option<std::path::PathBuf>,
-        /// The payload signing key (`mwctl key new`), which is NOT the
-        /// mesh identity key. With --port, created if it does not exist.
-        #[arg(long)]
+        /// Sign with this payload signing key file (`mwctl key new`) instead
+        /// of mwctl's default signer. NOT the mesh identity key. With
+        /// --port, created if it does not exist and the board is unclaimed.
+        #[arg(long, value_name = "KEYFILE")]
         key: Option<std::path::PathBuf>,
+        /// Sign with this key in a PKCS#11 token instead of mwctl's default
+        /// signer. Not with --key.
+        #[arg(long, value_name = "LABEL", conflicts_with = "key")]
+        pkcs11: Option<String>,
         /// Reference scenario to run against the node.
         #[arg(long, default_value = "tc1_nominal")]
         scenario: String,
@@ -177,16 +191,22 @@ const DEPLOY_FORMS: &str = "\
 aluda deploy takes one of two forms:
 
   a board on a USB serial cable (reach, pin the key, upload, run, judge):
-      aluda deploy --port <TTY> --key <KEYFILE>
+      aluda deploy --port <TTY> [--key <KEYFILE> | --pkcs11 <LABEL>]
     <TTY>      the board's serial port; in ../middleware, `just discover usb` names it
-    <KEYFILE>  the payload signing key; made for you if the file does not exist
 
   a remote node through the mesh router (rung C6):
-      aluda deploy --node <ID> --creds <DIR> --key <KEYFILE> [--router tls/<host>:<port>]
+      aluda deploy --node <ID> --creds <DIR> [--key <KEYFILE> | --pkcs11 <LABEL>] \
+[--router tls/<host>:<port>]
     <ID>       the node's 16 hex digits, as `mwctl info` prints them; repeat --node
                (or list them, comma-separated) for a fleet, with --confirm-nodes <N>
     <DIR>      the mesh identity directory (ca, cert, key) from `mwctl enroll`
-    --router   defaults to $MW_ZENOH_ROUTER";
+    --router   defaults to $MW_ZENOH_ROUTER
+
+  the payload signer is mwctl's, named once:
+      export MW_SIGNER=pkcs11:<LABEL>   (or a key file; or signer = \"...\" in ~/.config/mwctl/config.toml)
+      mwctl signer                      shows the signer in effect and its public key
+    --key <KEYFILE>   sign with this key file instead; with --port, made if it does not exist
+    --pkcs11 <LABEL>  sign with this token key instead";
 
 /// Which node `aluda deploy` was pointed at.
 #[cfg(feature = "deploy")]
@@ -219,6 +239,7 @@ struct DeployArgs {
     router: Option<String>,
     creds: Option<std::path::PathBuf>,
     key: Option<std::path::PathBuf>,
+    pkcs11: Option<String>,
     scenario: String,
     images: Option<std::path::PathBuf>,
     out: Option<std::path::PathBuf>,
@@ -230,13 +251,22 @@ struct DeployArgs {
 #[cfg(feature = "deploy")]
 fn deploy_target(a: DeployArgs, env_router: Option<String>) -> Result<DeployTarget, String> {
     let missing = |what: &str| format!("error: {what}\n\n{DEPLOY_FORMS}");
-    let Some(key) = a.key else {
-        return Err(missing("no --key <KEYFILE>"));
+    // Neither flag is the common case: mwctl's own default signer.
+    let signer = match (a.key, a.pkcs11) {
+        (Some(key), None) => aluda_hil::ctl::Signer::KeyFile(key),
+        (None, Some(label)) => aluda_hil::ctl::Signer::Pkcs11(label),
+        (None, None) => aluda_hil::ctl::Signer::MwctlDefault,
+        // clap refuses this first; kept so the function is total.
+        (Some(_), Some(_)) => {
+            return Err(missing(
+                "--key and --pkcs11 name two signers; pass one, or neither for mwctl's",
+            ));
+        }
     };
     if let Some(port) = a.port {
         return Ok(DeployTarget::Board(aluda_hil::SerialDeploy {
             port,
-            key,
+            signer,
             scenario: a.scenario,
             images: a.images,
             evidence_out: a.out,
@@ -252,7 +282,7 @@ fn deploy_target(a: DeployArgs, env_router: Option<String>) -> Result<DeployTarg
                     node_id: String::new(),
                     router,
                     creds,
-                    key,
+                    signer,
                     scenario: a.scenario,
                     images: a.images,
                     evidence_out: a.out,
@@ -289,6 +319,7 @@ fn main() -> ExitCode {
             router,
             creds,
             key,
+            pkcs11,
             scenario,
             images,
             out,
@@ -300,6 +331,7 @@ fn main() -> ExitCode {
                 router,
                 creds,
                 key,
+                pkcs11,
                 scenario,
                 images,
                 out,
@@ -1070,6 +1102,7 @@ fn cmd_build(output: &std::path::Path) -> ExitCode {
 #[cfg(all(test, feature = "deploy"))]
 mod deploy_args {
     use super::*;
+    use aluda_hil::ctl::Signer;
 
     fn target(argv: &[&str], env_router: Option<&str>) -> Result<DeployTarget, String> {
         let mut all = vec!["aluda", "deploy"];
@@ -1083,6 +1116,7 @@ mod deploy_args {
                 router,
                 creds,
                 key,
+                pkcs11,
                 scenario,
                 images,
                 out,
@@ -1094,6 +1128,7 @@ mod deploy_args {
                     router,
                     creds,
                     key,
+                    pkcs11,
                     scenario,
                     images,
                     out,
@@ -1104,14 +1139,14 @@ mod deploy_args {
         }
     }
 
-    /// AL-BRD-01. `--port` and `--key` are the whole of the board form, and
-    /// the mesh form is unchanged beside it.
+    /// AL-BRD-01. `--port` is the whole of the board form, and the mesh
+    /// form is unchanged beside it.
     #[test]
     fn deploy_port_selects_the_board_form() {
         match target(&["--port", "/dev/ttyUSB1", "--key", "k"], None) {
             Ok(DeployTarget::Board(b)) => {
                 assert_eq!(b.port, std::path::PathBuf::from("/dev/ttyUSB1"));
-                assert_eq!(b.key, std::path::PathBuf::from("k"));
+                assert_eq!(b.signer, Signer::KeyFile("k".into()));
                 assert_eq!(b.scenario, "tc1_nominal");
             }
             other => panic!("not the board form: {other:?}"),
@@ -1119,14 +1154,11 @@ mod deploy_args {
         // A router in the environment does not turn a --port deploy into a
         // mesh one.
         assert!(matches!(
-            target(
-                &["--port", "/dev/ttyUSB1", "--key", "k"],
-                Some("tls/r.example.com:7447")
-            ),
+            target(&["--port", "/dev/ttyUSB1"], Some("tls/r.example.com:7447")),
             Ok(DeployTarget::Board(_))
         ));
         match target(
-            &["--node", "0a1b2c3d4e5f6071", "--creds", "c", "--key", "k"],
+            &["--node", "0a1b2c3d4e5f6071", "--creds", "c"],
             Some("tls/r.example.com:7447"),
         ) {
             Ok(DeployTarget::Remote(r)) => {
@@ -1155,27 +1187,64 @@ mod deploy_args {
     #[test]
     fn deploy_without_a_target_names_both_forms() {
         for (argv, what) in [
-            (vec![], "no --key"),
+            (vec![], "neither --port <TTY> nor --node <ID>"),
             (vec!["--key", "k"], "neither --port <TTY> nor --node <ID>"),
-            (vec!["--key", "k", "--node", "0a1b2c3d4e5f6071"], "--creds"),
-            (vec!["--key", "k", "--creds", "c"], "--node"),
+            (vec!["--node", "0a1b2c3d4e5f6071"], "--creds"),
+            (vec!["--pkcs11", "ops", "--creds", "c"], "--node"),
         ] {
             let err = target(&argv, None).expect_err("an incomplete deploy");
             assert!(err.contains(what), "{argv:?}: {err}");
             for form in [
-                "aluda deploy --port <TTY> --key <KEYFILE>",
-                "aluda deploy --node <ID> --creds <DIR> --key <KEYFILE>",
+                "aluda deploy --port <TTY> [--key <KEYFILE> | --pkcs11 <LABEL>]",
+                "aluda deploy --node <ID> --creds <DIR> [--key <KEYFILE> | --pkcs11 <LABEL>]",
                 "just discover usb",
+                "MW_SIGNER=pkcs11:<LABEL>",
+                "mwctl signer",
             ] {
                 assert!(err.contains(form), "{argv:?} does not show {form:?}: {err}");
             }
         }
         // The mesh form with no router still says exactly that.
-        let err = target(
-            &["--node", "0a1b2c3d4e5f6071", "--creds", "c", "--key", "k"],
-            None,
-        )
-        .expect_err("no router");
+        let err =
+            target(&["--node", "0a1b2c3d4e5f6071", "--creds", "c"], None).expect_err("no router");
         assert!(err.contains("MW_ZENOH_ROUTER"), "{err}");
+    }
+
+    /// AL-SGN-01. The signer is named once, to mwctl: with neither flag a
+    /// deploy of either form asks for mwctl's default signer, `--key` and
+    /// `--pkcs11` each override it for one deploy, and naming both is a
+    /// usage error.
+    #[test]
+    fn deploy_signer_is_named_once() {
+        let board = |argv: &[&str]| match target(argv, None) {
+            Ok(DeployTarget::Board(b)) => b.signer,
+            other => panic!("{argv:?}: not the board form: {other:?}"),
+        };
+        let remote = |argv: &[&str]| match target(argv, Some("tls/r.example.com:7447")) {
+            Ok(DeployTarget::Remote(r)) => r.template.signer,
+            other => panic!("{argv:?}: not the mesh form: {other:?}"),
+        };
+        let port = ["--port", "/dev/ttyUSB1"];
+        let mesh = ["--node", "0a1b2c3d4e5f6071", "--creds", "c"];
+
+        assert_eq!(board(&port), Signer::MwctlDefault);
+        assert_eq!(remote(&mesh), Signer::MwctlDefault);
+        for (extra, want) in [
+            (["--key", "k"], Signer::KeyFile("k".into())),
+            (
+                ["--pkcs11", "ops-signer"],
+                Signer::Pkcs11("ops-signer".to_owned()),
+            ),
+        ] {
+            assert_eq!(board(&[&port[..], &extra[..]].concat()), want);
+            assert_eq!(remote(&[&mesh[..], &extra[..]].concat()), want);
+        }
+
+        for base in [&port[..], &mesh[..]] {
+            let argv = [base, &["--key", "k", "--pkcs11", "ops-signer"][..]].concat();
+            let err = target(&argv, Some("tls/r.example.com:7447")).expect_err("two signers");
+            assert!(err.contains("cannot be used with"), "{err}");
+            assert!(err.contains("--pkcs11"), "{err}");
+        }
     }
 }

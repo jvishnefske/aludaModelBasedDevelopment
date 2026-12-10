@@ -527,7 +527,8 @@ impl MeshRig {
             node_id: self.node_id.clone(),
             router: self.endpoint.clone(),
             creds: self.tool_creds.clone(),
-            key: self.signing_key.clone(),
+            // The rig's own key, named explicitly: a test owns its key.
+            signer: aluda_hil::ctl::Signer::KeyFile(self.signing_key.clone()),
             scenario: scenario.to_owned(),
             images: None,
             evidence_out: None,

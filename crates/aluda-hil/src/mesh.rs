@@ -12,8 +12,9 @@
 //! * the **mesh TLS identity** ([`Creds`]): a P-256 key and a certificate
 //!   chain. It authenticates the transport to the *router* and signs
 //!   nothing the node sees;
-//! * the **payload signing key** (`--key`, passed through to `mwctl`): what
-//!   the node verifies every deploy against, pinned by a claim;
+//! * the **payload signing key** (`mwctl`'s signer — `MW_SIGNER`, or a
+//!   `--key`/`--pkcs11` override passed through): what the node verifies
+//!   every deploy against, pinned by a claim;
 //! * the OIDC session: not touched here at all. `mwctl enroll` used it to
 //!   get the certificate; this module only reads files.
 //!

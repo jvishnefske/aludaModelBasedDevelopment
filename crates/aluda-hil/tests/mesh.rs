@@ -392,6 +392,72 @@ fn fleet_node_id_is_not_defaulted() {
     );
 }
 
+/// AL-SGN-05. The record says who signed and how the signer was named —
+/// `--key`, `--pkcs11` or mwctl's default signer — with the public key
+/// `mwctl` reported for it, and says that the attributable identity is
+/// still the key the node pinned, not this block.
+#[test]
+fn evidence_records_who_signed() {
+    let golden = aluda_hil::load_golden(
+        &aluda_hil::workspace_root().join("golden/robot.toml"),
+        "tc1_nominal",
+    )
+    .expect("the golden");
+    let verdict = aluda_hil::judge(
+        &aluda_hil::HilMetrics {
+            final_error_m: golden.final_error_m,
+            time_to_within_2cm_s: golden.time_to_within_2cm_s,
+            path_length_m: golden.path_length_m,
+            n_lim: golden.n_lim,
+            wheel_limit_time_s: golden.wheel_limit_time_s,
+            final_heading_rad: golden.final_heading_rad,
+            min_distance_m: golden.min_distance_m,
+        },
+        &golden,
+        &C6_MESH,
+    );
+    let build = |facts: &aluda_hil::RunFacts| {
+        aluda_hil::evidence::build(
+            "tc1_nominal",
+            facts,
+            &sample_image(),
+            &golden,
+            &C6_MESH,
+            &verdict,
+            &aluda_hil::HilStats::default(),
+        )
+    };
+
+    let v = build(&sample_facts());
+    let signer = &v["signer"];
+    assert_eq!(signer["source"], "mwctl default signer", "{signer:#}");
+    assert_eq!(signer["named"], "pkcs11:ops-signer (MW_SIGNER)");
+    assert_eq!(signer["public_key"], "aa".repeat(32));
+    assert!(
+        signer["attributable_identity"]
+            .as_str()
+            .unwrap()
+            .contains("trust.pinned_key"),
+        "{signer:#}"
+    );
+
+    // An explicit key file whose public key was not read says so as null,
+    // never as a guess.
+    let mut facts = sample_facts();
+    facts.signer = Some(aluda_hil::ctl::SignerFacts {
+        source: "explicit --key",
+        named: "/home/op/payload.key".to_owned(),
+        public_key: None,
+    });
+    let v = build(&facts);
+    assert_eq!(v["signer"]["source"], "explicit --key");
+    assert!(v["signer"]["public_key"].is_null(), "{:#}", v["signer"]);
+
+    // A run that named no signer (none recorded) has a null block.
+    facts.signer = None;
+    assert!(build(&facts)["signer"].is_null());
+}
+
 /// AL-FLT-05. The evidence record's C6 fields, and the honesty of their
 /// names.
 ///
@@ -764,7 +830,7 @@ fn fleet_c6_uploads_and_starts_remotely() {
     let plan = aluda_hil::DeployPlan {
         image_dir: &image_dir,
         binding: &binding,
-        key: &rig.signing_key,
+        signer: &aluda_hil::ctl::Signer::KeyFile(rig.signing_key.clone()),
         binding_version: now,
         upload_version: now,
         // Never over the mesh.
@@ -1201,6 +1267,11 @@ fn sample_facts() -> aluda_hil::RunFacts {
             cn_asserted: "tool-example".to_owned(),
             cert_sha256: "22".repeat(32),
             chain_depth: 2,
+        }),
+        signer: Some(aluda_hil::ctl::SignerFacts {
+            source: "mwctl default signer",
+            named: "pkcs11:ops-signer (MW_SIGNER)".to_owned(),
+            public_key: Some("aa".repeat(32)),
         }),
         tools: MiddlewareTools::resolve().expect("middleware checkout"),
     }
