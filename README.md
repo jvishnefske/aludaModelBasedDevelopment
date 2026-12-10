@@ -48,27 +48,40 @@ cd ../middleware && just discover usb
 #      1  usb   /dev/ttyUSB1   linux-aarch64  26.11.21 ABI v10 payload empty
 
 # 3. deploy, run the scenario, get the verdict
-aluda deploy --port /dev/ttyUSB1 --key ~/.mesh/payload.key
+aluda deploy --port /dev/ttyUSB1
 ```
+
+The deploy is signed by `mwctl`'s signer, named once for every command:
+
+```bash
+export MW_SIGNER=pkcs11:<label>      # a key in a PKCS#11 token, or a key file path
+mwctl signer                         # the signer in effect, and its public key
+```
+
+`--key <KEYFILE>` or `--pkcs11 <LABEL>` overrides it for one deploy.
+With neither and no signer configured, `aluda deploy` stops before it
+reaches the board: `no payload signer: set MW_SIGNER=pkcs11:<LABEL> (or
+a key file), or pass --key/--pkcs11`.
 
 `aluda deploy --port` does what would otherwise be typed by hand, and
 prints each step as it completes:
 
 ```text
 [1/5] board: linux-aarch64 node 3d7c6d3c1795cd3f ABI v10 on /dev/ttyUSB1
-[2/5] trust: was unclaimed; made a new key and pinned it (/home/op/.mesh/payload.key)
+[2/5] trust: was unclaimed; pinned this key (mwctl default signer: pkcs11:<label> (MW_SIGNER))
 [3/5] payload: image set default (sha256 …) bound, uploaded and running, signed version 1796688000
 [4/5] scenario: tc1_nominal ran over /dev/ttyUSB1 at 115200 baud, 1500 wheels messages, 0 stale ticks
 [5/5] verdict: PASS against golden/robot.toml (C5 tolerances); evidence target/aluda-hil/evidence-c5-board-tc1_nominal.json
 ```
 
-The key in step 2 is the **payload signing key**. If the file does not
-exist and the board is unclaimed, it is made (`mwctl key new`) and pinned
-(`mwctl trust claim`) — the cable is the physical presence a claim needs.
-If the board has already pinned this key the step does nothing; if it has
-pinned another, the deploy stops there and says how to re-key. An
-existing key file is never overwritten. A failure at any step names the
-next command to run.
+The key in step 2 is the **payload signing key**. If the board is
+unclaimed it is pinned (`mwctl trust claim`) — the cable is the physical
+presence a claim needs. Given `--key <KEYFILE>` for a file that does not
+exist, the file is made first (`mwctl key new`); a token key or the
+default signer is never made for you. If the board has already pinned
+this key the step does nothing; if it has pinned another, the deploy
+stops there and says how to re-key. An existing key file is never
+overwritten. A failure at any step names the next command to run.
 
 This is the C5 deploy pointed at hardware: the same `mwctl` arguments,
 the same channel keys, the same image bytes and golden, judged with the
@@ -106,10 +119,11 @@ mwctl enroll --profile tool --cn tool-<name> \
       --p256 ~/.mesh/tool.key --out-dir ~/.mesh/tls
 cp ~/.mesh/tool.key ~/.mesh/tls/key                # enroll writes cert, ca, serial — not key
 
-# 2. once per node: the payload signing key, pinned with presence
-mwctl key new ~/.mesh/payload.key                  # a different key; see below
-#    then, with the node's serial cable plugged in (the section above):
-#      aluda deploy --port /dev/ttyUSB0 --key ~/.mesh/payload.key
+# 2. once per operator: the payload signing key, named once to mwctl
+export MW_SIGNER=pkcs11:<label>                    # a different key; see below
+#    once per node, pinned with presence: with the node's serial cable
+#    plugged in (the section above):
+#      aluda deploy --port /dev/ttyUSB0
 #    which pins the key (mwctl trust claim) and proves a deploy over the
 #    cable; or, as root on the node:
 #      mw-posix-node trust accept <fingerprint>
@@ -118,13 +132,13 @@ mwctl key new ~/.mesh/payload.key                  # a different key; see below
 export MW_ZENOH_ROUTER=tls/router.example.com:7447
 aluda deploy --node <kd240-node-id's 16 hex digits> \
              --creds ~/.mesh/tls \
-             --key ~/.mesh/payload.key \
              --scenario tc1_nominal
 ```
 
 Three keys do three different jobs and must not be confused: the **mesh
 TLS identity** (`--creds`) authenticates the transport to the *router*
-and signs nothing the node sees; the **payload signing key** (`--key`) is
+and signs nothing the node sees; the **payload signing key** (`MW_SIGNER`,
+or `--key`/`--pkcs11` for one deploy) is
 what the node verifies every deploy against, pinned by a claim; the
 **OIDC session** only ever gates certificate issuance. Claiming is
 deliberately out of band — `mwctl trust claim` is refused over the mesh

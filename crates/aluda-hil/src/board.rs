@@ -8,8 +8,8 @@
 //!
 //! ```text
 //! [1/5] board     mwctl --port <tty> info          it answers, on this ABI
-//! [2/5] trust     mwctl … trust info               unclaimed: key new (if the
-//!                 mwctl key new / trust claim      file is missing), then claim
+//! [2/5] trust     mwctl … trust info               unclaimed: key new (if a
+//!                 mwctl key new / trust claim      --key file is missing), then claim
 //! [3/5] payload   mwctl … bind, upload --start     signed with the pinned key
 //! [4/5] scenario  the plant loop, over the port    wall clock, Ts = 10 ms
 //! [5/5] verdict   judged against golden/robot.toml, evidence written
@@ -18,6 +18,13 @@
 //! Each step reports one line through the caller's `progress` sink as it
 //! completes, and each failure names the command that fixes it
 //! ([`HilError::BoardSilent`], [`HilError::PinnedElsewhere`]).
+//!
+//! The signer is `mwctl`'s default unless `--key` or `--pkcs11` overrides
+//! it ([`Signer`]). With the default, `mwctl signer` runs before step 1 —
+//! once the port is known to exist — so a missing signer stops the deploy
+//! before the board is asked anything ([`HilError::NoSigner`]). Only a
+//! `--key` file is ever created: a token key or a default signer is the
+//! operator's to provision.
 //!
 //! # What is shared with C5, and what is not
 //!
@@ -52,7 +59,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::binding::Binding;
-use crate::ctl::{Ctl, DeployPlan, NodeInfo, NodeTrust, parse_info, parse_trust, path_str};
+use crate::ctl::{
+    Ctl, DeployPlan, NodeInfo, NodeTrust, Signer, SignerFacts, parse_info, parse_trust, path_str,
+    public_of, signer_facts,
+};
 use crate::evidence::{ImageFacts, RunFacts};
 use crate::link::CtlLink;
 use crate::plant::run_plant;
@@ -77,9 +87,10 @@ pub struct SerialDeploy {
     /// The board's serial port (`/dev/ttyUSB1`, or a `/dev/serial/by-id`
     /// path). Never defaulted and never scanned for.
     pub port: PathBuf,
-    /// The payload signing key file. Created with `mwctl key new` when it
+    /// Who signs: mwctl's default signer, or a `--key` / `--pkcs11`
+    /// override. A `--key` file is created with `mwctl key new` when it
     /// does not exist **and** the board is unclaimed; never overwritten.
-    pub key: PathBuf,
+    pub signer: Signer,
     /// The reference scenario to run.
     pub scenario: String,
     /// A prebuilt `aluda build -o` root, or `None` to build.
@@ -184,15 +195,25 @@ fn unix_time() -> u64 {
         .unwrap_or(1)
 }
 
+/// The port is a device node that exists; nothing is run.
+fn port_present(port: &Path) -> Result<(), HilError> {
+    if port.exists() {
+        Ok(())
+    } else {
+        Err(HilError::BoardSilent {
+            port: port.to_path_buf(),
+            detail: "no such device".to_owned(),
+        })
+    }
+}
+
 /// Step 1: the board answers `info`, on this ABI.
 fn reach(ctl: &Ctl, port: &Path) -> Result<NodeInfo, HilError> {
     let silent = |detail: String| HilError::BoardSilent {
         port: port.to_path_buf(),
         detail,
     };
-    if !port.exists() {
-        return Err(silent("no such device".to_owned()));
-    }
+    port_present(port)?;
     // One board, already running: a poll budget would only delay the
     // remedy. A board still booting is the remedy's first line.
     let text = ctl.run(&["info"]).map_err(|e| silent(e.to_string()))?;
@@ -207,43 +228,56 @@ fn reach(ctl: &Ctl, port: &Path) -> Result<NodeInfo, HilError> {
     parse_info(&text)
 }
 
-/// Step 2: the board ends up having pinned `key`. Returns the trust state
-/// after the step, what was done (for the progress line) and the board's
-/// last accepted version.
+/// Step 2: the board ends up having pinned the signer's key. Returns the
+/// trust state after the step, what was done (for the progress line), the
+/// board's last accepted version and the signer's facts.
+///
+/// `resolved` is the default signer as `mwctl signer` already reported
+/// it (before step 1); the explicit signers are read here, as before.
 fn settle_trust(
     ctl: &Ctl,
     port: &Path,
-    key: &Path,
-) -> Result<(NodeTrust, &'static str, Option<u64>), HilError> {
+    signer: &Signer,
+    resolved: Option<SignerFacts>,
+) -> Result<(NodeTrust, &'static str, Option<u64>, SignerFacts), HilError> {
     let read = || -> Result<(NodeTrust, Option<u64>), HilError> {
         let text = ctl.run(&["trust", "info"])?;
         let trust = parse_trust(&text)
             .ok_or_else(|| HilError::Deploy(format!("unparseable trust info:\n{text}")))?;
         Ok((trust, last_version(&text)))
     };
-    let key_s = path_str(key);
-    let ours = if key.exists() {
-        Some(ctl.run_global(&["key", "pub", &key_s])?)
-    } else {
-        None
+    let mut facts = match resolved {
+        Some(facts) => facts,
+        None => signer_facts(ctl, signer)?,
     };
     let (trust, last) = read()?;
-    match trust_step(&trust, ours.as_deref()) {
-        TrustStep::AlreadyOurs => Ok((trust, "already pinned to this key", last)),
+    match trust_step(&trust, facts.public_key.as_deref()) {
+        TrustStep::AlreadyOurs => Ok((trust, "already pinned to this key", last, facts)),
         TrustStep::Elsewhere { pinned } => Err(HilError::PinnedElsewhere {
             port: port.to_path_buf(),
             pinned,
-            key: key.to_path_buf(),
+            signer: facts.shown(),
         }),
         TrustStep::Claim { create_key } => {
-            if create_key {
-                if let Some(parent) = key.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| HilError::Io(parent.to_path_buf(), e))?;
+            // Only a --key file is ever made (`create_key` is "no public
+            // key was read"); a token key or the default signer is the
+            // operator's to provision, so for those this only claims.
+            let made = match signer {
+                Signer::KeyFile(key) if create_key => {
+                    if let Some(parent) = key.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| HilError::Io(parent.to_path_buf(), e))?;
+                    }
+                    let out = ctl.run_global(&["key", "new", &path_str(key)])?;
+                    facts.public_key = public_of(&out);
+                    true
                 }
-                ctl.run_global(&["key", "new", &key_s])?;
-            }
-            ctl.run(&["trust", "claim", "--key", &key_s])?;
+                _ => false,
+            };
+            let flags = signer.flags();
+            let mut claim = vec!["trust", "claim"];
+            claim.extend(flags.iter().map(String::as_str));
+            ctl.run(&claim)?;
             let (after, last) = read()?;
             if !after.claimed {
                 return Err(HilError::Deploy(format!(
@@ -251,12 +285,12 @@ fn settle_trust(
                     port.display()
                 )));
             }
-            let what = if create_key {
+            let what = if made {
                 "was unclaimed; made a new key and pinned it"
             } else {
                 "was unclaimed; pinned this key"
             };
-            Ok((after, what, last))
+            Ok((after, what, last, facts))
         }
     }
 }
@@ -279,6 +313,8 @@ pub struct Deployed {
     pub binding: Binding,
     /// The image digest the board reported back (`mwctl binding`).
     pub confirmed_sha256: Option<String>,
+    /// Who signed, and how the signer was named.
+    pub signer: SignerFacts,
 }
 
 /// Steps 1–3, the ones that are `mwctl` and nothing else: reach the board,
@@ -297,6 +333,16 @@ pub fn deploy_steps(
 ) -> Result<Deployed, HilError> {
     let port = opts.port.display();
 
+    // With no signer flag, ask `mwctl signer` before the board: a deploy
+    // with nothing to sign with stops here, having asked the board nothing.
+    let resolved = match opts.signer {
+        Signer::MwctlDefault => {
+            port_present(&opts.port)?;
+            Some(signer_facts(ctl, &opts.signer)?)
+        }
+        _ => None,
+    };
+
     let info = reach(ctl, &opts.port)?;
     progress(&step_line(
         1,
@@ -308,10 +354,10 @@ pub fn deploy_steps(
         ),
     ));
 
-    let (trust, what, last) = settle_trust(ctl, &opts.port, &opts.key)?;
+    let (trust, what, last, signer) = settle_trust(ctl, &opts.port, &opts.signer, resolved)?;
     progress(&step_line(
         2,
-        &format!("trust: {what} ({})", opts.key.display()),
+        &format!("trust: {what} ({})", signer.shown()),
     ));
 
     let (scenario, image) = resolve_image(&opts.scenario, opts.images.as_deref())?;
@@ -320,7 +366,7 @@ pub fn deploy_steps(
     let plan = DeployPlan {
         image_dir: &image.dir,
         binding: &binding,
-        key: &opts.key,
+        signer: &opts.signer,
         binding_version: version,
         upload_version: version,
         // Step 2 already settled it, conditionally.
@@ -351,6 +397,7 @@ pub fn deploy_steps(
         image,
         binding,
         confirmed_sha256,
+        signer,
     })
 }
 
@@ -399,6 +446,7 @@ pub fn deploy_serial(
         upload_version: d.version,
         binding: d.binding.clone(),
         operator: None,
+        signer: Some(d.signer),
         tools,
     };
     // Under this workspace's own `target/`, not the shared temporary
