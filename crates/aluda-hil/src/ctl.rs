@@ -318,7 +318,9 @@ pub fn public_of(text: &str) -> Option<String> {
 /// For the default this is `mwctl signer`, a local command (no link
 /// prefix), so it runs before any node is reached. An `mwctl` that
 /// predates the command answers `unknown command`, which is reported as
-/// [`HilError::SignerUnsupported`] rather than as a missing signer. For
+/// [`HilError::SignerUnsupported`] rather than as a missing signer, and a
+/// named signer that cannot be opened (any status but 1) as the failing
+/// `mwctl` call rather than as a missing one. For
 /// `--pkcs11` it is `mwctl key pub --pkcs11 <LABEL>`; for `--key`, `mwctl
 /// key pub <KEYFILE>` when the file exists (a board deploy may still make
 /// it).
@@ -349,7 +351,11 @@ pub fn signer_facts(ctl: &Ctl, signer: &Signer) -> Result<SignerFacts, HilError>
                 Err(HilError::Mwctl { output, .. }) if output.contains("unknown command") => {
                     return Err(HilError::SignerUnsupported(ctl.mwctl.clone()));
                 }
-                Err(HilError::Mwctl { output, .. }) => {
+                // Status 1 is `mwctl signer`'s "none is named". Any other
+                // failure -- a named key file that is missing, a token that
+                // will not open -- is a signer that IS named and broken,
+                // and mwctl's own error says which; it is passed through.
+                Err(HilError::Mwctl { status, output, .. }) if status == "exit status: 1" => {
                     return Err(HilError::NoSigner(output.trim().to_owned()));
                 }
                 Err(e) => return Err(e),
