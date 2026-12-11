@@ -174,7 +174,8 @@ const IMAGE_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 /// new`, and answers `key pub` with [`OURS`]. `signer` prints
 /// `<dir>/signer.out` when there is one (a configured default signer),
 /// answers as an `mwctl` that predates the command when there is a
-/// `<dir>/signer.old`, and otherwise fails as `mwctl` does with no signer
+/// `<dir>/signer.old`, as one whose named key file is missing when there
+/// is a `<dir>/signer.bad`, and otherwise fails as `mwctl` does with no signer
 /// configured. Also a `<dir>/images` root with a `default` set and a
 /// `<dir>/port` to stand for the device node.
 fn fake_board(what: &str, trust: &str) -> (PathBuf, Ctl, SerialDeploy) {
@@ -196,7 +197,8 @@ fn fake_board(what: &str, trust: &str) -> (PathBuf, Ctl, SerialDeploy) {
          case \"$*\" in\n\
          \x20 signer) if [ -f {d}/signer.out ]; then cat {d}/signer.out; exit 0; fi\n\
          \x20   if [ -f {d}/signer.old ]; then echo \"mwctl: unknown command 'signer'\" >&2; exit 2; fi\n\
-         \x20   echo 'mwctl: no payload signer: pass --key or --pkcs11, or set MW_SIGNER' >&2; exit 1 ;;\n\
+         \x20   if [ -f {d}/signer.bad ]; then echo 'mwctl: /k/gone.key: No such file or directory (os error 2)' >&2; exit 5; fi\n\
+         \x20   echo 'mwctl: no signer is named: set MW_SIGNER (pkcs11:<LABEL> or a key file), or put signer = pkcs11:<LABEL> in {d}/config.toml; --key/--pkcs11 name one for one command' >&2; exit 1 ;;\n\
          \x20 'key new '*) : > \"$3\"; echo {OURS} ;;\n\
          \x20 'key pub '*) echo {OURS} ;;\n\
          \x20 *' trust info') cat {d}/trust ;;\n\
@@ -391,7 +393,10 @@ fn board_deploy_never_reclaims_and_stops_on_a_foreign_key() {
 /// What a configured `mwctl signer` prints: the signer in effect, where
 /// it came from, and its public key.
 fn configured_signer(public: &str) -> String {
-    format!("signer:     pkcs11:ops-signer (MW_SIGNER)\npublic key: {public}\n")
+    format!(
+        "signer:     pkcs11:ops-signer\nfrom:       MW_SIGNER\nkind:       ed25519\n\
+         public key: {public}\n"
+    )
 }
 
 /// AL-SGN-02. With no `--key` and no `--pkcs11`, the deploy asks
@@ -419,7 +424,7 @@ fn deploy_without_a_signer_refuses_before_reaching_the_node() {
         "{text}"
     );
     // mwctl's own words ride along.
-    assert!(text.contains("mwctl: no payload signer"), "{text}");
+    assert!(text.contains("mwctl: no signer is named"), "{text}");
     assert_eq!(recorded(&dir), vec!["signer".to_owned()]);
     assert!(lines.is_empty(), "{lines:?}");
 
@@ -439,6 +444,20 @@ fn deploy_without_a_signer_refuses_before_reaching_the_node() {
         assert!(text.contains(part), "no {part:?} in: {text}");
     }
     assert_eq!(recorded(&dir), vec!["signer".to_owned()]);
+
+    // ---- a signer that is named but cannot be opened is not "no signer":
+    // mwctl's own failure (status 5, the missing file) is reported as is.
+    std::fs::remove_file(dir.join("argv")).unwrap();
+    std::fs::remove_file(dir.join("signer.old")).unwrap();
+    std::fs::write(dir.join("signer.bad"), b"").unwrap();
+    let err = deploy_steps(&ctl, &opts, &mut |_: &str| {}).expect_err("a broken signer");
+    assert!(matches!(err, HilError::Mwctl { .. }), "{err:?}");
+    let text = err.to_string();
+    assert!(text.contains("/k/gone.key: No such file"), "{text}");
+    assert!(!text.contains("no payload signer"), "{text}");
+    assert_eq!(recorded(&dir), vec!["signer".to_owned()]);
+    std::fs::remove_file(dir.join("signer.bad")).unwrap();
+    std::fs::write(dir.join("signer.old"), b"").unwrap();
 
     // ---- the same check on the mesh link: `signer` is a local command, so
     // no link prefix, and nothing is asked of the node.
@@ -495,12 +514,12 @@ fn board_deploy_with_the_default_signer_passes_no_key_flag() {
         ]
     );
     assert_eq!(d.signer.source, "mwctl default signer");
-    assert_eq!(d.signer.named, "pkcs11:ops-signer (MW_SIGNER)");
+    assert_eq!(d.signer.named, "pkcs11:ops-signer");
     assert_eq!(d.signer.public_key.as_deref(), Some(OURS));
     assert_eq!(
         lines[1],
         "[2/5] trust: was unclaimed; pinned this key (mwctl default signer: \
-         pkcs11:ops-signer (MW_SIGNER))"
+         pkcs11:ops-signer)"
     );
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -534,10 +553,7 @@ fn board_deploy_with_the_default_signer_passes_no_key_flag() {
 
     // ---- `mwctl signer`'s output, as parsed.
     let report = ctl::parse_signer(&configured_signer(OURS));
-    assert_eq!(
-        report.named.as_deref(),
-        Some("pkcs11:ops-signer (MW_SIGNER)")
-    );
+    assert_eq!(report.named.as_deref(), Some("pkcs11:ops-signer"));
     assert_eq!(report.public_key.as_deref(), Some(OURS));
     // A bare hex line is still a public key; prose is not.
     let bare = ctl::parse_signer(&format!("/home/op/payload.key\n{OURS}\n"));
@@ -619,6 +635,129 @@ fn board_deploy_runs_tc1_over_a_serial_port() {
     );
     assert!(v.get("tolerances_c5").is_some());
     assert!(opts.evidence_out.as_ref().unwrap().is_file());
+
+    rig.keep = false;
+}
+
+/// A stand-in `mwctl` in `dir` that runs the real one at `mwctl` with a
+/// clean signer environment: no `MW_SIGNER` (nor the HIL's deprecated
+/// aliases), an empty config directory, and `MW_SIGNER=<signer>` when one
+/// is given. Each argv is appended to `<dir>/<name>.argv`.
+fn real_mwctl_with(dir: &Path, name: &str, mwctl: &Path, signer: Option<&str>) -> PathBuf {
+    let config = dir.join(format!("{name}.config"));
+    std::fs::create_dir_all(&config).unwrap();
+    let export = signer.map_or(String::new(), |s| format!("export MW_SIGNER='{s}'\n"));
+    let script = format!(
+        "#!/bin/sh\n\
+         unset MW_SIGNER MW_HIL_KEY MW_HIL_PKCS11\n\
+         export XDG_CONFIG_HOME='{}'\n\
+         {export}\
+         printf '%s\\n' \"$*\" >> '{}'\n\
+         exec '{}' \"$@\"\n",
+        config.display(),
+        dir.join(format!("{name}.argv")).display(),
+        mwctl.display(),
+    );
+    let path = dir.join(name);
+    std::fs::write(&path, script).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).unwrap();
+    path
+}
+
+/// AL-SGN-06. The default signer against the **real** `mwctl` and a real
+/// `mw-posix-node` (the C5 rig's, claimed with the rig's key): with
+/// `MW_SIGNER=file:<that key>` and no flag, `mwctl signer` is parsed for
+/// the key's public half, the board is found already pinned to it, and
+/// the bind and upload carry no key flag yet are accepted, so `mwctl`
+/// signed them with the signer it resolved itself. With nothing set, the
+/// real `mwctl signer` refuses and the deploy stops before the node.
+#[test]
+fn board_deploy_signs_with_the_real_mwctl_default_signer() {
+    let _exec = exec_stub_lock();
+    let tools = MiddlewareTools::resolve().expect("middleware checkout");
+    tools.ensure_built().expect("middleware binaries");
+    let root = aluda_hil::workspace_root();
+    let images =
+        aluda_sil::ensure_images(&root.join("target/aluda-hil/images")).expect("payload images");
+    let scenario = aluda_sim::robot::reference_scenarios()
+        .into_iter()
+        .find(|s| s.name == "tc1_nominal")
+        .expect("TC-1");
+    let image_dir = aluda_sil::image_dir_for(&images, &scenario).expect("TC-1's image");
+    let mut rig = Rig::deploy(&image_dir, true).expect("the C5 rig");
+    let key = rig.run_dir.join("dev.key");
+    let opts = SerialDeploy {
+        port: rig.host_pty.clone(),
+        signer: Signer::MwctlDefault,
+        scenario: "tc1_nominal".to_owned(),
+        images: Some(images),
+        evidence_out: None,
+    };
+
+    // ---- MW_SIGNER names the rig's key: no flag anywhere, and accepted.
+    let named = format!("file:{}", key.display());
+    let mwctl = real_mwctl_with(&rig.run_dir, "mwctl-env", &rig.tools.mwctl, Some(&named));
+    let ctl = Ctl::new(mwctl, CtlLink::serial(&rig.host_pty), None);
+    let mut lines = Vec::new();
+    let mut say = |l: &str| lines.push(l.to_owned());
+    let d = deploy_steps(&ctl, &opts, &mut say).expect("steps 1-3 with MW_SIGNER");
+    let argv = std::fs::read_to_string(rig.run_dir.join("mwctl-env.argv")).unwrap();
+    let argv: Vec<&str> = argv.lines().collect();
+    assert_eq!(argv.first(), Some(&"signer"), "{argv:?}");
+    assert!(argv.iter().any(|l| l.contains(" bind ")), "{argv:?}");
+    assert!(argv.iter().any(|l| l.contains(" upload ")), "{argv:?}");
+    assert!(
+        argv.iter()
+            .all(|l| !l.contains("--key") && !l.contains("--pkcs11")),
+        "a key flag reached mwctl: {argv:?}"
+    );
+    assert_eq!(d.signer.source, "mwctl default signer");
+    assert_eq!(d.signer.named, named);
+    let public = d
+        .signer
+        .public_key
+        .clone()
+        .expect("mwctl signer's public key");
+    let pinned = d
+        .trust
+        .pinned_key
+        .clone()
+        .expect("the rig claimed the node");
+    assert!(
+        pinned.contains(&public) || public.contains(&pinned),
+        "pinned {pinned} vs signer {public}"
+    );
+    assert!(
+        lines[1].contains("already pinned to this key"),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        d.confirmed_sha256.is_some(),
+        "the board confirmed the image"
+    );
+
+    // ---- nothing set: the real mwctl says so and the node is not asked.
+    let mwctl = real_mwctl_with(&rig.run_dir, "mwctl-none", &rig.tools.mwctl, None);
+    let ctl = Ctl::new(mwctl, CtlLink::serial(&rig.host_pty), None);
+    let err = deploy_steps(&ctl, &opts, &mut |_: &str| {}).expect_err("no signer");
+    assert!(matches!(err, HilError::NoSigner(_)), "{err:?}");
+    let text = err.to_string();
+    assert!(
+        text.starts_with(
+            "no payload signer: set MW_SIGNER=pkcs11:<LABEL> (or a key file), or pass \
+             --key/--pkcs11"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("mwctl: no signer is named"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(rig.run_dir.join("mwctl-none.argv")).unwrap(),
+        "signer\n"
+    );
 
     rig.keep = false;
 }
