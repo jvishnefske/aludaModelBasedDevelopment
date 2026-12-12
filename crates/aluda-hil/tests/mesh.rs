@@ -293,14 +293,24 @@ fn fleet_incomplete_credentials_are_caught_early() {
 fn fleet_requires_a_zenoh_capable_mwctl() {
     let t = tools();
 
-    // The message is still the one middleware prints.
-    let main_rs = t.repo.join("tools/mwctl/src/main.rs");
-    let src =
-        std::fs::read_to_string(&main_rs).unwrap_or_else(|e| panic!("{}: {e}", main_rs.display()));
+    // The message is still the one middleware prints. It is searched for in
+    // every source file of the mwctl crate: middleware moves it between
+    // files (it left main.rs for app.rs), and a move must not read as a
+    // reword.
+    let src_dir = t.repo.join("tools/mwctl/src");
+    let printed_by = std::fs::read_dir(&src_dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", src_dir.display()))
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+        .find(|path| {
+            std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+                .contains(aluda_hil::mesh::NO_ZENOH_MESSAGE)
+        });
     assert!(
-        src.contains(aluda_hil::mesh::NO_ZENOH_MESSAGE),
-        "{} no longer prints {:?}; the capability probe needs updating",
-        main_rs.display(),
+        printed_by.is_some(),
+        "no file in {} prints {:?}; the capability probe needs updating",
+        src_dir.display(),
         aluda_hil::mesh::NO_ZENOH_MESSAGE
     );
 
