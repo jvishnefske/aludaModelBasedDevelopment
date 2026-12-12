@@ -100,6 +100,19 @@ example, and it is what gates the generic expression-lowering route in
 drift; when a path-dep feature seems missing, check the sibling
 checkout's branch before suspecting the code.
 
+## The Nix build
+
+`flake.nix` builds the web app and its container image
+(`packages.*.aluda-app-dist`, `image-aluda-app`) in a sandbox, where there
+is no sibling checkout to track. There the middleware tree is a flake
+input and `flake.lock` records one revision of it; `nix flake update
+middleware` moves it. That is a build input being reproducible, not a
+second compatibility contract: the contract is still the table above, and
+cargo, CI and every test still build against `../middleware` as checked
+out. The same revision supplies the page's `mw-deploy.js`
+(`nix/mw-deploy.nix`), so the bundle and the constants the page was
+compiled against come from one tree.
+
 ## Spec alignment
 
 Use-case spec v0.3 §7.1 ("What the target is, and the contract it is pinned to", RL-007) now states this same contract normatively — ABI 10 (append-only), `mw.channels` v1 (16 channels, names 1–24 of `a-z0-9_`), 512-byte messages, 1M fuel per call, 10 ms minimum tick — plus the upgrade policy and the clarification that TGT-10's "ABI 5" refers to the `serve` import's introduction revision, not a separate protocol.

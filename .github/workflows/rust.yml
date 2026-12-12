@@ -2,7 +2,8 @@
 #
 # Merge gates: Tests, Coverage, Format, Lint, Mesh rung (C6), PIL rung
 # (C4). "Wasm + app"
-# keeps the deployable artifact building. Every job needs the middleware checkout
+# keeps the deployable artifact building, and "Web image (nix)" keeps the
+# container image that serves it building and its entry point tested. Every job needs the middleware checkout
 # below, because the workspace references ../middleware via path
 # dependencies -- even `cargo fmt`, which has to resolve the manifest.
 #
@@ -509,3 +510,34 @@ jobs:
         with:
           name: aluda-app-dist
           path: aluda/crates/aluda-app/dist
+
+  # The app as a container image (flake.nix, nix/): the same trunk build in
+  # the Nix sandbox, middleware's deploy bundle, and the entry point that
+  # writes the page's config.json and response headers from the
+  # environment. The flake checks start that entry point against the real
+  # build and read the headers back (nix/tests/serve-test.sh), check the
+  # CSP hashes against an independent computation, and lint what is not
+  # Rust (nixfmt, ruff, shellcheck).
+  #
+  # No sibling checkout here: the flake names middleware as an input and
+  # flake.lock records the revision (docs/middleware-pin.md, "The Nix
+  # build"). The toolchain, trunk, wasm-bindgen and the linters all come
+  # from flake.lock as well, so nothing in this job floats.
+  image:
+    name: Web image (nix)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+
+      - name: Flake checks (entry point, CSP hashes, lint)
+        run: |
+          nix build --no-link --print-build-logs \
+            .#checks.x86_64-linux.serve \
+            .#checks.x86_64-linux.csp-hashes \
+            .#checks.x86_64-linux.lint
+
+      - name: Image builds
+        run: nix build --no-link --print-build-logs .#image-aluda-app
