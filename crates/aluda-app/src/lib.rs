@@ -17,6 +17,7 @@ pub mod live;
 pub mod panes;
 pub mod remote;
 pub mod sim;
+pub mod site;
 pub mod state;
 pub mod verdict;
 

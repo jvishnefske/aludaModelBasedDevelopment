@@ -1,7 +1,7 @@
 # Aluda Model-Based Development - Makefile
 # Rust workspace targets (see design-rust.md); cargo runs inside the nix dev shell.
 
-.PHONY: all test test-pil coverage coverage-pil fmt fmt-check lint wasm clean help
+.PHONY: all test test-pil coverage coverage-pil fmt fmt-check lint wasm image nix-check clean help
 
 # The twelve workspace members, named one by one. `cargo fmt --all` follows
 # the ../middleware path dependencies and would rewrite that sibling
@@ -97,6 +97,19 @@ lint:
 wasm:
 	nix develop -c cargo build --target wasm32-unknown-unknown -p aluda-sim -p aluda-app
 
+# The web app as a container image (nix/image.nix): a docker-archive
+# tarball at ./result, named localhost/aluda/aluda-app:<short rev>.
+image:
+	nix build .#image-aluda-app
+
+# The CI "Web image (nix)" gate: the image's entry point against the real
+# build, the CSP hashes, and nixfmt/ruff/shellcheck over nix/.
+nix-check:
+	nix build --no-link --print-build-logs \
+		.#checks.x86_64-linux.serve \
+		.#checks.x86_64-linux.csp-hashes \
+		.#checks.x86_64-linux.lint
+
 # Clean build artifacts
 clean:
 	nix develop -c cargo clean
@@ -115,6 +128,8 @@ help:
 	@echo "  make fmt-check - The CI Format gate"
 	@echo "  make lint      - Run cargo clippy with warnings denied"
 	@echo "  make wasm      - Build wasm32 targets (aluda-sim, aluda-app)"
+	@echo "  make image     - Build the web app's container image (nix)"
+	@echo "  make nix-check - The CI gate for the image and nix/"
 	@echo "  make clean     - Remove build artifacts"
 	@echo "  make all       - Run fmt-check, lint and test (default)"
 	@echo "  make help      - Show this help message"

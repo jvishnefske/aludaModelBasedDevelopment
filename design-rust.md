@@ -126,6 +126,7 @@ sections from being confused.
 - [x] AL-WEB-22 a publication the page could not stamp is counted and explained apart from a malformed one, so neither silences the other's reason — an_unstamped_publication_does_not_silence_a_malformed_one
 - [x] AL-WEB-23 no second watch is offered while a session is open, and the pane says where the open one's controls are — only_one_watch_is_offered_while_a_session_is_open
 - [x] AL-WEB-24 a sign-in awaiting the provider keeps the frame loop running, so a device grant's approval is not held until an unrelated input event — a_sign_in_in_flight_keeps_the_frame_loop_running
+- [x] AL-WEB-25 the endpoint and the sign-in provider are named by the deployment serving the page (`config.json`), prefilled once and never over what the operator typed, with an address the page would not post a token to reported instead of prefilled — a_deployments_config_prefills_the_endpoint_and_issuer
 - [x] AL-SIL-07 rung C3 asserts the interpreter it is defined over, so a build that resolved another backend fails rather than measuring something else — sil_runs_on_the_wasmi_interpreter
 - [x] AL-PIL-01 rung C4 runs on the `wasm-micro` interpreter, asserted unconditionally with no cfg and no skip — pil_runs_on_the_micro_interpreter
 - [x] AL-PIL-02 the payload equals the reference bit-identically per tick under `wasm-micro`, and its traces equal the pure simulator's — pil_tc1_payload_equals_reference

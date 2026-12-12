@@ -208,6 +208,63 @@ the page's origin as a web origin in the realm — is written down in
 middleware's `web/docs/browser-enrolment.md`. None of it is guessed at
 here.
 
+## Hosting the app
+
+The page is static files and can be served by anything. `flake.nix` builds
+it two ways, with nothing about where it will run built in:
+
+```bash
+nix build .#aluda-app-dist     # trunk's dist/, built in the sandbox
+nix build .#image-aluda-app    # a container image that serves it
+docker load < result           # localhost/aluda/aluda-app:<short rev>
+```
+
+The image is the dist, middleware's deploy bundle beside it (so the Deploy
+pane can sign and upload), and a static file server behind an entry point
+(`nix/serve.sh`). It runs as uid 65532, listens on 8080, answers
+`/health`, and works with a read-only root filesystem given something
+writable at `/run/aluda`. It serves plain HTTP: put it behind whatever
+terminates TLS, because Web Serial and `crypto.subtle` need a secure
+context.
+
+```bash
+docker run --rm -p 8080:8080 --read-only --tmpfs /run/aluda:mode=1777 \
+  -e ALUDA_ENDPOINT=https://wsgw.example.com \
+  -e ALUDA_OIDC_ISSUER=https://auth.example.com/realms/mesh \
+  localhost/aluda/aluda-app:<short rev>
+```
+
+Both variables are optional. Editing, simulation and a Web Serial deploy
+need neither; they are the mesh endpoint and the sign-in provider for the
+Deploy pane's remote target. The entry point does two things with them:
+
+- writes `config.json` beside the page, which the page fetches at start to
+  prefill those two fields (`crates/aluda-app/src/site.rs`). A prefill:
+  what the operator types wins, and Web Serial stays the default target;
+- sends a `Content-Security-Policy` whose `connect-src` is the page's own
+  origin plus exactly those two origins (and the endpoint's `wss:` twin).
+  Scripts are the page's own files and the one inline module loader trunk
+  writes, allowed by its hash; `'wasm-unsafe-eval'` is there because the
+  app is WebAssembly, and neither `'unsafe-inline'` nor `'unsafe-eval'`
+  is. This matters more than usual here: the page holds a signing key any
+  script on its origin could use (`docs/fleet-rung.md` §3.5).
+
+A value that is not `https://host[:port][/path]` (plain http only to
+localhost) stops the container at start rather than producing a page with
+a broken or widened policy. The content-hashed script and wasm are served
+`immutable`; everything else is `no-store`, because files in a Nix-built
+image all share one modification time and must never be revalidated by
+date. `ALUDA_CSP_CONNECT_SRC`, `ALUDA_PORT`, `ALUDA_HOST` and
+`ALUDA_LOG_LEVEL` are described in the header of `nix/serve.sh`.
+
+Hosting the dist some other way works too: put `mw-deploy.js` beside it
+(above), edit `config.json` by hand, and send an equivalent policy. The
+hash for the inline script is the dist's second output,
+`nix build .#aluda-app-dist.cspHashes`.
+
+`make nix-check` runs the image's gate: the entry point started against
+the real build with its headers read back, and the linters for `nix/`.
+
 ## What's next: Phase 2, the fleet rung
 
 Milestones M0–M8 are complete — the ladder runs from a deterministic
