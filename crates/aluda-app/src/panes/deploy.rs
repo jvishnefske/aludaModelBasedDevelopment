@@ -36,6 +36,7 @@ use eframe::egui;
 
 use crate::deploy::{self, Capabilities, DeployTarget, SignIn, TemplateState};
 use crate::remote;
+use crate::site::{PAGE_CONFIG_URL, SiteState};
 use crate::state::AppState;
 
 /// Amber for a limitation that is not an error — same colour the
@@ -162,6 +163,38 @@ fn browser_support(ui: &mut egui::Ui, caps: Capabilities, target: &DeployTarget)
     }
 }
 
+/// What the deployment serving the page said about the two addresses
+/// (`crate::site`): that they are its own, or why it could not say.
+///
+/// Shown with the remote target only, like the fields it is about. A
+/// deployment that names nothing gets no line at all — that is the page
+/// hosted as plain files, and there is nothing to tell the operator.
+fn site_settings(ui: &mut egui::Ui, deploy: &deploy::DeployState) {
+    match deploy.site.state() {
+        SiteState::Ready(config) if !config.is_empty() => {
+            ui.weak(format!(
+                "this deployment names its own {} ({PAGE_CONFIG_URL}); type over a field to use \
+                 another",
+                match (&config.endpoint, &config.issuer) {
+                    (Some(_), Some(_)) => "endpoint and issuer",
+                    (Some(_), None) => "endpoint",
+                    _ => "issuer",
+                }
+            ));
+        }
+        SiteState::Failed(reason) => {
+            ui.colored_label(
+                AMBER,
+                format!("this deployment's {PAGE_CONFIG_URL} could not be read: {reason}"),
+            );
+        }
+        SiteState::Ready(_) | SiteState::Loading => {}
+    }
+    for problem in &deploy.site_problems {
+        ui.colored_label(AMBER, problem);
+    }
+}
+
 /// Section 1b: where the next deploy goes (M9).
 fn destination(
     ui: &mut egui::Ui,
@@ -223,6 +256,7 @@ fn destination(
     if let Some(problem) = deploy.target.configuration_problem() {
         ui.colored_label(AMBER, problem);
     }
+    site_settings(ui, deploy);
 
     // The sign-in. The token lives in middleware's `OidcSession` for the
     // life of the page and is never persisted, so a reload is a new

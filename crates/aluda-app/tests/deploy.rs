@@ -19,8 +19,10 @@
 
 use aluda_app::AludaApp;
 use aluda_app::deploy::{
-    Capabilities, DeployEvent, DeployOutcome, DeployState, FakeBackend, FakeRequests, Template, hex,
+    Capabilities, DeployEvent, DeployOutcome, DeployState, DeployTarget, FakeBackend, FakeRequests,
+    Template, hex,
 };
+use aluda_app::site::{Site, SiteConfig, SiteSource};
 use aluda_payload_image::{
     CHANNEL_KEYS, ImageError, PARAM_BLOCK_LEN, TEMPLATE_PARAMS, image_sha256, param_block, patch,
     standard_binding,
@@ -527,4 +529,89 @@ fn deploy_is_a_tab_beside_the_model_tree_and_scenarios() {
     h.get_by_label("Model").click();
     h.run_ok();
     h.get_by_label_contains("plant (plant)");
+}
+
+/// The Deploy pane of an app whose deployment is `site`, with the remote
+/// target selected the way an operator selects it.
+fn site_harness(site: Site) -> Harness<'static, AludaApp> {
+    let mut app = AludaApp::default();
+    app.state.deploy = DeployState::with(
+        Box::new(FakeBackend::new(Capabilities::ALL)),
+        Template::from_bytes("fixture bytes", fake_template()),
+    )
+    .with_site(site);
+    let mut h = sized_harness(app, egui::Vec2::new(2000.0, 1400.0));
+    h.run_ok();
+    h.get_by_label("Deploy").click();
+    h.run_ok();
+    h.get_by_label("Remote node").click();
+    h.run_ok();
+    h
+}
+
+/// AL-WEB-25. The endpoint and the sign-in provider are not built into
+/// the page: the deployment serving it names them in `config.json`, and
+/// the Deploy pane starts out holding them. The target stays the
+/// operator's choice, an address the page would not post a token to is
+/// reported instead of prefilled, and a deployment that names nothing
+/// leaves the pane exactly as it was.
+#[test]
+fn a_deployments_config_prefills_the_endpoint_and_issuer() {
+    const ENDPOINT: &str = "https://wsgw.example.com";
+    const ISSUER: &str = "https://auth.example.com/realms/mesh";
+
+    // Before the operator picks the remote target, the page has only
+    // prefilled: Web Serial is still where a deploy would go.
+    let mut app = AludaApp::default();
+    app.state.deploy = DeployState::with(
+        Box::new(FakeBackend::new(Capabilities::ALL)),
+        Template::from_bytes("fixture bytes", fake_template()),
+    )
+    .with_site(Site::fixed(SiteConfig::from_members(
+        Some(ENDPOINT),
+        Some(ISSUER),
+    )));
+    let mut h = sized_harness(app, egui::Vec2::new(2000.0, 1400.0));
+    h.run_ok();
+    assert_eq!(h.state().state.deploy.target, DeployTarget::WebSerial);
+    assert_eq!(h.state().state.deploy.endpoint, ENDPOINT);
+    assert_eq!(h.state().state.deploy.issuer, ISSUER);
+
+    // Selecting the remote target uses the prefilled endpoint as it is.
+    let h = site_harness(Site::fixed(SiteConfig::from_members(
+        Some(ENDPOINT),
+        Some(ISSUER),
+    )));
+    let deploy = &h.state().state.deploy;
+    assert_eq!(deploy.target.base_url(), Some(ENDPOINT));
+    assert_eq!(deploy.issuer, ISSUER);
+    h.get_by_label_contains("this deployment names its own endpoint and issuer (config.json)");
+
+    // An issuer alone is said to be an issuer alone.
+    let h = site_harness(Site::fixed(SiteConfig::from_members(None, Some(ISSUER))));
+    assert!(h.state().state.deploy.endpoint.is_empty());
+    h.get_by_label_contains("this deployment names its own issuer (config.json)");
+
+    // A plain-http endpoint is where a bearer would be posted in the
+    // clear: reported by member, and the field left for the operator.
+    let h = site_harness(Site::fixed(SiteConfig::from_members(
+        Some("http://wsgw.example.com"),
+        None,
+    )));
+    assert!(h.state().state.deploy.endpoint.is_empty());
+    h.get_by_label_contains("config.json endpoint: ");
+
+    // A config.json that exists and cannot be read says so.
+    let h = site_harness(Site::new(SiteSource::Fixed(Err(
+        "not JSON: unexpected token".to_owned(),
+    ))));
+    h.get_by_label_contains(
+        "this deployment's config.json could not be read: not JSON: unexpected token",
+    );
+
+    // And a deployment that names nothing adds no line at all.
+    let h = site_harness(Site::unconfigured());
+    assert!(h.state().state.deploy.endpoint.is_empty());
+    assert!(h.state().state.deploy.issuer.is_empty());
+    assert_eq!(labels_containing(&h, "config.json"), 0);
 }

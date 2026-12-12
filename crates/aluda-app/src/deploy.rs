@@ -35,6 +35,7 @@ use aluda_robot_core::CtrlParams;
 use eframe::egui;
 
 use crate::remote;
+use crate::site::{PAGE_CONFIG_URL, Site, SiteConfig, SiteSource};
 use crate::state::AppState;
 
 /// Where a deploy goes.
@@ -701,6 +702,12 @@ pub struct DeployState {
     pub issuer: String,
     /// How the sign-in stands ([`SignIn`]).
     pub sign_in: SignIn,
+    /// What the deployment serving the page names for the two addresses
+    /// above ([`crate::site`]); applied once, as a prefill.
+    pub site: Site,
+    /// Addresses the deployment named that the page will not use, each
+    /// with the reason ([`Self::apply_site`]).
+    pub site_problems: Vec<String>,
 }
 
 /// How the page's sign-in to the endpoint's identity provider stands.
@@ -756,6 +763,7 @@ impl DeployState {
     #[must_use]
     pub fn new() -> Self {
         Self::with(default_backend(), Template::new(TemplateSource::Production))
+            .with_site(Site::new(SiteSource::Page))
     }
 
     /// A state over an explicit backend and template (tests; a future
@@ -778,7 +786,44 @@ impl DeployState {
             node: String::new(),
             issuer: String::new(),
             sign_in: SignIn::Out,
+            site: Site::unconfigured(),
+            site_problems: Vec::new(),
         }
+    }
+
+    /// The same state, configured by `site` instead of by nothing.
+    #[must_use]
+    pub fn with_site(mut self, site: Site) -> Self {
+        self.site = site;
+        self
+    }
+
+    /// Prefill the endpoint and the issuer from what the deployment names.
+    ///
+    /// A prefill and nothing more: a field the operator has already typed
+    /// in is left alone, and the target is not switched — Web Serial stays
+    /// the default, because a deployment having an endpoint says nothing
+    /// about where this operator's board is.
+    ///
+    /// Each address is held to the rule a typed one is
+    /// ([`remote::endpoint_problem`]). One that fails it is not put in the
+    /// field: the page would refuse to post a token there anyway, and a
+    /// prefilled address reads as one the deployment vouches for. It is
+    /// reported in [`Self::site_problems`] instead, so a mistake in the
+    /// deployment's settings is visible on the pane rather than a field
+    /// that is mysteriously empty.
+    pub fn apply_site(&mut self, config: &SiteConfig) {
+        let mut prefill = |name: &str, named: Option<&String>, field: &mut String| {
+            let Some(url) = named else { return };
+            if let Some(problem) = remote::endpoint_problem(url) {
+                self.site_problems
+                    .push(format!("{PAGE_CONFIG_URL} {name}: {problem}"));
+            } else if field.trim().is_empty() {
+                field.clone_from(url);
+            }
+        };
+        prefill("endpoint", config.endpoint.as_ref(), &mut self.endpoint);
+        prefill("issuer", config.issuer.as_ref(), &mut self.issuer);
     }
 
     /// Select `target`, keeping the remote fields so switching back is
@@ -819,6 +864,9 @@ impl DeployState {
     /// another tab.
     pub fn poll(&mut self, ctx: &egui::Context) {
         self.template.poll(ctx);
+        if let Some(config) = self.site.poll(ctx) {
+            self.apply_site(&config);
+        }
         while let Some(event) = self.backend.poll() {
             match event {
                 DeployEvent::Progress { done, total } => self.progress = Some((done, total)),
@@ -1844,6 +1892,86 @@ mod tests {
         assert!(!refusal.needs_sign_in(), "{refusal:?}");
         assert!(refusal.text().contains("not a node id"));
         assert_eq!(requests.borrow().len(), 1, "and still one upload");
+    }
+
+    /// What the deployment names is a prefill: it lands in an empty field
+    /// once, it never replaces what the operator typed, and it does not
+    /// pick the target for them.
+    #[test]
+    fn a_deployments_settings_prefill_and_never_override() {
+        let ctx = egui::Context::default();
+        let named = SiteConfig::from_members(
+            Some("https://wsgw.example.com"),
+            Some("https://auth.example.com/realms/mesh"),
+        );
+        let state_with = |site: Site| {
+            DeployState::with(
+                Box::new(FakeBackend::new(Capabilities::ALL)),
+                Template::from_bytes("ok", fake_template()),
+            )
+            .with_site(site)
+        };
+
+        let mut state = state_with(Site::fixed(named.clone()));
+        assert!(state.endpoint.is_empty() && state.issuer.is_empty());
+        state.poll(&ctx);
+        assert_eq!(state.endpoint, "https://wsgw.example.com");
+        assert_eq!(state.issuer, "https://auth.example.com/realms/mesh");
+        assert!(state.site_problems.is_empty());
+        assert!(
+            !state.target.is_remote(),
+            "a deployment having an endpoint does not choose the target"
+        );
+        assert_eq!(
+            state.edited_remote().base_url(),
+            Some("https://wsgw.example.com"),
+            "the prefilled endpoint is the one the remote target would use"
+        );
+
+        // Cleared by the operator, it stays cleared: applied once.
+        state.endpoint.clear();
+        state.poll(&ctx);
+        assert!(state.endpoint.is_empty());
+
+        // Typed before the settings arrived, it is kept.
+        let mut state = state_with(Site::fixed(named));
+        state.issuer = "https://idp.example.com/realms/mw".to_owned();
+        state.poll(&ctx);
+        assert_eq!(state.issuer, "https://idp.example.com/realms/mw");
+        assert_eq!(state.endpoint, "https://wsgw.example.com");
+
+        // A deployment that names nothing changes nothing.
+        let mut state = state_with(Site::unconfigured());
+        state.poll(&ctx);
+        assert!(state.endpoint.is_empty() && state.issuer.is_empty());
+        assert!(state.site_problems.is_empty());
+    }
+
+    /// An address the page would refuse to post a token to is not put in
+    /// the field on the deployment's say-so; it is reported, by member.
+    #[test]
+    fn a_deployments_unusable_address_is_reported_not_prefilled() {
+        let ctx = egui::Context::default();
+        let mut state = DeployState::with(
+            Box::new(FakeBackend::new(Capabilities::ALL)),
+            Template::from_bytes("ok", fake_template()),
+        )
+        .with_site(Site::fixed(SiteConfig::from_members(
+            Some("http://wsgw.example.com"),
+            Some("https://auth.example.com/realms/mesh"),
+        )));
+        state.poll(&ctx);
+
+        assert!(state.endpoint.is_empty(), "plain http is not prefilled");
+        assert_eq!(state.issuer, "https://auth.example.com/realms/mesh");
+        let [problem] = state.site_problems.as_slice() else {
+            panic!(
+                "exactly the endpoint is reported: {:?}",
+                state.site_problems
+            );
+        };
+        assert!(problem.starts_with("config.json endpoint: "), "{problem}");
+        assert!(problem.contains("http://wsgw.example.com"), "{problem}");
     }
 
     /// The sign-in is asked for through the backend, and an issuer that
