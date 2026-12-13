@@ -366,6 +366,8 @@ fn parse_guard(src: &str) -> Result<GuardExpr, String> {
     let mut p = GuardParser {
         s: src.as_bytes(),
         i: 0,
+        depth: 0,
+        nodes: 0,
     };
     let e = p.or_expr()?;
     p.skip_ws();
@@ -375,12 +377,52 @@ fn parse_guard(src: &str) -> Result<GuardExpr, String> {
     }
 }
 
+/// Deepest `!` / `(` nesting the guard parser follows. The parser recurses
+/// once per level, so the bound is what keeps an untrusted model file from
+/// overflowing the stack. Far above what `state_table` accepts (its
+/// `MAX_GUARD_DEPTH`), so a realistic oversized guard still gets that
+/// check's own diagnostic.
+const MAX_GUARD_NESTING: usize = 64;
+
+/// Most nodes (inputs, `!`, `&`, `|`) one guard may build. A long `a&a&…`
+/// chain nests as deeply as it is long, and dropping or lowering the tree
+/// recurses over it, so the size is bounded too. Far above `state_table`'s
+/// `MAX_GUARD_NODES`, for the same reason as [`MAX_GUARD_NESTING`].
+const MAX_GUARD_NODES: usize = 256;
+
 struct GuardParser<'s> {
     s: &'s [u8],
     i: usize,
+    /// Current `!` / `(` nesting.
+    depth: usize,
+    /// Nodes built so far.
+    nodes: usize,
 }
 
 impl GuardParser<'_> {
+    /// Counts one more node, refusing a guard past [`MAX_GUARD_NODES`].
+    fn node(&mut self) -> Result<(), String> {
+        self.nodes += 1;
+        if self.nodes > MAX_GUARD_NODES {
+            return Err(format!(
+                "guard has more than {MAX_GUARD_NODES} terms and operators (at byte {})",
+                self.i
+            ));
+        }
+        Ok(())
+    }
+
+    /// Enters one `!` / `(` level, refusing one past [`MAX_GUARD_NESTING`].
+    fn enter(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > MAX_GUARD_NESTING {
+            return Err(format!(
+                "guard nested deeper than {MAX_GUARD_NESTING} levels at byte {}",
+                self.i
+            ));
+        }
+        Ok(())
+    }
     fn peek(&self) -> Option<u8> {
         self.s.get(self.i).copied()
     }
@@ -404,6 +446,7 @@ impl GuardParser<'_> {
     fn or_expr(&mut self) -> Result<GuardExpr, String> {
         let mut e = self.and_expr()?;
         while self.eat(b'|') {
+            self.node()?;
             e = GuardExpr::Or(Box::new(e), Box::new(self.and_expr()?));
         }
         Ok(e)
@@ -412,6 +455,7 @@ impl GuardParser<'_> {
     fn and_expr(&mut self) -> Result<GuardExpr, String> {
         let mut e = self.unary()?;
         while self.eat(b'&') {
+            self.node()?;
             e = GuardExpr::And(Box::new(e), Box::new(self.unary()?));
         }
         Ok(e)
@@ -419,15 +463,22 @@ impl GuardParser<'_> {
 
     fn unary(&mut self) -> Result<GuardExpr, String> {
         if self.eat(b'!') {
-            return Ok(GuardExpr::Not(Box::new(self.unary()?)));
+            self.node()?;
+            self.enter()?;
+            let e = GuardExpr::Not(Box::new(self.unary()?));
+            self.depth -= 1;
+            return Ok(e);
         }
         if self.eat(b'(') {
+            self.enter()?;
             let e = self.or_expr()?;
             if !self.eat(b')') {
                 return Err(format!("expected `)` at byte {}", self.i));
             }
+            self.depth -= 1;
             return Ok(e);
         }
+        self.node()?;
         self.ident()
     }
 

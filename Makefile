@@ -1,7 +1,7 @@
 # Aluda Model-Based Development - Makefile
 # Rust workspace targets (see design-rust.md); cargo runs inside the nix dev shell.
 
-.PHONY: all test test-pil coverage coverage-pil fmt fmt-check lint wasm image nix-check clean help
+.PHONY: all test test-pil coverage coverage-pil fmt fmt-check lint wasm image nix-check fuzz clean help
 
 # The twelve workspace members, named one by one. `cargo fmt --all` follows
 # the ../middleware path dependencies and would rewrite that sibling
@@ -110,6 +110,16 @@ nix-check:
 		.#checks.x86_64-linux.csp-hashes \
 		.#checks.x86_64-linux.lint
 
+# Each fuzz target for FUZZ_SECONDS (fuzz/README.md). cargo-fuzz needs a
+# nightly toolchain, which the nix dev shell does not carry: this uses
+# rustup's (`rustup toolchain install nightly`, `cargo install cargo-fuzz`).
+FUZZ_SECONDS ?= 60
+fuzz:
+	cd fuzz && for t in $$(cargo +nightly fuzz list); do \
+		dict=""; [ -f "$$t.dict" ] && dict="-dict=$$t.dict"; \
+		cargo +nightly fuzz run "$$t" -- -max_total_time=$(FUZZ_SECONDS) $$dict || exit 1; \
+	done
+
 # Clean build artifacts
 clean:
 	nix develop -c cargo clean
@@ -130,6 +140,7 @@ help:
 	@echo "  make wasm      - Build wasm32 targets (aluda-sim, aluda-app)"
 	@echo "  make image     - Build the web app's container image (nix)"
 	@echo "  make nix-check - The CI gate for the image and nix/"
+	@echo "  make fuzz      - Run each fuzz target FUZZ_SECONDS (nightly)"
 	@echo "  make clean     - Remove build artifacts"
 	@echo "  make all       - Run fmt-check, lint and test (default)"
 	@echo "  make help      - Show this help message"
