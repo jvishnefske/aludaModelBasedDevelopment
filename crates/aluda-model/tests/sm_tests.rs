@@ -158,3 +158,50 @@ rows = [
     assert_eq!(guard.severity, Severity::Error);
     assert!(guard.span.is_some());
 }
+
+/// A guard nested deeper, or larger, than the parser's bounds is refused
+/// with an `sm-guard-syntax` error, not parsed by unbounded recursion: a
+/// model file is untrusted input, and a deep enough `!!!…`, `(((…` or
+/// `a&a&…` used to overflow the stack (the browser tab or CLI loading it
+/// aborted). Found by fuzzing (`fuzz/`, target `model`).
+#[test]
+fn sm_deeply_nested_guard_is_refused_not_a_stack_overflow() {
+    for (guard, why) in [
+        (format!("{}ready", "!".repeat(200_000)), "nested"),
+        (
+            format!("{}ready{}", "(".repeat(200_000), ")".repeat(200_000)),
+            "nested",
+        ),
+        // A flat chain builds a tree as deep as it is long.
+        (format!("ready{}", "&ready".repeat(200_000)), "terms"),
+    ] {
+        let src = format!(
+            r#"
+schema_version = 1
+name = "deep"
+
+[[components]]
+name = "ctl"
+kind = "controller"
+inputs = [{{ name = "ready" }}]
+
+[components.state_machine]
+initial = "idle"
+inputs = ["ready"]
+events = ["go"]
+states = [{{ name = "idle", entry = [] }}]
+rows = [
+  {{ state = "idle", event = "go", guard = "{guard}", next = "idle", actions = [] }},
+]
+"#
+        );
+        let (model, diags) = parse_with_diags(&src);
+        assert!(model.is_none());
+        let diag = diags
+            .iter()
+            .find(|d| d.code == "sm-guard-syntax")
+            .unwrap_or_else(|| panic!("no sm-guard-syntax diag in {diags:#?}"));
+        assert_eq!(diag.severity, Severity::Error);
+        assert!(diag.msg.contains(why), "msg: {}", diag.msg);
+    }
+}
