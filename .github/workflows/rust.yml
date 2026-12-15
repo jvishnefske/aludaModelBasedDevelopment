@@ -66,7 +66,7 @@ jobs:
           toolchain: "1.95.0"
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             aluda
@@ -86,7 +86,7 @@ jobs:
       # and the C5 argv is pinned token for token by `c5_argv_is_unchanged`.
       - name: Build middleware rig tools
         working-directory: middleware
-        run: cargo build -p mw-posix-node -p mwctl --features mwctl/zenoh
+        run: cargo build --locked -p mw-posix-node -p mwctl --features mwctl/zenoh
 
       # `cargo test --workspace` includes the C6 mesh tests, which bring up
       # this router. Pulled in its own step so a registry failure is
@@ -154,7 +154,7 @@ jobs:
           toolchain: "1.95.0"
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             aluda
@@ -176,7 +176,7 @@ jobs:
       # (AL-FLT-10), so a missed feature flag here is reported as such.
       - name: Build middleware rig tools (zenoh-capable mwctl)
         working-directory: middleware
-        run: cargo build -p mw-posix-node -p mwctl --features mwctl/zenoh
+        run: cargo build --locked -p mw-posix-node -p mwctl --features mwctl/zenoh
 
       - name: C6 mesh tests
         working-directory: aluda
@@ -208,7 +208,7 @@ jobs:
           targets: wasm32-unknown-unknown
           components: llvm-tools-preview
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             aluda
@@ -229,7 +229,7 @@ jobs:
       # threaten the §7.5 C5 latency tolerances the HIL verdict asserts.
       - name: Build middleware rig tools
         working-directory: middleware
-        run: cargo build -p mw-posix-node -p mwctl --features mwctl/zenoh
+        run: cargo build --locked -p mw-posix-node -p mwctl --features mwctl/zenoh
 
       # `cargo test --workspace` includes the C6 mesh tests, which bring up
       # this router. Pulled in its own step so a registry failure is
@@ -344,7 +344,7 @@ jobs:
           targets: wasm32-unknown-unknown
           components: clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: aluda
           key: clippy
@@ -396,7 +396,7 @@ jobs:
           targets: wasm32-unknown-unknown
           components: llvm-tools-preview
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             aluda
@@ -481,7 +481,7 @@ jobs:
           toolchain: "1.95.0"
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: aluda
           key: wasm
@@ -491,11 +491,11 @@ jobs:
       # there should say so rather than arriving as an app link error.
       - name: Build wasm32 (sim kernel + payload image + app)
         working-directory: aluda
-        run: cargo build --target wasm32-unknown-unknown -p aluda-sim -p aluda-payload-image -p aluda-app
+        run: cargo build --locked --target wasm32-unknown-unknown -p aluda-sim -p aluda-payload-image -p aluda-app
 
       # Trunk version matches the nix dev shell (trunk 0.21.14); the
       # action installs a prebuilt binary rather than cargo-installing.
-      - uses: jetli/trunk-action@v0.5.1
+      - uses: jetli/trunk-action@1346cc09eace4beb84e403e199a471346d4684c9 # v0.5.1
         with:
           version: "v0.21.14"
 
