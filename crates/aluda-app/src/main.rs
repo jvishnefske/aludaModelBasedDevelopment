@@ -3,28 +3,35 @@
 
 use aluda_app::AludaApp;
 
-/// Native: an optional CLI argument names a model TOML file to open
-/// instead of the embedded reference robot model.
+/// Native: starts on the Project Hub (`AludaApp::start_with_storage`); an
+/// optional CLI argument opens that model file straight into the Workspace.
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
-    let app = match std::env::args().nth(1) {
-        Some(path) => match std::fs::read_to_string(&path) {
-            Ok(source) => AludaApp::with_source(source),
-            Err(e) => {
-                eprintln!("aluda: cannot read `{path}`: {e}; opening the built-in robot model");
-                AludaApp::default()
-            }
-        },
-        None => AludaApp::default(),
-    };
+    let initial_file =
+        std::env::args()
+            .nth(1)
+            .and_then(|path| match std::fs::read_to_string(&path) {
+                Ok(source) => Some((path, source)),
+                Err(e) => {
+                    eprintln!("aluda: cannot read `{path}`: {e}; opening Project Hub");
+                    None
+                }
+            });
     eframe::run_native(
         "aluda",
         eframe::NativeOptions::default(),
-        Box::new(move |_cc| Ok(Box::new(app))),
+        Box::new(move |cc| {
+            let app = match initial_file {
+                Some((path, source)) => AludaApp::open_initial_file(source, path, cc.storage),
+                None => AludaApp::start_with_storage(cc.storage),
+            };
+            Ok(Box::new(app))
+        }),
     )
 }
 
-/// wasm32: attach to the `aluda_canvas` element created by `index.html`.
+/// wasm32: attach to the `aluda_canvas` element created by `index.html` and
+/// start on the Project Hub.
 #[cfg(target_arch = "wasm32")]
 #[allow(clippy::expect_used)] // Startup-only: a missing canvas is unrecoverable.
 fn main() {
@@ -44,7 +51,7 @@ fn main() {
             .start(
                 canvas,
                 web_options,
-                Box::new(|_cc| Ok(Box::new(AludaApp::default()))),
+                Box::new(|cc| Ok(Box::new(AludaApp::start_with_storage(cc.storage)))),
             )
             .await
             .expect("failed to start eframe web runner");
