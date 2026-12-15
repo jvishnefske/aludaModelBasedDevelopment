@@ -35,6 +35,14 @@ pub struct RunResult {
 pub struct AppState {
     /// The TOML model source shown in the Editor pane.
     pub source: String,
+    /// Snapshot of [`Self::source`] as of the last load or save, used by
+    /// [`Self::is_dirty`] to detect unsaved changes.
+    pub saved_source: String,
+    /// Optional native filesystem path of the active project (`None` on web or
+    /// for unsaved / embedded models).
+    pub current_path: Option<String>,
+    /// Optional primary domain label associated with the active model.
+    pub current_domain: Option<String>,
     /// Last successful parse of [`Self::source`] (present even with warnings).
     pub model: Option<Model>,
     /// All diagnostics of the last parse + lower, in emission order.
@@ -63,8 +71,12 @@ pub struct AppState {
 impl AppState {
     /// Create a state around the given model source and parse it once.
     pub fn with_source(source: String) -> Self {
+        let saved_source = source.clone();
         let mut state = Self {
             source,
+            saved_source,
+            current_path: None,
+            current_domain: None,
             model: None,
             diags: Vec::new(),
             ir: None,
@@ -79,6 +91,91 @@ impl AppState {
         };
         state.reparse();
         state
+    }
+
+    /// Whether the model source has been modified since it was last loaded or
+    /// saved.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.source != self.saved_source
+    }
+
+    /// Mark the current [`Self::source`] as saved.
+    pub fn mark_saved(&mut self) {
+        self.saved_source = self.source.clone();
+    }
+
+    /// Human-readable project name derived from the parsed model, file path,
+    /// or a fallback `"untitled"`.
+    #[must_use]
+    pub fn project_name(&self) -> String {
+        if let Some(model) = &self.model {
+            let trimmed = model.name.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+        if let Some(path) = &self.current_path {
+            let base = crate::file_io::file_display_name(path);
+            let stem = base
+                .strip_suffix(".aluda")
+                .or_else(|| base.strip_suffix(".toml"))
+                .or_else(|| base.strip_suffix(".json"))
+                .unwrap_or(&base);
+            if !stem.is_empty() {
+                return stem.to_owned();
+            }
+        }
+        "untitled".to_owned()
+    }
+
+    /// Replace the active model with `source` as a clean (unmodified) document,
+    /// resetting previous run results and selections.
+    pub fn load_clean_source(
+        &mut self,
+        source: String,
+        path: Option<String>,
+        domain: Option<String>,
+    ) {
+        self.source = source.clone();
+        self.saved_source = source;
+        self.current_path = path;
+        self.current_domain = domain;
+        self.selected_node = None;
+        self.jump_to = None;
+        self.results.clear();
+        self.selected_run = None;
+        self.reparse();
+    }
+
+    /// Enqueue all scenarios declared in the current model on [`Self::runner`].
+    ///
+    /// Returns `true` if at least one scenario was enqueued.
+    pub fn enqueue_model_scenarios(&mut self, ctx: &eframe::egui::Context) -> bool {
+        let scenarios: Vec<aluda_sim::Scenario> = self
+            .model
+            .as_ref()
+            .map(|m| {
+                m.scenarios
+                    .iter()
+                    .map(|s| aluda_sim::Scenario {
+                        name: s.name.clone(),
+                        t_end_s: s.t_end_s,
+                        goal: s.goal,
+                        overrides: s
+                            .overrides
+                            .iter()
+                            .map(|o| (o.path.clone(), o.value))
+                            .collect(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if scenarios.is_empty() {
+            return false;
+        }
+        self.runner.enqueue(scenarios, ctx);
+        true
     }
 
     /// The simulated run a live trace is held against: whichever run the
