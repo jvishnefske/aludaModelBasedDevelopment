@@ -48,12 +48,29 @@ def inline_styles(html: str) -> list[str]:
     return STYLE.findall(COMMENT.sub("", html))
 
 
+def _safe_path(raw: str) -> pathlib.Path:
+    """Resolve `raw` and require it to lie inside CWD or `/nix/store`."""
+    resolved = pathlib.Path(raw).resolve()
+    cwd = pathlib.Path.cwd().resolve()
+    if resolved.is_relative_to(cwd):
+        return resolved
+    nix_store = pathlib.Path("/nix/store").resolve()
+    if resolved != nix_store and resolved.is_relative_to(nix_store):
+        return resolved
+    raise ValueError(f"path outside allowed directories: {raw}")
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
-    html = pathlib.Path(argv[1]).read_text(encoding="utf-8")
-    out = pathlib.Path(argv[2])
+    try:
+        index_html = _safe_path(argv[1])
+        out = _safe_path(argv[2])
+    except ValueError as err:
+        print(err, file=sys.stderr)
+        return 2
+    html = index_html.read_text(encoding="utf-8")
     out.mkdir(parents=True, exist_ok=True)
     (out / "script-src").write_text(" ".join(map(token, inline_scripts(html))) + "\n")
     (out / "style-src").write_text(" ".join(map(token, inline_styles(html))) + "\n")

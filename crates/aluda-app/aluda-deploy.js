@@ -373,7 +373,7 @@ export function aludaMonitor({ baseUrl, node, onSample, onReady, onProbe, onClos
     } catch (e) {
       fail(e);
     }
-  })();
+  })().catch(fail);
 
   return {
     probe() {
