@@ -31,6 +31,7 @@ wasm=0
 for a in "$@"; do
   case "$a" in
     wasm32-*|--target=wasm32-*) wasm=1 ;;
+    *) ;;
   esac
 done
 if [[ "$wasm" = 0 ]]; then
@@ -51,6 +52,7 @@ for a in "$@"; do
         esac ;;
       extern) args+=(--extern "$a"); key+=(--extern "${a%%=*}") ;;
       path) args+=("$prev" "$a") ;;
+      *) echo "rustc-stable-metadata.sh: unexpected skip_next state: $skip_next" >&2; exit 1 ;;
     esac
     skip_next=""
     continue

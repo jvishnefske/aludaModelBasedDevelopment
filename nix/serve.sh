@@ -66,13 +66,16 @@ url_re="^(https://${name_re}|http://(localhost|127\.0\.0\.1))${port_re}(/[A-Za-z
 origin_re="^(https|wss)://${name_re}${port_re}\$"
 
 check_url() {
-  [[ $2 =~ $url_re ]] ||
-    die "$1 must be https://host[:port][/path] (plain http only to localhost), got '$2'"
+  local name="$1"
+  local url="$2"
+  [[ $url =~ $url_re ]] ||
+    die "$name must be https://host[:port][/path] (plain http only to localhost), got '$url'"
 }
 
 # scheme://host[:port] of a URL that passed check_url.
 origin_of() {
-  [[ $1 =~ ^([a-z]+://[^/]+) ]]
+  local url="$1"
+  [[ $url =~ ^([a-z]+://[^/]+) ]]
   printf '%s' "${BASH_REMATCH[1]}"
 }
 

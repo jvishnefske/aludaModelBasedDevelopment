@@ -85,7 +85,7 @@ async function middleware() {
       `middleware's deploy bundle (${BUNDLE}) is not beside this page, so ` +
         `signing and uploading are unavailable. Build it from the sibling ` +
         `middleware checkout (npm run build:deploy in its web/) and copy ` +
-        `mw-deploy.js next to index.html. Cause: ${e && e.message ? e.message : e}`,
+        `mw-deploy.js next to index.html. Cause: ${e?.message || e}`,
     );
     throw bundleError;
   }
@@ -145,7 +145,7 @@ export function aludaCapabilities() {
 export async function aludaDeploy(image, binding, onEvent, passphrase) {
   return run(onEvent, async (mw, emit) => {
     if (typeof mw.deploy !== "function") {
-      throw new Error("the deploy bundle exports no deploy()");
+      throw new TypeError("the deploy bundle exports no deploy()");
     }
     return mw.deploy({
       image,
@@ -214,7 +214,7 @@ export async function aludaSignIn(issuer, onPrompt) {
   try {
     const mw = await middleware();
     if (typeof mw.OidcSession !== "function") {
-      throw new Error(
+      throw new TypeError(
         `the deploy bundle (${BUNDLE}) exports no OidcSession, so this page cannot sign ` +
           `in to the endpoint's provider. Rebuild it from the sibling middleware checkout ` +
           `with the mesh exports (npm run build:deploy in its web/, with src/deploy/index.ts ` +
@@ -232,11 +232,9 @@ export async function aludaSignIn(issuer, onPrompt) {
     );
     session = next;
     tell({ kind: "signedIn" });
-    return null;
   } catch (e) {
     session = null;
-    tell({ kind: "failed", text: e && e.message ? e.message : String(e) });
-    return null;
+    tell({ kind: "failed", text: e?.message || String(e) });
   }
 }
 
@@ -275,10 +273,10 @@ export async function aludaDeployRemote({
 }) {
   return run(onEvent, async (mw, emit) => {
     if (typeof mw.deploy !== "function") {
-      throw new Error("the deploy bundle exports no deploy()");
+      throw new TypeError("the deploy bundle exports no deploy()");
     }
     if (typeof mw.wsgwPort !== "function") {
-      throw new Error(meshMissing("wsgwPort"));
+      throw new TypeError(meshMissing("wsgwPort"));
     }
     const port = await mw.wsgwPort({ baseUrl, node, token });
     emit({ kind: "note", text: `endpoint session open to node ${port.ready?.node ?? node}` });
@@ -336,14 +334,14 @@ export function aludaMonitor({ baseUrl, node, onSample, onReady, onProbe, onClos
   const fail = (e) => {
     if (handle.closed) return;
     handle.closed = true;
-    tell(onClosed, e && e.message ? e.message : String(e));
+    tell(onClosed, e?.message || String(e));
   };
 
   (async () => {
     try {
       const mw = await middleware();
       if (typeof mw.wsgwMonitor !== "function") {
-        throw new Error(meshMissing("wsgwMonitor"));
+        throw new TypeError(meshMissing("wsgwMonitor"));
       }
       const monitor = await mw.wsgwMonitor({
         baseUrl,
@@ -450,7 +448,7 @@ async function run(onEvent, body) {
     });
     return outcome;
   } catch (e) {
-    emit({ kind: "failed", text: e && e.message ? e.message : String(e) });
+    emit({ kind: "failed", text: e?.message || String(e) });
     return null;
   }
 }
