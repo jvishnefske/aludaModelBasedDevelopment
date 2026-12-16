@@ -26,6 +26,9 @@ use aluda_hil::ctl::{self, Ctl, Signer, parse_trust};
 use aluda_hil::link::CtlLink;
 use aluda_hil::{HilError, MiddlewareTools, Rig};
 
+#[path = "support/host.rs"]
+mod host;
+
 /// What `mwctl trust info` prints (`mwctl::report::format_trust`).
 const UNCLAIMED: &str =
     "trust:            unclaimed (any upload is accepted; the first claim pins a key)\n";
@@ -611,9 +614,17 @@ fn board_deploy_runs_tc1_over_a_serial_port() {
         "{}",
         lines[1]
     );
-    assert!(lines[4].contains("verdict: PASS"), "{}", lines[4]);
-    assert!(outcome.verdict.pass, "TC-1 over the PTY, C5 tolerances");
-    assert_eq!(outcome.run.stats.wheels_received, 1500);
+    let load = host::load_note();
+    let hint = host::TIMING_HINT;
+    assert!(lines[4].contains("verdict: PASS"), "{}; {load}", lines[4]);
+    assert!(
+        outcome.verdict.pass,
+        "TC-1 over the PTY, C5 tolerances; {load}; {hint}"
+    );
+    assert_eq!(
+        outcome.run.stats.wheels_received, 1500,
+        "one wheels message per pose; {load}; {hint}"
+    );
     assert_eq!(outcome.rung, "C5");
 
     let evidence = &outcome.evidence_paths[1];

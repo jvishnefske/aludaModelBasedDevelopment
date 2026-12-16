@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+pub mod host;
 pub mod mesh_rig;
 pub mod pki;
 pub mod router_config;
@@ -31,6 +32,12 @@ pub mod router_config;
 /// `cargo test` runs one test *binary* at a time, so `tests/hil.rs` and
 /// `tests/mesh.rs` are already serial with respect to each other; this
 /// mutex is what makes the mesh binary's own tests serial.
+///
+/// What no lock here can serialise is the rest of the host. A loaded
+/// machine (a build, another agent's test run) stretches the pose→wheels
+/// round trip past Ts and TC-1 goes stale with no other rig running; the
+/// timing assertions therefore print [`host::load_note`] so such a failure
+/// is attributable without a re-run.
 pub static RIG: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Takes [`RIG`], recovering from a previous test's panic (a poisoned lock

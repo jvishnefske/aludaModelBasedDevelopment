@@ -339,6 +339,16 @@ re-measured, not relaxed. On C6 those stats are the honest record of what
 the network did, and a C6 run that passes on trajectory while blowing its
 latency budget is reported as such rather than averaged away.
 
+The measurement assumes a host that is not busy with other work. The rig
+tests are already serialised (one test binary at a time, and the mesh
+binary's rig tests under one mutex), so a C6 or C5 TC-1 run never
+competes with another rig from the same `cargo test`. It does compete with
+everything else on the machine. On a 20-core workstation, TC-1 run on its
+own went 2 and 60 ticks stale in two runs beside ten CPU-bound processes,
+and 69 and 23 beside twenty. Re-measuring the profile is only warranted when the
+failure happened on a quiet host, so the timing assertions print the
+host's load averages and CPU count with the failure.
+
 ### What C6 binds, and why the image is unchanged
 
 The node's gateway bridges only `app/**` onto the mesh
