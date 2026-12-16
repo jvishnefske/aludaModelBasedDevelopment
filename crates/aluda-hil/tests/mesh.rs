@@ -919,12 +919,16 @@ fn fleet_c6_tc1_within_c6_tolerance() {
     if !outcome.verdict.pass {
         rig.dump();
     }
+    // Sampled after the run, so the 1-minute average covers its 15 s.
+    let load = support::host::load_note();
+    eprintln!("C6 HIL-04: {load}");
+    let hint = support::host::TIMING_HINT;
     assert_eq!(outcome.rung, "C6");
-    assert!(outcome.verdict.pass, "C6 verdict failed");
+    assert!(outcome.verdict.pass, "C6 verdict failed; {load}; {hint}");
     assert_eq!(s.malformed_wheels, 0);
     assert!(
         s.wheels_received >= 1400,
-        "the payload answered {} of 1500 poses; the mesh dropped too many",
+        "the payload answered {} of 1500 poses; the mesh dropped too many; {load}",
         s.wheels_received
     );
 
@@ -933,7 +937,7 @@ fn fleet_c6_tc1_within_c6_tolerance() {
     assert!(
         f64::from(s.stale_ticks) * aluda_hil::plant::TS.as_secs_f64()
             <= C6_MESH.time_to_within_2cm_s - C5_HIL.time_to_within_2cm_s,
-        "{} stale ticks is more time than C6 widened t2cm by; re-measure the profile",
+        "{} stale ticks is more time than C6 widened t2cm by; {load}; {hint}",
         s.stale_ticks
     );
 

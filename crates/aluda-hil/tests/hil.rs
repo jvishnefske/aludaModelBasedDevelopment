@@ -16,6 +16,9 @@
 
 use aluda_hil::MiddlewareTools;
 
+#[path = "support/host.rs"]
+mod host;
+
 #[test]
 fn hil_tc1_within_hil_tolerance() {
     // Build the middleware binaries once if missing (documented cost
@@ -46,10 +49,16 @@ fn hil_tc1_within_hil_tolerance() {
         s.stale_ticks,
         s.wheels_received
     );
-    assert!(outcome.verdict.pass, "C5 verdict failed");
+    let load = host::load_note();
+    eprintln!("HIL-04: {load}");
+    let hint = host::TIMING_HINT;
+    assert!(outcome.verdict.pass, "C5 verdict failed; {load}; {hint}");
 
     // Every pose must have been answered (drops would show here).
-    assert_eq!(s.wheels_received, 1500, "one wheels message per pose");
+    assert_eq!(
+        s.wheels_received, 1500,
+        "one wheels message per pose; {load}; {hint}"
+    );
     assert_eq!(s.malformed_wheels, 0);
 
     // The evidence record exists (the target copy survives the rig's
