@@ -14,23 +14,27 @@ fail() {
 
 # header NAME FILE: the value of response header NAME in a `curl -D` dump.
 header() {
-  awk -v want="$1" 'BEGIN { IGNORECASE = 1; FS = ": " }
-    tolower($1) == tolower(want) { sub(/\r$/, ""); sub(/^[^:]*: /, ""); print; exit }' "$2"
+  local name=$1 file=$2
+  awk -v want="$name" 'BEGIN { IGNORECASE = 1; FS = ": " }
+    tolower($1) == tolower(want) { sub(/\r$/, ""); sub(/^[^:]*: /, ""); print; exit }' "$file"
 }
 
 # expect WHAT ACTUAL EXPECTED
 expect() {
-  [[ $2 == "$3" ]] || fail "$1: expected '$3', got '$2'"
+  local what=$1 actual=$2 expected=$3
+  [[ $actual == "$expected" ]] || fail "$what: expected '$expected', got '$actual'"
 }
 
 # contains WHAT HAYSTACK NEEDLE
 contains() {
-  [[ $2 == *"$3"* ]] || fail "$1: '$3' is not in '$2'"
+  local what=$1 haystack=$2 needle=$3
+  [[ $haystack == *"$needle"* ]] || fail "$what: '$needle' is not in '$haystack'"
 }
 
 # lacks WHAT HAYSTACK NEEDLE
 lacks() {
-  [[ $2 != *"$3"* ]] || fail "$1: '$3' must not be in '$2'"
+  local what=$1 haystack=$2 needle=$3
+  [[ $haystack != *"$needle"* ]] || fail "$what: '$needle' must not be in '$haystack'"
 }
 
 port=18080
@@ -164,11 +168,11 @@ unset ALUDA_ENDPOINT
 echo "== values the entry point must refuse"
 # refuse VAR VALUE: the container exits 64 and names the variable.
 refuse() {
-  local rc=0
-  env "$1=$2" ALUDA_RUN_DIR="$TMPDIR/refuse" aluda-app-serve 2>"$TMPDIR/refuse.log" || rc=$?
-  [[ $rc == 64 ]] || fail "$1='$2' must be refused with 64, got $rc"
-  grep -q "$1" "$TMPDIR/refuse.log" || fail "the refusal of $1='$2' does not name it: $(<"$TMPDIR/refuse.log")"
-  [[ ! -e $TMPDIR/refuse/sws.toml ]] || fail "$1='$2' was refused after the settings were written"
+  local var=$1 value=$2 rc=0
+  env "$var=$value" ALUDA_RUN_DIR="$TMPDIR/refuse" aluda-app-serve 2>"$TMPDIR/refuse.log" || rc=$?
+  [[ $rc == 64 ]] || fail "$var='$value' must be refused with 64, got $rc"
+  grep -q "$var" "$TMPDIR/refuse.log" || fail "the refusal of $var='$value' does not name it: $(<"$TMPDIR/refuse.log")"
+  [[ ! -e $TMPDIR/refuse/sws.toml ]] || fail "$var='$value' was refused after the settings were written"
 }
 refuse ALUDA_ENDPOINT 'http://wsgw.example.com'
 refuse ALUDA_ENDPOINT 'https://wsgw.example.com"; script-src *'
