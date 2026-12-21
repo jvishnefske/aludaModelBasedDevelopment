@@ -88,41 +88,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
                     ui.end_row();
 
                     for s in &scenarios {
-                        let is_selected = state.selected_run.as_deref() == Some(s.name.as_str());
-                        if ui.selectable_label(is_selected, &s.name).clicked() {
-                            select = Some(s.name.clone());
-                        }
-                        if ui.button("Run").clicked() {
-                            state.runner.enqueue(vec![s.clone()], ui.ctx());
-                        }
-                        if let Some(r) = state.result_for(&s.name) {
-                            let v = verdict(&r.report);
-                            let color = match v {
-                                Verdict::Pass => egui::Color32::LIGHT_GREEN,
-                                Verdict::ExpectedFail => AMBER,
-                                Verdict::Fail { .. } => egui::Color32::LIGHT_RED,
-                            };
-                            ui.horizontal(|ui| {
-                                ui.colored_label(color, v.label());
-                                if saturated_all_run(&r.report, s.t_end_s) {
-                                    ui.weak("saturated all run");
-                                }
-                            });
-                            ui.monospace(format!("{:.6}", r.report.final_error_m));
-                            ui.monospace(match r.report.time_to_within_2cm_s {
-                                Some(t) => format!("{t:.4}"),
-                                None => "-".to_owned(),
-                            });
-                            ui.monospace(r.report.n_lim.to_string());
-                            ui.monospace(format!("{:016x}", r.report.digest));
-                        } else {
-                            ui.label("-");
-                            ui.label("-");
-                            ui.label("-");
-                            ui.label("-");
-                            ui.label("-");
-                        }
-                        ui.end_row();
+                        scenario_row(state, ui, s, &mut select);
                     }
                 });
 
@@ -134,6 +100,49 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
     if select.is_some() {
         state.selected_run = select;
     }
+}
+
+/// One reference-scenario grid row: name, Run button, and either the
+/// completed run's verdict and metrics or dashes.
+fn scenario_row(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    s: &aluda_sim::Scenario,
+    select: &mut Option<String>,
+) {
+    let is_selected = state.selected_run.as_deref() == Some(s.name.as_str());
+    if ui.selectable_label(is_selected, &s.name).clicked() {
+        *select = Some(s.name.clone());
+    }
+    if ui.button("Run").clicked() {
+        state.runner.enqueue(vec![s.clone()], ui.ctx());
+    }
+    if let Some(r) = state.result_for(&s.name) {
+        let v = verdict(&r.report);
+        let color = match v {
+            Verdict::Pass => egui::Color32::LIGHT_GREEN,
+            Verdict::ExpectedFail => AMBER,
+            Verdict::Fail { .. } => egui::Color32::LIGHT_RED,
+        };
+        ui.horizontal(|ui| {
+            ui.colored_label(color, v.label());
+            if saturated_all_run(&r.report, s.t_end_s) {
+                ui.weak("saturated all run");
+            }
+        });
+        ui.monospace(format!("{:.6}", r.report.final_error_m));
+        ui.monospace(match r.report.time_to_within_2cm_s {
+            Some(t) => format!("{t:.4}"),
+            None => "-".to_owned(),
+        });
+        ui.monospace(r.report.n_lim.to_string());
+        ui.monospace(format!("{:016x}", r.report.digest));
+    } else {
+        for _ in 0..5 {
+            ui.label("-");
+        }
+    }
+    ui.end_row();
 }
 
 /// The Sweeps section: one header row + results grid per `[[sweeps]]`

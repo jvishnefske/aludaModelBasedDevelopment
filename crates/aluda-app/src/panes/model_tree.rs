@@ -26,41 +26,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
         .id_salt("model_tree_scroll")
         .show(ui, |ui| {
             for block in &ir.blocks {
-                let block_id = format!("block:{}", block.name);
-                let header = format!("{} ({})", block.name, block.kind);
-                egui::CollapsingHeader::new(header)
-                    .id_salt(("model_tree_block", block.id.0))
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        for sig in ir.signals.iter().filter(|s| s.source.0 == block.id) {
-                            let sig_id = format!("signal:{}", sig.name);
-                            let label = format!(
-                                "signal {} ({} -> {} sink(s))",
-                                sig.name,
-                                sig.source.1,
-                                sig.sinks.len()
-                            );
-                            if ui.selectable_label(is_sel(&sig_id), label).clicked() {
-                                clicked = Some(sig_id);
-                            }
-                        }
-                        let prefix = format!("{}.", block.name);
-                        for (path, value) in
-                            ir.params.iter().filter(|(p, _)| p.starts_with(&prefix))
-                        {
-                            let param_id = format!("param:{path}");
-                            let label = format!("{path} = {value}");
-                            if ui.selectable_label(is_sel(&param_id), label).clicked() {
-                                clicked = Some(param_id);
-                            }
-                        }
-                        if ui
-                            .selectable_label(is_sel(&block_id), "(select block)")
-                            .clicked()
-                        {
-                            clicked = Some(block_id);
-                        }
-                    });
+                block_section(ui, ir, block, &is_sel, &mut clicked);
             }
             let model_params: Vec<_> = ir
                 .params
@@ -73,11 +39,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
                     .default_open(true)
                     .show(ui, |ui| {
                         for (path, value) in model_params {
-                            let param_id = format!("param:{path}");
-                            let label = format!("{path} = {value}");
-                            if ui.selectable_label(is_sel(&param_id), label).clicked() {
-                                clicked = Some(param_id);
-                            }
+                            param_row(ui, path, *value, &is_sel, &mut clicked);
                         }
                     });
             }
@@ -86,4 +48,59 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
     if clicked.is_some() {
         state.selected_node = clicked;
     }
+}
+
+/// One selectable `path = value` row; a click records `param:<path>`.
+fn param_row(
+    ui: &mut egui::Ui,
+    path: &impl std::fmt::Display,
+    value: f64,
+    is_sel: &impl Fn(&str) -> bool,
+    clicked: &mut Option<String>,
+) {
+    let param_id = format!("param:{path}");
+    let label = format!("{path} = {value}");
+    if ui.selectable_label(is_sel(&param_id), label).clicked() {
+        *clicked = Some(param_id);
+    }
+}
+
+/// One collapsing header per block: its signals, its params, and a row
+/// that selects the block itself.
+fn block_section(
+    ui: &mut egui::Ui,
+    ir: &aluda_ir::Ir,
+    block: &aluda_ir::BlockInfo,
+    is_sel: &impl Fn(&str) -> bool,
+    clicked: &mut Option<String>,
+) {
+    let block_id = format!("block:{}", block.name);
+    let header = format!("{} ({})", block.name, block.kind);
+    egui::CollapsingHeader::new(header)
+        .id_salt(("model_tree_block", block.id.0))
+        .default_open(true)
+        .show(ui, |ui| {
+            for sig in ir.signals.iter().filter(|s| s.source.0 == block.id) {
+                let sig_id = format!("signal:{}", sig.name);
+                let label = format!(
+                    "signal {} ({} -> {} sink(s))",
+                    sig.name,
+                    sig.source.1,
+                    sig.sinks.len()
+                );
+                if ui.selectable_label(is_sel(&sig_id), label).clicked() {
+                    *clicked = Some(sig_id);
+                }
+            }
+            let prefix = format!("{}.", block.name);
+            for (path, value) in ir.params.iter().filter(|(p, _)| p.starts_with(&prefix)) {
+                param_row(ui, path, *value, is_sel, clicked);
+            }
+            if ui
+                .selectable_label(is_sel(&block_id), "(select block)")
+                .clicked()
+            {
+                *clicked = Some(block_id);
+            }
+        });
 }

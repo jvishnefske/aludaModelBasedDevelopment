@@ -92,46 +92,9 @@ fn live_section(state: &mut AppState, ui: &mut egui::Ui) {
     if let Some(target) = &state.live.target {
         ui.monospace(format!("transport: {}", target.describe()));
     }
-    match &state.live.status {
-        LiveStatus::Idle => {}
-        LiveStatus::Opening => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("opening the endpoint session");
-            });
-        }
-        LiveStatus::Streaming => {
-            ui.colored_label(egui::Color32::LIGHT_GREEN, "watching");
-        }
-        LiveStatus::Closed(None) => {
-            ui.weak("session closed");
-        }
-        LiveStatus::Closed(Some(reason)) => {
-            // Verbatim, then what to do about it: an expired sign-in and a
-            // dropped link need opposite actions, and nothing reconnects
-            // on its own (`crate::live::LiveState::poll`).
-            let refusal = remote::classify_refusal(reason);
-            ui.colored_label(AMBER, format!("session ended: {}", refusal.text()));
-            ui.weak(refusal.advice());
-        }
-    }
+    status_line(ui, &state.live.status);
     if let Some(session) = &state.live.session {
-        ui.monospace(format!(
-            "node {} · ABI {} · {} keys allowed · {} telemetry expressions",
-            session.node,
-            session.abi,
-            session.keys.len(),
-            session.telemetry.len()
-        ));
-        // Who the endpoint says this page is, with who said so attached
-        // (`live::Session::operator_line`) — on its own line because it is
-        // worth something different from the node id above it: the node
-        // answered for that, and nothing but the endpoint answered for
-        // this.
-        ui.monospace(session.operator_line());
-        if let Some(text) = remote::deploy_refusal(&session.keys) {
-            ui.colored_label(AMBER, text);
-        }
+        session_lines(ui, session);
     }
     // `unstamped` is listed beside `malformed` rather than folded into
     // it: one is the node's publication being wrong and the other is this
@@ -175,33 +138,7 @@ fn live_section(state: &mut AppState, ui: &mut egui::Ui) {
         ui.colored_label(AMBER, headline);
     }
     if let Some(verdict) = comparison.verdict() {
-        egui::Grid::new("live_verdict")
-            .striped(true)
-            .num_columns(5)
-            .show(ui, |ui| {
-                for label in ["metric", "simulated", "live", "delta", "tolerance"] {
-                    ui.monospace(label);
-                }
-                ui.end_row();
-                for r in &verdict.rows {
-                    ui.monospace(r.name);
-                    ui.monospace(number(r.golden));
-                    ui.monospace(number(r.measured));
-                    ui.monospace(number(r.delta));
-                    match r.tolerance {
-                        Some(tol) => {
-                            let mark = if r.pass { "pass" } else { "FAIL" };
-                            ui.monospace(format!("{tol:.6} {mark}"));
-                        }
-                        // Said in words: an empty cell would read as
-                        // "judged and passing" rather than "not judged".
-                        None => {
-                            ui.monospace("reported, not judged");
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
+        verdict_grid(ui, verdict);
     }
     ui.horizontal(|ui| {
         if state.live.is_active() {
@@ -223,6 +160,84 @@ fn live_section(state: &mut AppState, ui: &mut egui::Ui) {
     }
 }
 
+/// The session status as one line (or none, when idle).
+fn status_line(ui: &mut egui::Ui, status: &LiveStatus) {
+    match status {
+        LiveStatus::Idle => {}
+        LiveStatus::Opening => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("opening the endpoint session");
+            });
+        }
+        LiveStatus::Streaming => {
+            ui.colored_label(egui::Color32::LIGHT_GREEN, "watching");
+        }
+        LiveStatus::Closed(None) => {
+            ui.weak("session closed");
+        }
+        LiveStatus::Closed(Some(reason)) => {
+            // Verbatim, then what to do about it: an expired sign-in and a
+            // dropped link need opposite actions, and nothing reconnects
+            // on its own (`crate::live::LiveState::poll`).
+            let refusal = remote::classify_refusal(reason);
+            ui.colored_label(AMBER, format!("session ended: {}", refusal.text()));
+            ui.weak(refusal.advice());
+        }
+    }
+}
+
+/// Node, operator and deploy-refusal lines for an open session.
+fn session_lines(ui: &mut egui::Ui, session: &live::Session) {
+    ui.monospace(format!(
+        "node {} · ABI {} · {} keys allowed · {} telemetry expressions",
+        session.node,
+        session.abi,
+        session.keys.len(),
+        session.telemetry.len()
+    ));
+    // Who the endpoint says this page is, with who said so attached
+    // (`live::Session::operator_line`) — on its own line because it is
+    // worth something different from the node id above it: the node
+    // answered for that, and nothing but the endpoint answered for
+    // this.
+    ui.monospace(session.operator_line());
+    if let Some(text) = remote::deploy_refusal(&session.keys) {
+        ui.colored_label(AMBER, text);
+    }
+}
+
+/// The per-metric live-vs-simulated grid.
+fn verdict_grid(ui: &mut egui::Ui, verdict: &live::Verdict) {
+    egui::Grid::new("live_verdict")
+        .striped(true)
+        .num_columns(5)
+        .show(ui, |ui| {
+            for label in ["metric", "simulated", "live", "delta", "tolerance"] {
+                ui.monospace(label);
+            }
+            ui.end_row();
+            for r in &verdict.rows {
+                ui.monospace(r.name);
+                ui.monospace(number(r.golden));
+                ui.monospace(number(r.measured));
+                ui.monospace(number(r.delta));
+                match r.tolerance {
+                    Some(tol) => {
+                        let mark = if r.pass { "pass" } else { "FAIL" };
+                        ui.monospace(format!("{tol:.6} {mark}"));
+                    }
+                    // Said in words: an empty cell would read as
+                    // "judged and passing" rather than "not judged".
+                    None => {
+                        ui.monospace("reported, not judged");
+                    }
+                }
+                ui.end_row();
+            }
+        });
+}
+
 /// An optional metric as the grid shows it; an absent value is said in
 /// words rather than left blank.
 fn number(value: Option<f64>) -> String {
@@ -230,6 +245,65 @@ fn number(value: Option<f64>) -> String {
         Some(v) => format!("{v:.6}"),
         None => "absent".to_owned(),
     }
+}
+
+/// One checkbox per recorded signal; toggling edits `enabled_signals`.
+fn signal_checkboxes(state: &mut AppState, ui: &mut egui::Ui, names: &[String]) {
+    ui.horizontal_wrapped(|ui| {
+        for name in names {
+            let mut on = state.enabled_signals.iter().any(|s| s == name);
+            if ui.checkbox(&mut on, name).changed() {
+                if on {
+                    state.enabled_signals.push(name.clone());
+                } else {
+                    state.enabled_signals.retain(|s| s != name);
+                }
+            }
+        }
+    });
+}
+
+/// Group enabled signals by unit, preserving recorder trace order both
+/// for the groups (first-seen unit order) and within each group. Empty
+/// groups never arise: a group exists only because a trace landed in it.
+fn group_by_unit(state: &AppState, names: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for name in names {
+        if !state.enabled_signals.iter().any(|s| s == name) {
+            continue;
+        }
+        let unit = unit_for(state, name);
+        if let Some((_, members)) = groups.iter_mut().find(|(u, _)| *u == unit) {
+            members.push(name.clone());
+        } else {
+            groups.push((unit, vec![name.clone()]));
+        }
+    }
+    groups
+}
+
+/// Plot lines for one unit group: the simulated series and, beside it,
+/// the live series, through the same decimation.
+fn group_lines(
+    run: &aluda_sim::Recorder,
+    live: &aluda_sim::Recorder,
+    members: &[String],
+    max_points: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for name in members {
+        if let Some(trace) = run.trace(name) {
+            let points = min_max_decimate(trace, max_points);
+            lines.push(Line::new(name.clone(), PlotPoints::from(points)));
+        }
+        // A live trace is as long as the session has run and gets no
+        // special treatment at the plot boundary.
+        if let Some(trace) = live.trace(name) {
+            let points = min_max_decimate(trace, max_points);
+            lines.push(Line::new(live_label(name), PlotPoints::from(points)));
+        }
+    }
+    lines
 }
 
 pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
@@ -263,34 +337,9 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
         Some(r) => r.recorder.names().iter().map(|s| (*s).to_owned()).collect(),
         None => return,
     };
-    ui.horizontal_wrapped(|ui| {
-        for name in &names {
-            let mut on = state.enabled_signals.iter().any(|s| s == name);
-            if ui.checkbox(&mut on, name).changed() {
-                if on {
-                    state.enabled_signals.push(name.clone());
-                } else {
-                    state.enabled_signals.retain(|s| s != name);
-                }
-            }
-        }
-    });
+    signal_checkboxes(state, ui, &names);
 
-    // Group enabled signals by unit, preserving recorder trace order both
-    // for the groups (first-seen unit order) and within each group. Empty
-    // groups never arise: a group exists only because a trace landed in it.
-    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-    for name in &names {
-        if !state.enabled_signals.iter().any(|s| s == name) {
-            continue;
-        }
-        let unit = unit_for(state, name);
-        if let Some((_, members)) = groups.iter_mut().find(|(u, _)| *u == unit) {
-            members.push(name.clone());
-        } else {
-            groups.push((unit, vec![name.clone()]));
-        }
-    }
+    let groups = group_by_unit(state, &names);
     if groups.is_empty() {
         ui.label("no signals enabled");
         return;
@@ -302,6 +351,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
     let Some(run) = state.result_for(&selected) else {
         return;
     };
+    let run = &run.recorder;
 
     // One plot per unit group, stacked vertically; x-axes linked (bounds
     // and cursor) so all groups always show the same t range.
@@ -312,20 +362,7 @@ pub fn ui(state: &mut AppState, ui: &mut egui::Ui) {
 
     for (unit, members) in &groups {
         ui.strong(format!("[{unit}]"));
-        let mut lines = Vec::new();
-        for name in members {
-            if let Some(trace) = run.recorder.trace(name) {
-                let points = min_max_decimate(trace, max_points);
-                lines.push(Line::new(name.clone(), PlotPoints::from(points)));
-            }
-            // The live series beside the simulated one, through the same
-            // decimation: a live trace is as long as the session has run
-            // and gets no special treatment at the plot boundary.
-            if let Some(trace) = state.live.recorder.trace(name) {
-                let points = min_max_decimate(trace, max_points);
-                lines.push(Line::new(live_label(name), PlotPoints::from(points)));
-            }
-        }
+        let lines = group_lines(run, &state.live.recorder, members, max_points);
         Plot::new(("scope_plot", unit))
             .legend(Legend::default())
             .height(plot_h)

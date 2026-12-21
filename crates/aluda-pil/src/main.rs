@@ -33,7 +33,7 @@
 use std::process::ExitCode;
 
 use aluda_pil::cli::{Args, Plan, USAGE, list_targets, speaks_for};
-use aluda_rung::physical::RowStatus;
+use aluda_rung::physical::{PhysicalModel, RowStatus};
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -63,6 +63,57 @@ fn main() -> ExitCode {
         };
     }
     run(&args)
+}
+
+/// Runs and prints one scenario against one target; returns whether it
+/// passed, adding any unknown rows to `unknowns`.
+fn run_one(
+    s: &aluda_sim::Scenario,
+    images: &std::path::Path,
+    model: &PhysicalModel,
+    unknowns: &mut usize,
+) -> bool {
+    let dir = match aluda_rung::image_dir_for(images, s) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("error: {}: {e}", s.name);
+            return false;
+        }
+    };
+    match aluda_pil::run_scenario_pil_for(s, &dir, model) {
+        Ok(run) => {
+            println!(
+                "  {:<18} fuel max_call {:>7}  total {:>10}  {}",
+                s.name,
+                run.run.fuel.max_call,
+                run.run.fuel.total,
+                if run.pass() { "fits" } else { "DOES NOT FIT" }
+            );
+            for row in &run.verdict.rows {
+                let status = match &row.status {
+                    RowStatus::Pass => "pass",
+                    RowStatus::Fail => "FAIL",
+                    RowStatus::NotApplicable => "n/a",
+                    RowStatus::Unknown(_) => "unknown",
+                };
+                println!(
+                    "      {:<20} {:>12} / {:<12} {status}",
+                    row.name, row.measured, row.limit
+                );
+            }
+            for row in run.verdict.unknowns() {
+                *unknowns += 1;
+                if let RowStatus::Unknown(why) = &row.status {
+                    println!("      {} is unknown: {why}", row.name);
+                }
+            }
+            run.pass()
+        }
+        Err(e) => {
+            eprintln!("  {:<18} FAILED: {e}", s.name);
+            false
+        }
+    }
 }
 
 fn run(args: &Args) -> ExitCode {
@@ -110,48 +161,7 @@ fn run(args: &Args) -> ExitCode {
             );
         }
         for s in &plan.scenarios {
-            let dir = match aluda_rung::image_dir_for(&images, s) {
-                Ok(d) => d,
-                Err(e) => {
-                    eprintln!("error: {}: {e}", s.name);
-                    ok = false;
-                    continue;
-                }
-            };
-            match aluda_pil::run_scenario_pil_for(s, &dir, model) {
-                Ok(run) => {
-                    println!(
-                        "  {:<18} fuel max_call {:>7}  total {:>10}  {}",
-                        s.name,
-                        run.run.fuel.max_call,
-                        run.run.fuel.total,
-                        if run.pass() { "fits" } else { "DOES NOT FIT" }
-                    );
-                    for row in &run.verdict.rows {
-                        let status = match &row.status {
-                            RowStatus::Pass => "pass",
-                            RowStatus::Fail => "FAIL",
-                            RowStatus::NotApplicable => "n/a",
-                            RowStatus::Unknown(_) => "unknown",
-                        };
-                        println!(
-                            "      {:<20} {:>12} / {:<12} {status}",
-                            row.name, row.measured, row.limit
-                        );
-                    }
-                    for row in run.verdict.unknowns() {
-                        unknowns += 1;
-                        if let RowStatus::Unknown(why) = &row.status {
-                            println!("      {} is unknown: {why}", row.name);
-                        }
-                    }
-                    ok &= run.pass();
-                }
-                Err(e) => {
-                    eprintln!("  {:<18} FAILED: {e}", s.name);
-                    ok = false;
-                }
-            }
+            ok &= run_one(s, &images, model, &mut unknowns);
         }
     }
 

@@ -422,6 +422,101 @@ fn str_field(doc: &DocumentMut, key: &str, diags: &mut Vec<Diag>) -> Option<Stri
     }
 }
 
+fn parse_interpreter(doc: &DocumentMut, diags: &mut Vec<Diag>) -> Option<Interpreter> {
+    let item = doc.get("interpreter")?;
+    let parsed = item.as_str().and_then(Interpreter::parse);
+    if parsed.is_none() {
+        diags.push(err(
+            "physical-bad-value",
+            item.span(),
+            "interpreter must be \"wasmi\" or \"micro\" (the two wasm-host backends)".to_string(),
+        ));
+    }
+    parsed
+}
+
+fn parse_ns_per_fuel_unit(doc: &DocumentMut, diags: &mut Vec<Diag>) -> Option<f64> {
+    let item = doc.get("ns_per_fuel_unit")?;
+    let v = item.as_float().filter(|v| *v > 0.0 && v.is_finite());
+    if v.is_none() {
+        diags.push(err(
+            "physical-bad-value",
+            item.span(),
+            "ns_per_fuel_unit must be a positive float, or absent when no run on the \
+             target has measured it"
+                .to_string(),
+        ));
+    }
+    v
+}
+
+fn parse_provenance(doc: &DocumentMut, diags: &mut Vec<Diag>) -> Option<Provenance> {
+    match str_field(doc, "provenance", diags).as_deref() {
+        Some("declared") => match str_field(doc, "source", diags) {
+            Some(source) => Some(Provenance::Declared { source }),
+            None => {
+                diags.push(err(
+                    "physical-provenance",
+                    doc.get("provenance").and_then(Item::span),
+                    "provenance = \"declared\" needs a `source` naming where the numbers were \
+                     read from"
+                        .to_string(),
+                ));
+                None
+            }
+        },
+        Some("measured") => match str_field(doc, "measured_on", diags) {
+            Some(on) => Some(Provenance::Measured { on }),
+            None => {
+                diags.push(err(
+                    "physical-provenance",
+                    doc.get("provenance").and_then(Item::span),
+                    "provenance = \"measured\" needs a `measured_on` naming the rig".to_string(),
+                ));
+                None
+            }
+        },
+        Some(other) => {
+            diags.push(err(
+                "physical-bad-value",
+                doc.get("provenance").and_then(Item::span),
+                format!("provenance {other:?} must be \"declared\" or \"measured\""),
+            ));
+            None
+        }
+        None => None,
+    }
+}
+
+fn parse_plant(doc: &DocumentMut, diags: &mut Vec<Diag>) -> Vec<(String, f64)> {
+    let mut plant = Vec::new();
+    if let Some(item) = doc.get("plant") {
+        match item.as_table_like() {
+            Some(table) => {
+                for (path, value) in table.iter() {
+                    match value.as_value().and_then(Value::as_float) {
+                        Some(v) => plant.push((path.to_owned(), v)),
+                        None => diags.push(err(
+                            "physical-bad-value",
+                            value.span(),
+                            format!(
+                                "plant overlay {path:?} must be a float: it is a parameter value \
+                                 on the generic model"
+                            ),
+                        )),
+                    }
+                }
+            }
+            None => diags.push(err(
+                "physical-bad-value",
+                item.span(),
+                "[plant] must be a table of parameter paths to values".to_string(),
+            )),
+        }
+    }
+    plant
+}
+
 /// Parses one physical model file, returning the model when it is usable
 /// and every diagnostic either way.
 ///
@@ -451,21 +546,7 @@ pub fn parse_physical(src: &str) -> (Option<PhysicalModel>, Vec<Diag>) {
     }
 
     let name = str_field(&doc, "name", &mut diags);
-    let interpreter = match doc.get("interpreter") {
-        Some(item) => {
-            let parsed = item.as_str().and_then(Interpreter::parse);
-            if parsed.is_none() {
-                diags.push(err(
-                    "physical-bad-value",
-                    item.span(),
-                    "interpreter must be \"wasmi\" or \"micro\" (the two wasm-host backends)"
-                        .to_string(),
-                ));
-            }
-            parsed
-        }
-        None => None,
-    };
+    let interpreter = parse_interpreter(&doc, &mut diags);
 
     let cpu_hz = u64_field(&doc, "cpu_hz", &mut diags);
     let sram_bytes = u32_field(&doc, "sram_bytes", &mut diags);
@@ -473,84 +554,9 @@ pub fn parse_physical(src: &str) -> (Option<PhysicalModel>, Vec<Diag>) {
     let max_memory_bytes = u32_field(&doc, "max_memory_bytes", &mut diags);
     let max_image_bytes = u32_field(&doc, "max_image_bytes", &mut diags);
 
-    let ns_per_fuel_unit = match doc.get("ns_per_fuel_unit") {
-        Some(item) => {
-            let v = item.as_float().filter(|v| *v > 0.0 && v.is_finite());
-            if v.is_none() {
-                diags.push(err(
-                    "physical-bad-value",
-                    item.span(),
-                    "ns_per_fuel_unit must be a positive float, or absent when no run on the \
-                     target has measured it"
-                        .to_string(),
-                ));
-            }
-            v
-        }
-        None => None,
-    };
-
-    let provenance = match str_field(&doc, "provenance", &mut diags).as_deref() {
-        Some("declared") => match str_field(&doc, "source", &mut diags) {
-            Some(source) => Some(Provenance::Declared { source }),
-            None => {
-                diags.push(err(
-                    "physical-provenance",
-                    doc.get("provenance").and_then(Item::span),
-                    "provenance = \"declared\" needs a `source` naming where the numbers were \
-                     read from"
-                        .to_string(),
-                ));
-                None
-            }
-        },
-        Some("measured") => match str_field(&doc, "measured_on", &mut diags) {
-            Some(on) => Some(Provenance::Measured { on }),
-            None => {
-                diags.push(err(
-                    "physical-provenance",
-                    doc.get("provenance").and_then(Item::span),
-                    "provenance = \"measured\" needs a `measured_on` naming the rig".to_string(),
-                ));
-                None
-            }
-        },
-        Some(other) => {
-            diags.push(err(
-                "physical-bad-value",
-                doc.get("provenance").and_then(Item::span),
-                format!("provenance {other:?} must be \"declared\" or \"measured\""),
-            ));
-            None
-        }
-        None => None,
-    };
-
-    let mut plant = Vec::new();
-    if let Some(item) = doc.get("plant") {
-        match item.as_table_like() {
-            Some(table) => {
-                for (path, value) in table.iter() {
-                    match value.as_value().and_then(Value::as_float) {
-                        Some(v) => plant.push((path.to_owned(), v)),
-                        None => diags.push(err(
-                            "physical-bad-value",
-                            value.span(),
-                            format!(
-                                "plant overlay {path:?} must be a float: it is a parameter value \
-                                 on the generic model"
-                            ),
-                        )),
-                    }
-                }
-            }
-            None => diags.push(err(
-                "physical-bad-value",
-                item.span(),
-                "[plant] must be a table of parameter paths to values".to_string(),
-            )),
-        }
-    }
+    let ns_per_fuel_unit = parse_ns_per_fuel_unit(&doc, &mut diags);
+    let provenance = parse_provenance(&doc, &mut diags);
+    let plant = parse_plant(&doc, &mut diags);
 
     for required in ["name", "interpreter", "provenance"] {
         if doc.get(required).is_none() {
