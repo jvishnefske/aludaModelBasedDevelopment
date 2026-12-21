@@ -76,6 +76,62 @@ struct ResolvedConn {
     unit: Option<String>,
 }
 
+/// Resolve one connection to declaration indices, or the dangling-connection
+/// diagnostic describing why it cannot be resolved.
+fn resolve_connection(
+    comps: &[aluda_model::Component],
+    conn: &aluda_model::Connection,
+) -> Result<ResolvedConn, Diag> {
+    let decl_index = |name: &str| comps.iter().position(|c| c.name == name);
+    let Some((sc, sp)) = conn.from.split_once('.') else {
+        return Err(err(
+            "dangling-connection",
+            format!(
+                "endpoint `{}` is not of the form `component.port`",
+                conn.from
+            ),
+        ));
+    };
+    let Some((dc, dp)) = conn.to.split_once('.') else {
+        return Err(err(
+            "dangling-connection",
+            format!("endpoint `{}` is not of the form `component.port`", conn.to),
+        ));
+    };
+    let (Some(src), Some(dst)) = (decl_index(sc), decl_index(dc)) else {
+        return Err(err(
+            "dangling-connection",
+            format!(
+                "connection `{}` -> `{}` references an unknown component",
+                conn.from, conn.to
+            ),
+        ));
+    };
+    let Some(src_port) = comps[src].outputs.iter().find(|p| p.name == sp) else {
+        return Err(err(
+            "dangling-connection",
+            format!("`{}` is not an output port of `{sc}`", conn.from),
+        ));
+    };
+    if !comps[dst].inputs.iter().any(|p| p.name == dp) {
+        return Err(err(
+            "dangling-connection",
+            format!("`{}` is not an input port of `{dc}`", conn.to),
+        ));
+    }
+    // Signal-name preservation: explicit name wins, else the source port.
+    let name = conn.signal.clone().unwrap_or_else(|| src_port.name.clone());
+    Ok(ResolvedConn {
+        src,
+        src_port: sp.to_owned(),
+        dst,
+        dst_port: dp.to_owned(),
+        name,
+        log: src_port.log,
+        unit: src_port.unit.clone(),
+    })
+}
+
 /// Lower a parsed model into the flattened IR.
 pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
     let mut diags: Vec<Diag> = Vec::new();
@@ -83,7 +139,6 @@ pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
     let n = comps.len();
 
     // Component name -> declaration index (duplicates are errors).
-    let decl_index = |name: &str| comps.iter().position(|c| c.name == name);
     for (i, c) in comps.iter().enumerate() {
         if comps.iter().take(i).any(|p| p.name == c.name) {
             diags.push(err(
@@ -96,58 +151,10 @@ pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
     // Resolve connections to declaration indices + resolved signal names.
     let mut rconns: Vec<ResolvedConn> = Vec::new();
     for conn in &model.connections {
-        let Some((sc, sp)) = conn.from.split_once('.') else {
-            diags.push(err(
-                "dangling-connection",
-                format!(
-                    "endpoint `{}` is not of the form `component.port`",
-                    conn.from
-                ),
-            ));
-            continue;
-        };
-        let Some((dc, dp)) = conn.to.split_once('.') else {
-            diags.push(err(
-                "dangling-connection",
-                format!("endpoint `{}` is not of the form `component.port`", conn.to),
-            ));
-            continue;
-        };
-        let (Some(src), Some(dst)) = (decl_index(sc), decl_index(dc)) else {
-            diags.push(err(
-                "dangling-connection",
-                format!(
-                    "connection `{}` -> `{}` references an unknown component",
-                    conn.from, conn.to
-                ),
-            ));
-            continue;
-        };
-        let Some(src_port) = comps[src].outputs.iter().find(|p| p.name == sp) else {
-            diags.push(err(
-                "dangling-connection",
-                format!("`{}` is not an output port of `{sc}`", conn.from),
-            ));
-            continue;
-        };
-        if !comps[dst].inputs.iter().any(|p| p.name == dp) {
-            diags.push(err(
-                "dangling-connection",
-                format!("`{}` is not an input port of `{dc}`", conn.to),
-            ));
-            continue;
+        match resolve_connection(comps, conn) {
+            Ok(rc) => rconns.push(rc),
+            Err(d) => diags.push(d),
         }
-        // Signal-name preservation: explicit name wins, else the source port.
-        let name = conn.signal.clone().unwrap_or_else(|| src_port.name.clone());
-        rconns.push(ResolvedConn {
-            src,
-            src_port: sp.to_owned(),
-            dst,
-            dst_port: dp.to_owned(),
-            name,
-            log: src_port.log,
-            unit: src_port.unit.clone(),
-        });
     }
 
     // Topological order over declaration indices. An edge src -> dst means

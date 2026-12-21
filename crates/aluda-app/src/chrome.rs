@@ -117,34 +117,52 @@ fn file_menu(ui: &mut egui::Ui, info: &MenuBarState<'_>, action: &mut Option<Men
             *action = Some(MenuAction::Request(PendingAction::OpenFile));
             ui.close();
         }
-        ui.menu_button("Open Example...", |ui| {
-            for (idx, ex) in EXAMPLES.iter().enumerate() {
-                if ui.button(ex.title).clicked() {
-                    *action = Some(MenuAction::Request(PendingAction::OpenExample {
-                        index: idx,
-                        run_scenarios: false,
-                    }));
-                    ui.close();
-                }
-            }
-        });
-        ui.menu_button("Recent", |ui| {
-            if info.recents.is_empty() {
-                ui.add_enabled(false, egui::Button::new("(no recent projects)"));
-            } else {
-                for entry in info.recents {
-                    if ui.button(&entry.name).clicked() {
-                        *action = Some(MenuAction::Request(PendingAction::OpenRecent(
-                            entry.clone(),
-                        )));
-                        ui.close();
-                    }
-                }
-            }
-        });
+        ui.menu_button("Open Example...", |ui| example_items(ui, action));
+        ui.menu_button("Recent", |ui| recent_items(ui, info, action));
 
         ui.separator();
 
+        save_items(ui, info, action);
+
+        if info.screen == Screen::Workspace {
+            ui.separator();
+            if ui.button("Project Hub").clicked() {
+                *action = Some(MenuAction::GoHub);
+                ui.close();
+            }
+        }
+    });
+}
+
+fn example_items(ui: &mut egui::Ui, action: &mut Option<MenuAction>) {
+    for (idx, ex) in EXAMPLES.iter().enumerate() {
+        if ui.button(ex.title).clicked() {
+            *action = Some(MenuAction::Request(PendingAction::OpenExample {
+                index: idx,
+                run_scenarios: false,
+            }));
+            ui.close();
+        }
+    }
+}
+
+fn recent_items(ui: &mut egui::Ui, info: &MenuBarState<'_>, action: &mut Option<MenuAction>) {
+    if info.recents.is_empty() {
+        ui.add_enabled(false, egui::Button::new("(no recent projects)"));
+        return;
+    }
+    for entry in info.recents {
+        if ui.button(&entry.name).clicked() {
+            *action = Some(MenuAction::Request(PendingAction::OpenRecent(
+                entry.clone(),
+            )));
+            ui.close();
+        }
+    }
+}
+
+fn save_items(ui: &mut egui::Ui, info: &MenuBarState<'_>, action: &mut Option<MenuAction>) {
+    {
         if ui
             .add_enabled(
                 info.has_active_model,
@@ -172,15 +190,7 @@ fn file_menu(ui: &mut egui::Ui, info: &MenuBarState<'_>, action: &mut Option<Men
             *action = Some(MenuAction::Export);
             ui.close();
         }
-
-        if info.screen == Screen::Workspace {
-            ui.separator();
-            if ui.button("Project Hub").clicked() {
-                *action = Some(MenuAction::GoHub);
-                ui.close();
-            }
-        }
-    });
+    }
 }
 
 fn view_menu(ui: &mut egui::Ui, info: &MenuBarState<'_>, action: &mut Option<MenuAction>) {

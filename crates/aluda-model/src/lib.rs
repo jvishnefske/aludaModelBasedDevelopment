@@ -279,27 +279,7 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
     );
 
     // schema_version (required, must be 1)
-    let mut schema_version = 0u32;
-    match root.get_key_value("schema_version") {
-        None => diags.push(Diag::error(
-            "missing-key",
-            Some(whole.clone()),
-            "missing required key `schema_version`".to_owned(),
-        )),
-        Some((_, item)) => match item.as_integer() {
-            Some(1) => schema_version = 1,
-            Some(v) => diags.push(Diag::error(
-                "schema-version",
-                item.span().or_else(|| Some(whole.clone())),
-                format!("unsupported schema_version {v}; this crate requires 1"),
-            )),
-            None => diags.push(Diag::error(
-                "type-error",
-                item.span().or_else(|| Some(whole.clone())),
-                "`schema_version` must be an integer".to_owned(),
-            )),
-        },
-    }
+    let schema_version = parse_schema_version(&mut diags, root, &whole);
 
     // name (required string)
     let name = req_string(&mut diags, root, "name", &whole, "model root").unwrap_or_default();
@@ -319,97 +299,10 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
             }
         }
     }
-    let mut seen_components = Vec::new();
-    for c in &components {
-        if seen_components.contains(&c.name.as_str()) {
-            diags.push(Diag::error(
-                "duplicate-component",
-                Some(whole.clone()),
-                format!("duplicate component name `{}`", c.name),
-            ));
-        } else {
-            seen_components.push(c.name.as_str());
-        }
-    }
+    check_duplicate_components(&mut diags, &components, &whole);
 
     // connections (validated against the components above)
-    let mut connections = Vec::new();
-    // signal name -> source endpoint string, for collision detection
-    let mut signal_sources: Vec<(String, String)> = Vec::new();
-    if let Some((_, item)) = root.get_key_value("connections") {
-        for (t, span) in table_list(&mut diags, item, "connections", &whole) {
-            warn_unknown_keys(&mut diags, t, &["from", "to", "signal"], "connection");
-            let from_kv = t.get_key_value("from");
-            let to_kv = t.get_key_value("to");
-            let from = req_string(&mut diags, t, "from", &span, "connection");
-            let to = req_string(&mut diags, t, "to", &span, "connection");
-            let signal = opt_string(&mut diags, t, "signal", "connection");
-            if let Some(sig) = &signal {
-                warn_ident(&mut diags, t, "signal", sig, "signal", &span);
-            }
-            let (Some(from), Some(to)) = (from, to) else {
-                continue;
-            };
-            let from_span = from_kv
-                .and_then(|(_, i)| i.span())
-                .or_else(|| Some(span.clone()));
-            let to_span = to_kv
-                .and_then(|(_, i)| i.span())
-                .or_else(|| Some(span.clone()));
-
-            let src_port = check_endpoint(
-                &mut diags,
-                &components,
-                &from,
-                EndpointDir::Source,
-                from_span,
-            );
-            let dst_port = check_endpoint(
-                &mut diags,
-                &components,
-                &to,
-                EndpointDir::Sink,
-                to_span.clone(),
-            );
-
-            // Unit mismatch (PDR 3): units are opt-in, so the check fires
-            // only when BOTH ports declare one and they differ.
-            if let (Some(src), Some(dst)) = (src_port, dst_port)
-                && let (Some(su), Some(du)) = (&src.unit, &dst.unit)
-                && su != du
-            {
-                diags.push(Diag::warning(
-                    "unit-mismatch",
-                    Some(span.clone()),
-                    format!(
-                        "connection joins output `{from}` [{su}] to input `{to}` [{du}]: \
-                         declared units differ"
-                    ),
-                ));
-            }
-
-            // Signal naming: explicit `signal` wins, else auto-name from the
-            // SOURCE port. Two signals with the same name but different
-            // sources collide.
-            let resolved_name = signal
-                .clone()
-                .or_else(|| src_port.map(|p| p.name.clone()))
-                .or_else(|| from.split_once('.').map(|(_, p)| p.to_owned()));
-            if let Some(sig_name) = resolved_name {
-                match signal_sources.iter().find(|(n, _)| *n == sig_name) {
-                    Some((_, source)) if *source != from => diags.push(Diag::error(
-                        "signal-collision",
-                        Some(span.clone()),
-                        format!("signal `{sig_name}` driven by both `{source}` and `{from}`"),
-                    )),
-                    Some(_) => {}
-                    None => signal_sources.push((sig_name, from.clone())),
-                }
-            }
-
-            connections.push(Connection { from, to, signal });
-        }
-    }
+    let connections = parse_connections(&mut diags, root, &components, &whole);
 
     // scenarios
     let mut scenarios = Vec::new();
@@ -446,6 +339,149 @@ pub fn parse_with_diags(src: &str) -> (Option<Model>, Vec<Diag>) {
     } else {
         (Some(model), diags)
     }
+}
+
+/// `schema_version` is required and must be the integer 1; returns 0 when
+/// absent or invalid (with a diagnostic).
+fn parse_schema_version(
+    diags: &mut Vec<Diag>,
+    root: &toml_edit::Table,
+    whole: &Range<usize>,
+) -> u32 {
+    match root.get_key_value("schema_version") {
+        None => {
+            diags.push(Diag::error(
+                "missing-key",
+                Some(whole.clone()),
+                "missing required key `schema_version`".to_owned(),
+            ));
+            0
+        }
+        Some((_, item)) => match item.as_integer() {
+            Some(1) => 1,
+            Some(v) => {
+                diags.push(Diag::error(
+                    "schema-version",
+                    item.span().or_else(|| Some(whole.clone())),
+                    format!("unsupported schema_version {v}; this crate requires 1"),
+                ));
+                0
+            }
+            None => {
+                diags.push(Diag::error(
+                    "type-error",
+                    item.span().or_else(|| Some(whole.clone())),
+                    "`schema_version` must be an integer".to_owned(),
+                ));
+                0
+            }
+        },
+    }
+}
+
+fn check_duplicate_components(
+    diags: &mut Vec<Diag>,
+    components: &[Component],
+    whole: &Range<usize>,
+) {
+    let mut seen_components = Vec::new();
+    for c in components {
+        if seen_components.contains(&c.name.as_str()) {
+            diags.push(Diag::error(
+                "duplicate-component",
+                Some(whole.clone()),
+                format!("duplicate component name `{}`", c.name),
+            ));
+        } else {
+            seen_components.push(c.name.as_str());
+        }
+    }
+}
+
+fn parse_connections(
+    diags: &mut Vec<Diag>,
+    root: &toml_edit::Table,
+    components: &[Component],
+    whole: &Range<usize>,
+) -> Vec<Connection> {
+    let mut connections = Vec::new();
+    // signal name -> source endpoint string, for collision detection
+    let mut signal_sources: Vec<(String, String)> = Vec::new();
+    if let Some((_, item)) = root.get_key_value("connections") {
+        for (t, span) in table_list(diags, item, "connections", whole) {
+            if let Some(c) = parse_connection(diags, components, &mut signal_sources, t, &span) {
+                connections.push(c);
+            }
+        }
+    }
+    connections
+}
+
+fn parse_connection(
+    diags: &mut Vec<Diag>,
+    components: &[Component],
+    signal_sources: &mut Vec<(String, String)>,
+    t: &dyn TableLike,
+    span: &Range<usize>,
+) -> Option<Connection> {
+    warn_unknown_keys(diags, t, &["from", "to", "signal"], "connection");
+    let from_kv = t.get_key_value("from");
+    let to_kv = t.get_key_value("to");
+    let from = req_string(diags, t, "from", span, "connection");
+    let to = req_string(diags, t, "to", span, "connection");
+    let signal = opt_string(diags, t, "signal", "connection");
+    if let Some(sig) = &signal {
+        warn_ident(diags, t, "signal", sig, "signal", span);
+    }
+    let (Some(from), Some(to)) = (from, to) else {
+        return None;
+    };
+    let from_span = from_kv
+        .and_then(|(_, i)| i.span())
+        .or_else(|| Some(span.clone()));
+    let to_span = to_kv
+        .and_then(|(_, i)| i.span())
+        .or_else(|| Some(span.clone()));
+
+    let src_port = check_endpoint(diags, components, &from, EndpointDir::Source, from_span);
+    let dst_port = check_endpoint(diags, components, &to, EndpointDir::Sink, to_span);
+
+    // Unit mismatch (PDR 3): units are opt-in, so the check fires
+    // only when BOTH ports declare one and they differ.
+    if let (Some(src), Some(dst)) = (src_port, dst_port)
+        && let (Some(su), Some(du)) = (&src.unit, &dst.unit)
+        && su != du
+    {
+        diags.push(Diag::warning(
+            "unit-mismatch",
+            Some(span.clone()),
+            format!(
+                "connection joins output `{from}` [{su}] to input `{to}` [{du}]: \
+                 declared units differ"
+            ),
+        ));
+    }
+
+    // Signal naming: explicit `signal` wins, else auto-name from the
+    // SOURCE port. Two signals with the same name but different
+    // sources collide.
+    let resolved_name = signal
+        .clone()
+        .or_else(|| src_port.map(|p| p.name.clone()))
+        .or_else(|| from.split_once('.').map(|(_, p)| p.to_owned()));
+    if let Some(sig_name) = resolved_name {
+        match signal_sources.iter().find(|(n, _)| *n == sig_name) {
+            Some((_, source)) if *source != from => diags.push(Diag::error(
+                "signal-collision",
+                Some(span.clone()),
+                format!("signal `{sig_name}` driven by both `{source}` and `{from}`"),
+            )),
+            Some(_) => {}
+            None => signal_sources.push((sig_name, from.clone())),
+        }
+    }
+
+    Some(Connection { from, to, signal })
 }
 
 enum EndpointDir {

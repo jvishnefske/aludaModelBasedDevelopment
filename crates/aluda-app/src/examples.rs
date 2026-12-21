@@ -24,7 +24,7 @@ pub enum ModelDomain {
 
 impl ModelDomain {
     /// Every domain option in display order.
-    pub const ALL: &'static [Self] = &[
+    pub const ALL: &[Self] = &[
         Self::ControlLogic,
         Self::StateMachine,
         Self::SystemPlantSimulation,
