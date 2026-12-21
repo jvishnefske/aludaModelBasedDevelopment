@@ -132,38 +132,19 @@ fn resolve_connection(
     })
 }
 
-/// Lower a parsed model into the flattened IR.
-pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
-    let mut diags: Vec<Diag> = Vec::new();
-    let comps = &model.components;
+fn topo_order(
+    comps: &[aluda_model::Component],
+    rconns: &[ResolvedConn],
+    diags: &mut Vec<Diag>,
+) -> Vec<usize> {
     let n = comps.len();
-
-    // Component name -> declaration index (duplicates are errors).
-    for (i, c) in comps.iter().enumerate() {
-        if comps.iter().take(i).any(|p| p.name == c.name) {
-            diags.push(err(
-                "duplicate-component",
-                format!("duplicate component name `{}`", c.name),
-            ));
-        }
-    }
-
-    // Resolve connections to declaration indices + resolved signal names.
-    let mut rconns: Vec<ResolvedConn> = Vec::new();
-    for conn in &model.connections {
-        match resolve_connection(comps, conn) {
-            Ok(rc) => rconns.push(rc),
-            Err(d) => diags.push(d),
-        }
-    }
-
     // Topological order over declaration indices. An edge src -> dst means
     // "src must run before dst". Edges INTO a "plant"-kind block are dropped:
     // its outputs come from state, so it never waits on its inputs within a
     // step, which is what lets a plant <-> controller cycle lower cleanly.
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut indeg: Vec<usize> = vec![0; n];
-    for rc in &rconns {
+    for rc in rconns {
         if rc.src == rc.dst || comps[rc.dst].kind == "plant" {
             continue;
         }
@@ -196,28 +177,18 @@ pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
             ),
         ));
     }
+    order
+}
 
-    if !diags.is_empty() {
-        return Err(diags);
-    }
-
-    // Blocks in topological order; BlockId is the topological position.
-    let mut decl_to_block: Vec<BlockId> = vec![BlockId(0); n];
-    let mut blocks: Vec<BlockInfo> = Vec::with_capacity(n);
-    for (pos, &decl) in order.iter().enumerate() {
-        let id = BlockId(pos as u32);
-        decl_to_block[decl] = id;
-        blocks.push(BlockInfo {
-            id,
-            name: comps[decl].name.clone(),
-            kind: comps[decl].kind.clone(),
-        });
-    }
-
+fn build_signals(
+    rconns: &[ResolvedConn],
+    decl_to_block: &[BlockId],
+    diags: &mut Vec<Diag>,
+) -> Vec<SignalInfo> {
     // Signals: one per (source endpoint, name), in connection declaration
     // order; extra connections from the same source fan out as sinks.
     let mut signals: Vec<SignalInfo> = Vec::new();
-    for rc in &rconns {
+    for rc in rconns {
         let source = (decl_to_block[rc.src], rc.src_port.clone());
         let sink = (decl_to_block[rc.dst], rc.dst_port.clone());
         if let Some(sig) = signals.iter_mut().find(|s| s.name == rc.name) {
@@ -240,6 +211,54 @@ pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
             });
         }
     }
+    signals
+}
+
+/// Lower a parsed model into the flattened IR.
+pub fn lower(model: &Model) -> Result<Ir, Vec<Diag>> {
+    let mut diags: Vec<Diag> = Vec::new();
+    let comps = &model.components;
+    let n = comps.len();
+
+    // Component name -> declaration index (duplicates are errors).
+    for (i, c) in comps.iter().enumerate() {
+        if comps.iter().take(i).any(|p| p.name == c.name) {
+            diags.push(err(
+                "duplicate-component",
+                format!("duplicate component name `{}`", c.name),
+            ));
+        }
+    }
+
+    // Resolve connections to declaration indices + resolved signal names.
+    let mut rconns: Vec<ResolvedConn> = Vec::new();
+    for conn in &model.connections {
+        match resolve_connection(comps, conn) {
+            Ok(rc) => rconns.push(rc),
+            Err(d) => diags.push(d),
+        }
+    }
+
+    let order = topo_order(comps, &rconns, &mut diags);
+
+    if !diags.is_empty() {
+        return Err(diags);
+    }
+
+    // Blocks in topological order; BlockId is the topological position.
+    let mut decl_to_block: Vec<BlockId> = vec![BlockId(0); n];
+    let mut blocks: Vec<BlockInfo> = Vec::with_capacity(n);
+    for (pos, &decl) in order.iter().enumerate() {
+        let id = BlockId(pos as u32);
+        decl_to_block[decl] = id;
+        blocks.push(BlockInfo {
+            id,
+            name: comps[decl].name.clone(),
+            kind: comps[decl].kind.clone(),
+        });
+    }
+
+    let signals = build_signals(&rconns, &decl_to_block, &mut diags);
 
     // Flattened parameters: model-scoped first, then per component.
     let mut params: Vec<(ParamPath, f64)> = Vec::new();
